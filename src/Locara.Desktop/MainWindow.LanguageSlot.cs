@@ -1,0 +1,86 @@
+using System.Windows;
+using System.Windows.Controls;
+using Locara.Core;
+
+namespace Locara.Desktop;
+
+public partial class MainWindow
+{
+    private bool updatingTargetLanguageSlot;
+    private IReadOnlyList<TargetLanguageSlot> currentTargetLanguageSlots = [TargetLanguageSlot.DefaultOriginal];
+
+    private void ResetTargetLanguageSlotUi()
+    {
+        currentTargetLanguageSlots = [TargetLanguageSlot.DefaultOriginal];
+        if (TargetLanguageSlotBorder != null)
+            TargetLanguageSlotBorder.Visibility = Visibility.Collapsed;
+    }
+
+    private void PopulateTargetLanguageSlotSelector(IReadOnlyList<TargetLanguageSlot>? slots, string savedSlot)
+    {
+        if (TargetLanguageSlotBorder == null || TargetLanguageSlotSelector == null) return;
+        currentTargetLanguageSlots = slots is { Count: > 0 } ? slots : [TargetLanguageSlot.DefaultOriginal];
+
+        if (currentTargetLanguageSlots.Count <= 1)
+        {
+            TargetLanguageSlotBorder.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        TargetLanguageSlotBorder.Visibility = Visibility.Visible;
+        updatingTargetLanguageSlot = true;
+        TargetLanguageSlot? selected = null;
+        try
+        {
+            TargetLanguageSlotSelector.ItemsSource = currentTargetLanguageSlots;
+            string saved = (savedSlot ?? "").Trim();
+            if (saved.Length > 0)
+            {
+                selected = currentTargetLanguageSlots.FirstOrDefault(s =>
+                        !s.IsDefault && string.Equals(s.LocaleCode, saved, StringComparison.OrdinalIgnoreCase))
+                    ?? currentTargetLanguageSlots.FirstOrDefault(s =>
+                        !s.IsDefault && TargetLanguageSlotService.LocalesMatch(s.LocaleCode, saved));
+            }
+            selected ??= currentTargetLanguageSlots[0];
+            TargetLanguageSlotSelector.SelectedItem = selected;
+        }
+        finally { updatingTargetLanguageSlot = false; }
+
+        UpdateTargetLanguageSlotHint(selected);
+    }
+
+    private void UpdateTargetLanguageSlotHint(TargetLanguageSlot? slot)
+    {
+        if (TargetLanguageSlotHint == null) return;
+        if (slot == null || slot.IsDefault)
+        {
+            TargetLanguageSlotHint.Text =
+                "الوضع الافتراضي: يستبدل التعريب ملفات اللغة الإنجليزية الأصلية مع حفظ نسخة احتياطية كاملة للاستعادة بضغطة واحدة.";
+        }
+        else
+        {
+            TargetLanguageSlotHint.Text =
+                $"تبقى اللغة الإنجليزية سليمة 100% دون تعديل — يُحقن التعريب في «{slot.DisplayLabel}»؛ اختر هذه اللغة من إعدادات اللعبة لتظهر العربية.";
+        }
+    }
+
+    private void SelectTargetLanguageSlot(object sender, SelectionChangedEventArgs e)
+    {
+        if (updatingTargetLanguageSlot || projectPath == null) return;
+        if (TargetLanguageSlotSelector?.SelectedItem is not TargetLanguageSlot slot) return;
+
+        try
+        {
+            using var project = new ProjectStore(projectPath);
+            new ProjectSettings(project).TargetLanguageSlot = slot.LocaleCode;
+            UpdateTargetLanguageSlotHint(slot);
+            Status.Text = slot.IsDefault
+                ? "سيستبدل البناء ملفات اللغة الإنجليزية الأصلية (الوضع الافتراضي)."
+                : $"سيُحقن التعريب في فتحة لغة «{slot.DisplayLabel}» مع إبقاء الإنجليزية الأصلية سليمة.";
+        }
+        catch (Exception error)
+        {
+            Status.Text = error.Message;
+        }
+    }
+}

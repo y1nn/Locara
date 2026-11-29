@@ -810,6 +810,189 @@ public sealed partial class UnityBundleFormat : IFormatHandler
         return rebuilt;
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Companion instance API alongside Apply and ApplyWithDisplay.")]
+    internal byte[] ApplyToSiblingLocaleBundle(byte[] englishBundleBytes, byte[] targetLocaleBundleBytes,
+        IReadOnlyDictionary<string, string> translations, UnityArabicDisplayOptions? displayOptions = null)
+    {
+        if (translations.Count == 0
+            || !UnityFsBundle.IsUnityFs(englishBundleBytes)
+            || !UnityFsBundle.IsUnityFs(targetLocaleBundleBytes))
+            return targetLocaleBundleBytes;
+
+        var englishBundle = UnityFsBundle.Read(englishBundleBytes);
+        var byTableAndId = new Dictionary<(string TableBaseName, long EntryId), (string English, string? Translated)>();
+        var byId = new Dictionary<long, (string English, string? Translated)>();
+        var ambiguousIds = new HashSet<long>();
+
+        for (int nodeIndex = 0; nodeIndex < englishBundle.Nodes.Count; nodeIndex++)
+        {
+            var node = englishBundle.Nodes[nodeIndex];
+            if ((node.Flags & 4) == 0) continue;
+            var sf = UnitySerializedFile.TryRead(node.Bytes);
+            if (sf == null) continue;
+
+            foreach (var obj in sf.Objects)
+            {
+                if (!sf.IsStringTableType(obj.TypeIndex)) continue;
+                var table = ParseStringTable(sf.Slice(obj));
+                if (table == null) continue;
+
+                string normTable = NormalizeStringTableBaseName(table.Name, table.LocaleCode);
+                string prefix = $"st:{nodeIndex}:{obj.PathId}:";
+                foreach (var entry in table.Entries)
+                {
+                    string locator = prefix + entry.Id;
+                    string? translated = translations.TryGetValue(locator, out string? t) ? t : null;
+                    var mapped = (entry.Localized, translated);
+                    byTableAndId[(normTable, entry.Id)] = mapped;
+                    if (!byId.TryAdd(entry.Id, mapped))
+                        ambiguousIds.Add(entry.Id);
+                }
+            }
+        }
+
+        if (byTableAndId.Count == 0)
+            return targetLocaleBundleBytes;
+
+        var targetBundle = UnityFsBundle.Read(targetLocaleBundleBytes);
+        var updatedNodes = new List<UnityFsNode>(targetBundle.Nodes.Count);
+        bool anyChanged = false;
+
+        foreach (var node in targetBundle.Nodes)
+        {
+            if ((node.Flags & 4) == 0)
+            {
+                updatedNodes.Add(node);
+                continue;
+            }
+            var sf = UnitySerializedFile.TryRead(node.Bytes);
+            if (sf == null)
+            {
+                updatedNodes.Add(node);
+                continue;
+            }
+
+            var replacements = new Dictionary<long, byte[]>();
+            foreach (var obj in sf.Objects)
+            {
+                if (!sf.IsStringTableType(obj.TypeIndex)) continue;
+                var table = ParseStringTable(sf.Slice(obj));
+                if (table == null) continue;
+
+                string normTable = NormalizeStringTableBaseName(table.Name, table.LocaleCode);
+                bool changed = false;
+                var newEntries = new List<StringTableEntry>(table.Entries.Count);
+                foreach (var entry in table.Entries)
+                {
+                    bool found = byTableAndId.TryGetValue((normTable, entry.Id), out var mapped)
+                        || (!ambiguousIds.Contains(entry.Id) && byId.TryGetValue(entry.Id, out mapped));
+
+                    if (found)
+                    {
+                        if (mapped.Translated != null)
+                        {
+                            string finalText = displayOptions != null
+                                ? displayOptions.TransformArabic(mapped.Translated)
+                                : mapped.Translated;
+                            if (finalText != entry.Localized)
+                            {
+                                newEntries.Add(entry with { Localized = finalText });
+                                changed = true;
+                                continue;
+                            }
+                        }
+                        else if (!string.IsNullOrWhiteSpace(mapped.English) && mapped.English != entry.Localized)
+                        {
+                            newEntries.Add(entry with { Localized = mapped.English });
+                            changed = true;
+                            continue;
+                        }
+                    }
+
+                    newEntries.Add(entry);
+                }
+
+                if (changed)
+                    replacements[obj.PathId] = RewriteStringTable(table, newEntries);
+            }
+
+            if (replacements.Count > 0)
+            {
+                byte[] rebuiltCab = sf.Rewrite(replacements);
+                updatedNodes.Add(node with { Bytes = rebuiltCab });
+                anyChanged = true;
+            }
+            else
+            {
+                updatedNodes.Add(node);
+            }
+        }
+
+        if (!anyChanged) return targetLocaleBundleBytes;
+        byte[] rebuilt = targetBundle.Write(updatedNodes, out _);
+
+        // Verify read-back of the entire rebuilt UnityFS bundle
+        _ = UnityFsBundle.Read(rebuilt);
+        return rebuilt;
+    }
+
+    private static string NormalizeStringTableBaseName(string tableName, string localeCode)
+    {
+        string result = tableName.Trim();
+        if (result.Length == 0) return "";
+
+        string trimmedLocale = localeCode.Trim();
+        if (trimmedLocale.Length > 0)
+        {
+            string altLocale = trimmedLocale.Contains('_')
+                ? trimmedLocale.Replace('_', '-')
+                : trimmedLocale.Replace('-', '_');
+            foreach (string loc in new[] { trimmedLocale, altLocale })
+            {
+                result = StripExplicitLocaleSuffix(result, loc);
+            }
+        }
+
+        // Strip trailing parenthesized or delimited locale tokens (e.g. "UI_en-US", "UI (en)", "UI_English").
+        for (int pass = 0; pass < 2; pass++)
+        {
+            var parenMatch = TrailingParenLocalePattern().Match(result);
+            if (parenMatch.Success && LocaleClassifier.IsKnownLocaleToken(parenMatch.Groups[1].Value))
+            {
+                result = result[..parenMatch.Index].TrimEnd('_', '-', ' ');
+                continue;
+            }
+
+            var sepMatch = TrailingDelimitedLocalePattern().Match(result);
+            if (sepMatch.Success && LocaleClassifier.IsKnownLocaleToken(sepMatch.Groups[1].Value))
+            {
+                result = result[..sepMatch.Index].TrimEnd('_', '-', ' ');
+                continue;
+            }
+
+            break;
+        }
+
+        return result.ToLowerInvariant();
+    }
+
+    private static string StripExplicitLocaleSuffix(string name, string locale)
+    {
+        string[] patterns = [$" ({locale})", $"({locale})", $"_{locale}", $"-{locale}", $" {locale}"];
+        foreach (string suffix in patterns)
+        {
+            if (name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                return name[..^suffix.Length].TrimEnd('_', '-', ' ');
+        }
+        return name;
+    }
+
+    [GeneratedRegex(@"\s*\(([A-Za-z]{2,15}(?:[-_][A-Za-z0-9]{2,4})?)\)$")]
+    private static partial Regex TrailingParenLocalePattern();
+
+    [GeneratedRegex(@"[-_\s]+([A-Za-z]{2,15}(?:[-_][A-Za-z0-9]{2,4})?)$")]
+    private static partial Regex TrailingDelimitedLocalePattern();
+
     internal static string? DetectStringTableLocale(byte[] bytes)
     {
         if (!UnityFsBundle.IsUnityFs(bytes)) return null;

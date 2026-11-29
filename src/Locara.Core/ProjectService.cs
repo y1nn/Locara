@@ -225,6 +225,165 @@ public sealed partial class ProjectService(ProjectStore store)
         return result;
     }
 
+    public IReadOnlyList<TargetLanguageSlot> DiscoverTargetLanguageSlots(string? password = null, CancellationToken cancellation = default)
+    {
+        if (string.IsNullOrWhiteSpace(store.Info.Source))
+            return TargetLanguageSlotService.WithDefaultSlot(null);
+
+        Source source;
+        try { source = CurrentSource(cancellation); }
+        catch (Exception ex) when (ex is InvalidOperationException or FileNotFoundException or DirectoryNotFoundException or NotSupportedException or IOException)
+        {
+            return TargetLanguageSlotService.WithDefaultSlot(null);
+        }
+
+        using var index = Open(source, password, cancellation);
+        var allIndexPaths = index.Entries.Select(e => e.Path).ToList();
+        var profile = Engines.Resolve(settings.Engine, allIndexPaths, source.Path);
+
+        var activeUnitPaths = store.Query("SELECT DISTINCT path FROM units WHERE active=1", r => r.GetString(0))
+            .ToHashSet(StringComparer.Ordinal);
+        var activeFileKeys = store.Query("SELECT path FROM files WHERE active=1", r => r.GetString(0))
+            .Where(p => activeUnitPaths.Count == 0 || activeUnitPaths.Contains(p))
+            .ToHashSet(StringComparer.Ordinal);
+
+        if (activeFileKeys.Count == 0)
+            return TargetLanguageSlotService.WithDefaultSlot(null);
+
+        var activeEntries = new List<ResourceEntry>();
+        var activeRelPaths = new List<string>();
+        foreach (var entry in index.Entries)
+        {
+            if (activeFileKeys.Contains(source.Key(entry.Path)))
+            {
+                activeEntries.Add(entry);
+                activeRelPaths.Add(entry.Path);
+            }
+        }
+
+        if (activeRelPaths.Count == 0)
+            return TargetLanguageSlotService.WithDefaultSlot(null);
+
+        var merged = new Dictionary<string, TargetLanguageSlot>(StringComparer.Ordinal);
+
+        void MergeSlot(TargetLanguageSlot slot)
+        {
+            if (slot.IsDefault) return;
+            string groupKey = LocaleClassifier.GetPrimaryLanguageSubtag(slot.LocaleCode);
+            if (groupKey.Length == 0)
+                groupKey = LocaleClassifier.NormalizeLocaleKey(slot.LocaleCode);
+            if (groupKey.Length == 0) return;
+
+            if (!merged.TryGetValue(groupKey, out var existing))
+            {
+                merged[groupKey] = slot;
+                return;
+            }
+
+            int combinedMatched = Math.Max(existing.MatchedResourceCount, slot.MatchedResourceCount);
+            int combinedTotal = Math.Max(existing.TotalActiveResourceCount, slot.TotalActiveResourceCount);
+            bool preferNew = slot.MatchedResourceCount > existing.MatchedResourceCount
+                || (slot.MatchedResourceCount == existing.MatchedResourceCount
+                    && slot.DisplayLabel.Length > existing.DisplayLabel.Length);
+            var chosen = preferNew ? slot : existing;
+            merged[groupKey] = chosen with
+            {
+                MatchedResourceCount = combinedMatched,
+                TotalActiveResourceCount = combinedTotal
+            };
+        }
+
+        foreach (var slot in TargetLanguageSlotService.DiscoverFromPaths(activeRelPaths, allIndexPaths, profile.Name))
+            MergeSlot(slot);
+
+        if (!source.IsArchive)
+        {
+            int i2ActiveCount = 0;
+            var i2Counts = new Dictionary<string, (string Code, int Count)>(StringComparer.Ordinal);
+            int pakActiveCount = 0;
+            var pakCounts = new Dictionary<string, (string Code, int Count)>(StringComparer.Ordinal);
+
+            foreach (var entry in activeEntries)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var format = source.FormatFor(entry.Path);
+                if (format is UnityI2Format)
+                {
+                    i2ActiveCount++;
+                    string fullPath = Directory.Exists(source.Path) ? Path.Combine(source.Path, entry.Path) : source.Path;
+                    var seenInFile = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var col in UnityI2Format.ListAvailableLanguages(fullPath))
+                    {
+                        string rawCode = !string.IsNullOrWhiteSpace(col.Code) ? col.Code.Trim() : col.Name.Trim();
+                        if (string.IsNullOrWhiteSpace(rawCode)
+                            || LocaleClassifier.IsEnglishLocaleCode(rawCode)
+                            || LocaleClassifier.IsEnglishLocaleCode(col.Name))
+                            continue;
+
+                        string normKey = LocaleClassifier.GetPrimaryLanguageSubtag(rawCode);
+                        if (normKey.Length == 0) normKey = LocaleClassifier.NormalizeLocaleKey(rawCode);
+                        if (normKey.Length == 0 || !seenInFile.Add(normKey)) continue;
+
+                        if (i2Counts.TryGetValue(normKey, out var cur))
+                            i2Counts[normKey] = (cur.Code, cur.Count + 1);
+                        else
+                            i2Counts[normKey] = (rawCode, 1);
+                    }
+                }
+                else if (format is UnrealPakFormat)
+                {
+                    pakActiveCount++;
+                    string fullPath = Directory.Exists(source.Path) ? Path.Combine(source.Path, entry.Path) : source.Path;
+                    var seenInFile = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (string loc in UnrealPakFormat.ListAvailableLocresLocales(fullPath, source.UnrealAesKey))
+                    {
+                        if (string.IsNullOrWhiteSpace(loc) || LocaleClassifier.IsEnglishLocaleCode(loc))
+                            continue;
+
+                        string normKey = LocaleClassifier.GetPrimaryLanguageSubtag(loc);
+                        if (normKey.Length == 0) normKey = LocaleClassifier.NormalizeLocaleKey(loc);
+                        if (normKey.Length == 0 || !seenInFile.Add(normKey)) continue;
+
+                        if (pakCounts.TryGetValue(normKey, out var cur))
+                            pakCounts[normKey] = (cur.Code, cur.Count + 1);
+                        else
+                            pakCounts[normKey] = (loc, 1);
+                    }
+                }
+            }
+
+            foreach (var (_, (code, count)) in i2Counts)
+            {
+                MergeSlot(new TargetLanguageSlot(
+                    code,
+                    TargetLanguageSlotService.FormatSlotDisplayLabel(code),
+                    LanguageSlotDeliveryKind.UnityI2Column,
+                    count,
+                    i2ActiveCount));
+            }
+
+            foreach (var (_, (code, count)) in pakCounts)
+            {
+                MergeSlot(new TargetLanguageSlot(
+                    code,
+                    TargetLanguageSlotService.FormatSlotDisplayLabel(code),
+                    LanguageSlotDeliveryKind.UnrealLocres,
+                    count,
+                    pakActiveCount));
+            }
+        }
+
+        var discovered = merged.Values.ToList();
+        discovered.Sort((a, b) =>
+        {
+            int countCmp = b.MatchedResourceCount.CompareTo(a.MatchedResourceCount);
+            return countCmp != 0
+                ? countCmp
+                : string.Compare(a.DisplayLabel, b.DisplayLabel, StringComparison.Ordinal);
+        });
+        return TargetLanguageSlotService.WithDefaultSlot(discovered);
+    }
+
     public bool HasBlockingScanErrors()
     {
         var errors = settings.ReadScanErrors();

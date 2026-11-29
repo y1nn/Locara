@@ -90,6 +90,8 @@ public sealed partial class ProjectService
             throw new InvalidOperationException("تحديث قواعد الاستخراج يتطلب إعادة فحص المصدر قبل البناء.");
         var scanned = store.Query("SELECT path,hash FROM files WHERE active=1", row => (Path: row.GetString(0), Hash: row.GetString(1)))
             .ToDictionary(row => row.Path, row => row.Hash, StringComparer.Ordinal);
+        var activeUnitFilePaths = store.Query("SELECT DISTINCT path FROM units WHERE active=1", row => row.GetString(0))
+            .ToHashSet(StringComparer.Ordinal);
         if (index.Entries.Any(entry => source.FormatFor(entry.Path) is StarTruckerCatalog
             && store.Query("SELECT format FROM files WHERE path=$p AND active=1",
                 row => row.GetString(0), ("$p", source.Key(entry.Path))).SingleOrDefault() != StarTruckerCatalog.Instance.Name))
@@ -130,6 +132,13 @@ public sealed partial class ProjectService
             ? FindPatchableLooseUnityFonts(source, index)
             : [];
         string gettextPoTarget = settings.GettextPoTarget;
+        string targetLanguageSlot = settings.TargetLanguageSlot;
+        bool hasTargetLanguageSlot = targetLanguageSlot.Length > 0;
+        List<string> allIndexPaths = hasTargetLanguageSlot
+            ? index.Entries.Select(e => e.Path).ToList()
+            : [];
+        bool hasAnyTranslatedUnits = units.Count > 0;
+        bool targetSlotApplied = false;
         var gettextPotDeliveries = new List<(string PotPath, Dictionary<string, string> EffectiveReplacements, byte[] RewrittenPotBytes)>();
         var companionUexpDeliveries = new List<(string UexpRelPath, string BeforeHash, byte[] NewBytes)>();
         int seenScanned = 0;
@@ -178,7 +187,24 @@ public sealed partial class ProjectService
             }
             if (replacements.Count > 0) resources.Add(new(key, replacements.Count));
 
-            if (!source.IsArchive && replacements.Count == 0 && !hasSelectedUnits)
+            bool needsUntranslatedSlotFallback = false;
+            string? fallbackTargetRelPath = null;
+            if (hasTargetLanguageSlot && hasAnyTranslatedUnits && replacements.Count == 0 && !hasSelectedUnits
+                && activeUnitFilePaths.Contains(key)
+                && format is not (UnityI2Format or UnityAssetsFormat or GameMakerDataWinFormat
+                    or UnrealStringTableFormat or UnrealPakFormat or StarTruckerCatalog or UnityBundleFormat))
+            {
+                string? candidateTarget = TargetLanguageSlotService.ResolveSiblingTargetPath(
+                    entry.Path, targetLanguageSlot, allIndexPaths, out bool candidateExists);
+                if (candidateExists && !string.IsNullOrWhiteSpace(candidateTarget)
+                    && !candidateTarget.Equals(entry.Path, StringComparison.OrdinalIgnoreCase))
+                {
+                    needsUntranslatedSlotFallback = true;
+                    fallbackTargetRelPath = candidateTarget;
+                }
+            }
+
+            if (!source.IsArchive && replacements.Count == 0 && !hasSelectedUnits && !needsUntranslatedSlotFallback)
                 continue;
 
             if (format is UnityI2Format && !source.IsArchive)
@@ -190,10 +216,11 @@ public sealed partial class ProjectService
                 if (replacements.Count == 0) continue;
 
                 bool hasArabicI2 = replacements.Values.Any(ArabicTextEngine.HasArabic);
+                string? i2TargetLocale = hasTargetLanguageSlot ? targetLanguageSlot : null;
                 if (reserveStreamedRewrite != null && commitStreamedRewrite != null)
                 {
                     string stagedPath = reserveStreamedRewrite(entry);
-                    UnityI2Format.ApplyToFile(Path.Combine(source.Path, entry.Path), stagedPath, replacements, displayFont, cancellation, out bool patchedI2Tmp, unityDisplay);
+                    UnityI2Format.ApplyToFile(Path.Combine(source.Path, entry.Path), stagedPath, replacements, displayFont, cancellation, out bool patchedI2Tmp, unityDisplay, targetLocaleCode: i2TargetLocale);
                     if (patchedI2Tmp) unityTmpPatchedInResource = true;
                     string afterI2 = PackageInstaller.FileHash(stagedPath, cancellation);
                     if (beforeI2 == afterI2) continue;
@@ -208,6 +235,7 @@ public sealed partial class ProjectService
                         && entry.Path.Equals(standaloneUnityTmpHost.Path, StringComparison.OrdinalIgnoreCase))
                         unityTmpPatchedInResource = true;
                 }
+                if (hasTargetLanguageSlot) targetSlotApplied = true;
                 if (hasArabicI2) i2ArabicUpdated = true;
                 continue;
             }
@@ -315,7 +343,9 @@ public sealed partial class ProjectService
                 {
                     if (reserveStreamedRewrite != null && commitStreamedRewrite != null)
                     {
-                        var (_, _, _, patched, _, _) = UnrealPakFormat.BuildPatchedLocresEntries(fullPak, replacements, displayFont, cancellation, unrealAesKey);
+                        var (_, _, _, patched, _, _) = UnrealPakFormat.BuildPatchedLocresEntries(
+                            fullPak, replacements, displayFont, cancellation, unrealAesKey,
+                            targetLocaleCode: hasTargetLanguageSlot ? targetLanguageSlot : null);
                         if (patched.Count == 0) continue;
                         string stagedPath = reserveStreamedRewrite(entry);
                         UnrealPakCodec.PatchExistingPak(fullPak, stagedPath, patched, cancellation, unrealAesKey);
@@ -329,6 +359,7 @@ public sealed partial class ProjectService
                     {
                         changes.Add(new(entry.Path, beforePak, beforePak + ":pending"));
                     }
+                    if (hasTargetLanguageSlot) targetSlotApplied = true;
                     unrealIoStorePatched = true;
                     continue;
                 }
@@ -343,18 +374,95 @@ public sealed partial class ProjectService
                 continue;
             }
 
-            byte[]? original = replacements.Count == 0 ? null : entry.Read(cancellation);
+            byte[]? original = (replacements.Count == 0 && !needsUntranslatedSlotFallback) ? null : entry.Read(cancellation);
             string before = original == null ? entry.Hash(cancellation) : Identity.Hash(original);
             if (scanned.GetValueOrDefault(key) != before)
                 throw new InvalidOperationException("تغير المورد منذ الفحص — " + key);
             expected[entry.Path] = before;
             if (original == null) continue;
+
+            if (needsUntranslatedSlotFallback && fallbackTargetRelPath != null)
+            {
+                var existingTarget = index.Entries.FirstOrDefault(e =>
+                    e.Path.Equals(fallbackTargetRelPath, StringComparison.OrdinalIgnoreCase));
+                string actualTargetPath = existingTarget?.Path ?? fallbackTargetRelPath;
+                string targetBefore = existingTarget != null ? existingTarget.Hash(cancellation) : "";
+                byte[] fallbackBytes = format is GodotTranslationFormat
+                    ? GodotTranslationFormat.Instance.ApplyWithLocaleOverride(original, replacements, targetLanguageSlot)
+                    : original;
+                string targetAfter = Identity.Hash(fallbackBytes);
+                if (targetBefore != targetAfter
+                    && !changes.Any(c => c.Path.Equals(actualTargetPath, StringComparison.OrdinalIgnoreCase)))
+                {
+                    expected[actualTargetPath] = targetAfter;
+                    changes.Add(new(actualTargetPath, targetBefore, targetAfter));
+                    stageChange?.Invoke(existingTarget ?? ResourceEntry.FromBytes(actualTargetPath, fallbackBytes), fallbackBytes);
+                    targetSlotApplied = true;
+                }
+                continue;
+            }
+
             bool hasUnityFontTarget = standaloneUnityTmpHost != null || looseUnityFonts.Count > 0;
             bool shapeBundleOrLooseUnity = profile.Name == "unity" && !source.IsArchive
                 && !hasI2InIndex && unityDisplay.ShapeArabic
                 && replacements.Values.Any(ArabicTextEngine.HasArabic);
             if (profile.Name == "unity" && !source.IsArchive && replacements.Values.Any(ArabicTextEngine.HasArabic))
                 anyNonI2UnityArabic = true;
+
+            if (hasTargetLanguageSlot && format is UnityBundleFormat targetBundleFmt)
+            {
+                var targetBundleEntry = FindSiblingUnityBundleEntry(entry, targetLanguageSlot, index, allIndexPaths, cancellation);
+                if (targetBundleEntry != null)
+                {
+                    byte[] targetOrigBytes = targetBundleEntry.Read(cancellation);
+                    string targetBefore = Identity.Hash(targetOrigBytes);
+                    byte[] targetRewritten = targetBundleFmt.ApplyToSiblingLocaleBundle(
+                        original, targetOrigBytes, replacements, shapeBundleOrLooseUnity ? unityDisplay : null);
+                    string targetAfter = Identity.Hash(targetRewritten);
+                    if (targetBefore != targetAfter
+                        && !changes.Any(c => c.Path.Equals(targetBundleEntry.Path, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        expected[targetBundleEntry.Path] = targetAfter;
+                        changes.Add(new(targetBundleEntry.Path, targetBefore, targetAfter));
+                        stageChange?.Invoke(targetBundleEntry, targetRewritten);
+                        bundleUpdates.Add(new UnityAddressablesCatalog.BundleUpdate(
+                            targetBundleEntry.Path,
+                            UnityBundleFormat.ComputeUncompressedCrc32(targetOrigBytes),
+                            checked((uint)targetOrigBytes.Length),
+                            UnityBundleFormat.ComputeUncompressedCrc32(targetRewritten),
+                            checked((uint)targetRewritten.Length)));
+                        targetSlotApplied = true;
+                    }
+                    continue;
+                }
+            }
+
+            if (hasTargetLanguageSlot && format is GodotTranslationFormat)
+            {
+                string? targetRelPath = TargetLanguageSlotService.ResolveSiblingTargetPath(
+                    entry.Path, targetLanguageSlot, allIndexPaths, out bool targetExists);
+                if (!string.IsNullOrWhiteSpace(targetRelPath)
+                    && !targetRelPath.Equals(entry.Path, StringComparison.OrdinalIgnoreCase))
+                {
+                    byte[] targetBytes = GodotTranslationFormat.Instance.ApplyWithLocaleOverride(
+                        original, replacements, targetLanguageSlot);
+                    var existingTarget = targetExists
+                        ? index.Entries.FirstOrDefault(e => e.Path.Equals(targetRelPath, StringComparison.OrdinalIgnoreCase))
+                        : null;
+                    string actualTargetPath = existingTarget?.Path ?? targetRelPath;
+                    string targetBefore = existingTarget != null ? existingTarget.Hash(cancellation) : "";
+                    string targetAfter = Identity.Hash(targetBytes);
+                    if (targetBefore != targetAfter
+                        && !changes.Any(c => c.Path.Equals(actualTargetPath, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        expected[actualTargetPath] = targetAfter;
+                        changes.Add(new(actualTargetPath, targetBefore, targetAfter));
+                        stageChange?.Invoke(existingTarget ?? ResourceEntry.FromBytes(actualTargetPath, targetBytes), targetBytes);
+                        targetSlotApplied = true;
+                    }
+                    continue;
+                }
+            }
 
             byte[] rewritten;
             Dictionary<string, string> effectiveReplacements = replacements;
@@ -414,6 +522,44 @@ public sealed partial class ProjectService
                 gettextPotDeliveries.Add((entry.Path, effectiveReplacements, rewritten));
                 if (redirectingPotToSiblingPo) continue;
             }
+
+            if (hasTargetLanguageSlot && format is not StarTruckerCatalog && !redirectingPotToSiblingPo)
+            {
+                string? targetRelPath = TargetLanguageSlotService.ResolveSiblingTargetPath(
+                    entry.Path, targetLanguageSlot, allIndexPaths, out bool targetExists);
+                if (!string.IsNullOrWhiteSpace(targetRelPath)
+                    && !targetRelPath.Equals(entry.Path, StringComparison.OrdinalIgnoreCase))
+                {
+                    var existingTarget = targetExists
+                        ? index.Entries.FirstOrDefault(e => e.Path.Equals(targetRelPath, StringComparison.OrdinalIgnoreCase))
+                        : null;
+                    string actualTargetPath = existingTarget?.Path ?? targetRelPath;
+                    string targetBefore;
+                    byte[] targetBytes;
+                    if (format is PoFormat poFmt && existingTarget != null)
+                    {
+                        byte[] targetOrig = existingTarget.Read(cancellation);
+                        targetBefore = Identity.Hash(targetOrig);
+                        targetBytes = poFmt.Apply(targetOrig, effectiveReplacements, preserveLanguage: true);
+                    }
+                    else
+                    {
+                        targetBefore = existingTarget != null ? existingTarget.Hash(cancellation) : "";
+                        targetBytes = rewritten;
+                    }
+                    string targetAfter = Identity.Hash(targetBytes);
+                    if (targetBefore != targetAfter
+                        && !changes.Any(c => c.Path.Equals(actualTargetPath, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        expected[actualTargetPath] = targetAfter;
+                        changes.Add(new(actualTargetPath, targetBefore, targetAfter));
+                        stageChange?.Invoke(existingTarget ?? ResourceEntry.FromBytes(actualTargetPath, targetBytes), targetBytes);
+                        targetSlotApplied = true;
+                    }
+                    continue;
+                }
+            }
+
             string after = Identity.Hash(rewritten);
             if (before == after) continue;
             arabicDisplay |= shapedLabels;
@@ -430,7 +576,8 @@ public sealed partial class ProjectService
                     checked((uint)rewritten.Length)));
             }
         }
-        bool archiveCountMismatch = source.IsArchive && expected.Count != scanned.Count;
+        bool archiveCountMismatch = source.IsArchive
+            && (hasTargetLanguageSlot ? seenScanned != scanned.Count : expected.Count != scanned.Count);
         bool missingTranslatedResource = units.Any(g => !matchedTranslatedPaths.Contains(g.Key));
         if (scanned.Count == 0 || seenScanned == 0 || archiveCountMismatch || missingTranslatedResource)
             throw new InvalidOperationException("تغيرت قائمة الموارد أو لم يُعثر على موارد مدعومة. أعد الفحص.");
@@ -510,7 +657,9 @@ public sealed partial class ProjectService
                     var allPatchedByPath = new Dictionary<string, UnrealPakPatchFile>(StringComparer.OrdinalIgnoreCase);
                     foreach (var (sourcePakPath, pakReplacements) in group)
                     {
-                        var (mp, ver, seed, patched, _, _) = UnrealPakFormat.BuildPatchedLocresEntries(sourcePakPath, pakReplacements, displayFont, cancellation, unrealAesKey);
+                        var (mp, ver, seed, patched, _, _) = UnrealPakFormat.BuildPatchedLocresEntries(
+                            sourcePakPath, pakReplacements, displayFont, cancellation, unrealAesKey,
+                            targetLocaleCode: hasTargetLanguageSlot ? targetLanguageSlot : null);
                         if (patched.Count > 0)
                         {
                             mountPoint = mp;
@@ -534,6 +683,7 @@ public sealed partial class ProjectService
                 {
                     changes.Add(new(patchRelPath, "", "pending"));
                 }
+                if (hasTargetLanguageSlot) targetSlotApplied = true;
                 unrealPatchGenerated = true;
             }
             if (unrealPatchGenerated)
@@ -683,6 +833,13 @@ public sealed partial class ProjectService
             }
         }
 
+        if (hasTargetLanguageSlot && targetSlotApplied)
+        {
+            string slotLabel = TargetLanguageSlotService.FormatSlotDisplayLabel(targetLanguageSlot);
+            string slotNote = $"تم حقن التعريب في فتحة لغة «{slotLabel}» مع إبقاء ملفات الإنجليزية الأصلية سليمة دون تعديل — اختر هذه اللغة من إعدادات اللعبة لتظهر العربية.";
+            notice = notice.Length == 0 ? slotNote : notice + "\n" + slotNote;
+        }
+
         string package = source.IsArchive ? source.OutputPath : "";
         IReadOnlyList<string> changedFiles = changes.Select(change => change.Path).Order(StringComparer.Ordinal).ToList();
         if (source.IsArchive && changes.Count > 0)
@@ -706,6 +863,8 @@ public sealed partial class ProjectService
                 wantClassicRtlPlugin,
                 gettextPoTarget,
                 gettextPoDelivered,
+                targetLanguageSlot,
+                targetSlotApplied,
                 displayFont = displayFont.Id,
                 unityWrap = unityDisplay.WrapMode,
                 unityFontScale = unityDisplay.FontScale,
@@ -719,6 +878,54 @@ public sealed partial class ProjectService
             }))
         };
         return new(plan, profile, expected, changes, arabicDisplay);
+    }
+
+    private static ResourceEntry? FindSiblingUnityBundleEntry(
+        ResourceEntry sourceEntry,
+        string targetLanguageSlot,
+        ResourceIndex index,
+        IReadOnlyCollection<string> allIndexPaths,
+        CancellationToken cancellation)
+    {
+        string? resolvedPath = TargetLanguageSlotService.ResolveSiblingTargetPath(
+            sourceEntry.Path, targetLanguageSlot, allIndexPaths, out bool exists);
+        if (exists && !string.IsNullOrWhiteSpace(resolvedPath)
+            && !resolvedPath.Equals(sourceEntry.Path, StringComparison.OrdinalIgnoreCase))
+        {
+            var direct = index.Entries.FirstOrDefault(e => e.Path.Equals(resolvedPath, StringComparison.OrdinalIgnoreCase));
+            if (direct != null) return direct;
+        }
+
+        string sourceDir = Path.GetDirectoryName(sourceEntry.Path.Replace('\\', '/')) ?? "";
+        var candidates = index.Entries
+            .Where(e => e.Path.EndsWith(".bundle", StringComparison.OrdinalIgnoreCase)
+                && !e.Path.Equals(sourceEntry.Path, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(e => string.Equals(
+                Path.GetDirectoryName(e.Path.Replace('\\', '/')) ?? "",
+                sourceDir,
+                StringComparison.OrdinalIgnoreCase));
+
+        foreach (var cand in candidates)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (cand.Size is <= 32 or > 32L * 1024 * 1024) continue;
+            try
+            {
+                byte[] bytes = cand.Read(cancellation);
+                string? locale = UnityBundleFormat.DetectStringTableLocale(bytes);
+                if (!string.IsNullOrWhiteSpace(locale)
+                    && TargetLanguageSlotService.LocalesMatch(locale, targetLanguageSlot))
+                {
+                    return cand;
+                }
+            }
+            catch
+            {
+                // Skip unreadable bundles
+            }
+        }
+
+        return null;
     }
 
     private BuildResult BuildSnapshot(string destination, bool final, string? password, CancellationToken cancellation,
@@ -775,17 +982,34 @@ public sealed partial class ProjectService
             bool useOverlay = !source.IsArchive && Directory.Exists(source.Root)
                 && (overlayOnly ?? (plan.Profile.Name is "unity" or "unreal" or "gamemaker"
                     || (rewrites.Count > 0 && index.Entries.Count > 250)));
-            var output = useOverlay
-                ? rewrites.Values.ToList()
-                : index.Entries.Select(resource =>
+            List<ResourceEntry> output;
+            if (useOverlay)
+            {
+                output = rewrites.Values.ToList();
+            }
+            else
+            {
+                var existingPaths = new HashSet<string>(StringComparer.Ordinal);
+                output = new List<ResourceEntry>(index.Entries.Count + rewrites.Count);
+                foreach (var resource in index.Entries)
                 {
-                    if (rewrites.TryGetValue(resource.Path, out var rewrite)) return rewrite;
-                    if (expected.ContainsKey(resource.Path)) return resource;
-                    return resource with
-                    {
-                        CopyTo = (target, token) => expected[resource.Path] = resource.CopyAndHash(target, token)
-                    };
-                }).ToList();
+                    existingPaths.Add(resource.Path);
+                    if (rewrites.TryGetValue(resource.Path, out var rewrite))
+                        output.Add(rewrite);
+                    else if (expected.ContainsKey(resource.Path))
+                        output.Add(resource);
+                    else
+                        output.Add(resource with
+                        {
+                            CopyTo = (target, token) => expected[resource.Path] = resource.CopyAndHash(target, token)
+                        });
+                }
+                foreach (var (path, rewrite) in rewrites)
+                {
+                    if (!existingPaths.Contains(path))
+                        output.Add(rewrite);
+                }
+            }
             string payload = source.IsArchive ? "archive" : "resources";
             if (source.IsArchive && source.Package.Length == 0) payload = ".";
             string target = Path.Combine(staging, payload, source.IsArchive ? source.OutputPath : "");

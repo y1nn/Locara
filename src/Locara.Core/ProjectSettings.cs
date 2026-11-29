@@ -10,6 +10,8 @@ public sealed class ProjectSettings(ProjectStore store)
 {
     public const string GettextPoTargetKey = "gettext_po_target";
     public const string UnrealAesKeySetting = "unreal_aes_key";
+    public const string ContentCategoriesKey = "content_categories";
+    public const string TargetLanguageSlotKey = "target_language_slot";
 
     public string Name
     {
@@ -79,6 +81,22 @@ public sealed class ProjectSettings(ProjectStore store)
     {
         get => store.Get(UnrealAesKeySetting).Trim();
         set => store.Set(UnrealAesKeySetting, (value ?? "").Trim());
+    }
+
+    public ContentCategory SelectedContentCategories
+    {
+        get => ContentCategoryClassifier.ParseMask(store.Get(ContentCategoriesKey));
+        set
+        {
+            ContentCategory effective = value & ContentCategory.All;
+            store.Set(ContentCategoriesKey, ContentCategoryClassifier.SerializeMask(effective == ContentCategory.None ? ContentCategory.All : effective));
+        }
+    }
+
+    public string TargetLanguageSlot
+    {
+        get => store.Get(TargetLanguageSlotKey).Trim();
+        set => store.Set(TargetLanguageSlotKey, (value ?? "").Trim());
     }
 
     public static bool IsValidUnrealAesKey(string? raw) =>

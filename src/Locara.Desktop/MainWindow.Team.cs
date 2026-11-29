@@ -575,6 +575,7 @@ public partial class MainWindow
         var settings = ReadInlineTeamSettings(reviewDrafts);
         var profiles = BuildProviderProfiles(options);
         string search = Search.Text, filter = ReviewStatus;
+        ContentCategory selectedCats = ReadSelectedContentCategories();
 
         TeamPlan? plan;
         SharedMemoryPrefillResult? prefillResult = null;
@@ -583,13 +584,18 @@ public partial class MainWindow
             (plan, prefillResult) = await Task.Run(() =>
             {
                 using var project = new ProjectStore(path);
-                new ProjectSettings(project).UseSharedMemoryPrefill = persistSharedPrefill;
+                var projSettings = new ProjectSettings(project);
+                projSettings.UseSharedMemoryPrefill = persistSharedPrefill;
+                string engine = projSettings.ScannedEngine;
                 var team = new TranslationTeam(project);
                 List<Unit> rows = reviewDrafts
                     ? project.Units(limit: -1, status: "review")
                     : editorScope
                         ? project.Units(search, limit: -1, status: filter)
                         : project.Units(limit: -1, status: "pending");
+
+                if (!editorScope && selectedCats != ContentCategory.All)
+                    rows = ContentCategoryClassifier.Filter(rows, selectedCats, engine);
 
                 SharedMemoryPrefillResult? prefill = null;
                 if (useSharedPrefill && rows.Any(r => r.Status == "pending"))
@@ -601,6 +607,8 @@ public partial class MainWindow
                         rows = editorScope
                             ? project.Units(search, limit: -1, status: filter)
                             : project.Units(limit: -1, status: "pending");
+                        if (!editorScope && selectedCats != ContentCategory.All)
+                            rows = ContentCategoryClassifier.Filter(rows, selectedCats, engine);
                     }
                 }
 

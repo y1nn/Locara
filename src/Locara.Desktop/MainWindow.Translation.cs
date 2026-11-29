@@ -498,6 +498,7 @@ public partial class MainWindow
         try
         {
             string search = Search.Text, filter = ReviewStatus;
+            ContentCategory selectedCats = ReadSelectedContentCategories();
             var selectedRows = selection?.Where(row => row.Status == "pending")
                 .ToDictionary(row => row.Id, row => row.Revision, StringComparer.Ordinal);
             string label = all ? "مشروع التعريب" : selection != null ? "الصفوف المحددة"
@@ -505,10 +506,24 @@ public partial class MainWindow
             (job, estimate, usage) = await Task.Run(() =>
             {
                 using var project = new ProjectStore(path);
+                string engine = new ProjectSettings(project).ScannedEngine;
                 var runner = new TranslationRunner(project);
-                var captured = resume ? runner.LastJob ?? throw new InvalidOperationException("لا توجد دفعة محفوظة لهذا المصدر.")
-                    : selectedRows != null ? runner.Capture(label, selectedRows, options)
-                    : runner.Capture(label, all ? project.Units(limit: -1) : project.Units(search, limit: -1, status: filter), options);
+                TranslationJob captured;
+                if (resume)
+                {
+                    captured = runner.LastJob ?? throw new InvalidOperationException("لا توجد دفعة محفوظة لهذا المصدر.");
+                }
+                else if (selectedRows != null)
+                {
+                    captured = runner.Capture(label, selectedRows, options);
+                }
+                else
+                {
+                    var sourceRows = all ? project.Units(limit: -1) : project.Units(search, limit: -1, status: filter);
+                    if (selectedCats != ContentCategory.All)
+                        sourceRows = ContentCategoryClassifier.Filter(sourceRows, selectedCats, engine);
+                    captured = runner.Capture(label, sourceRows, options);
+                }
                 return (captured, runner.Estimate(captured, maximumUnits), runner.Usage(captured));
             });
         }

@@ -1,13 +1,13 @@
 # Locara — Maintainer & Developer Reference
 
-Concise engineering reference for maintaining and extending **Locara** (`v1.5.0` baseline, November 2026).
+Concise engineering reference for maintaining and extending **Locara** (`v1.6.0` baseline, November 2026).
 
 ---
 
 ## 1. Build, Test, CI & Publish Commands
 
 - **SDK:** `.NET 10.0.404` pinned in [global.json](../global.json) (`TreatWarningsAsErrors=true`, `RestorePackagesWithLockFile=true`).
-- **Build & Test (`229` xUnit tests):**
+- **Build & Test (`285` xUnit tests):**
   ```powershell
   dotnet build -c Release -p:RestoreLockedMode=true
   dotnet test -c Release --no-build
@@ -26,9 +26,11 @@ Concise engineering reference for maintaining and extending **Locara** (`v1.5.0`
 | File | Responsibility |
 |---|---|
 | `Models.cs` | Core records, `Identity.SafePath`, `Identity.RequireNoLinks`, `ExtractionRule.FieldPatterns`, `LocaraPaths.UserDataDirectory` (`Locara` with `Locara2` fallback) |
-| `ProjectStore.cs` / `ProjectSettings.cs` | SQLite WAL store (Schema v6, including `bot_glossary` & persisted scene context) + strongly-typed `ProjectSettings` accessor (`UnrealAesKey`, `GettextPoTarget`, `UnityDisplayOptions`, scan state & file selections) |
-| `LocalizationProviders.cs` / `LocaleClassifier.cs` | Unified `ILocalizationProvider` registry (`FormatMetadata`, content probing, streamed disk extraction) and BCP-47 / localization-directory `LocaleClassifier` |
-| `ProjectService.cs` / `ProjectService.Scan.cs` / `ProjectService.Build.cs` | Modularized source/package discovery, two-pass scan with secondary-locale & auxiliary lazy-skip, file catalog & AI Scout application, Gettext `.pot -> .po` delivery, Unity TMP/font patching, and verified builds |
+| `ProjectStore.cs` / `ProjectSettings.cs` | SQLite WAL store (Schema v6, including `bot_glossary` & persisted scene context) + strongly-typed `ProjectSettings` accessor (`UnrealAesKey`, `GettextPoTarget`, `SelectedContentCategories`, `TargetLanguageSlot`, `UnityDisplayOptions`, scan state & file selections) |
+| `LocalizationProviders.cs` / `LocaleClassifier.cs` | Unified `ILocalizationProvider` registry (`FormatMetadata`, content probing, streamed disk extraction) and BCP-47 / localization-directory `LocaleClassifier` (including locale matching, sibling path synthesis, and Arabic/native display labels) |
+| `ContentCategoryClassifier.cs` | Zero-token, O(1)-per-unit local content category classifier (`DialogueAndSubtitles`, `UiAndSettings`, `LoreQuestsAndItems`, `GeneralOther`) powering Stage 2 selective translation, Stage 3 editor filter/badge, and `PreBuildQaGate` |
+| `TargetLanguageSlotService.cs` | Non-English target language slot discovery (`DiscoverFromPaths`) and sibling path resolution (`ResolveSiblingTargetPath`) enabling non-destructive secondary-language Arabic injection with clean English fallback |
+| `ProjectService.cs` / `ProjectService.Scan.cs` / `ProjectService.Build.cs` | Modularized source/package discovery, `DiscoverTargetLanguageSlots`, two-pass scan with secondary-locale & auxiliary lazy-skip, file catalog & AI Scout application, Gettext `.pot -> .po` delivery, target language slot build routing (loose/archive files, Unity I2/Bundle, Unreal `.pak`, Godot `.translation`), Unity TMP/font patching, and verified builds |
 | `Engines.cs` | Engine detection (`godot`, `rpgmaker`, `renpy`, `unity`, `unreal`, `gamemaker`, `generic`), `IsEngineInternalMetadata`, RPG Maker event command extraction |
 | `Containers.cs` | `FolderContainer`, `ZipContainer` (AES-256), `PckContainer` (Godot `PCK v2` & `PCK v3`, up to 16 GiB) |
 | `Formats.cs` / `CatalogFormats.cs` / `StructuredTextFormats.cs` | `JSON`/`JSONC`, `CSV`/`TSV`, `XML`/`XLIFF`, repeated-key `INI`, `YAML`, `TOML`, `.strings`, `Lua`, `LocalizationTextFormat` (`loc-txt`), `PO`/`POT`, `XLSX`, `Ren’Py`, `StarTruckerCatalog` |

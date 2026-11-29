@@ -24,10 +24,12 @@ public partial class MainWindow
             if (GettextPoTargetBorder != null) GettextPoTargetBorder.Visibility = Visibility.Collapsed;
             if (UnityClassicRtlPluginBorder != null) UnityClassicRtlPluginBorder.Visibility = Visibility.Collapsed;
             if (GameMakerSettingsBorder != null) GameMakerSettingsBorder.Visibility = Visibility.Collapsed;
+            ResetTargetLanguageSlotUi();
             ResetQaGateUi();
             return;
         }
         string path = projectPath;
+        string password = ZipPassword?.Password ?? "";
         RefreshQaGate();
         var result = await Task.Run(() =>
         {
@@ -39,27 +41,32 @@ public partial class MainWindow
                 try { destination = PackageInstaller.ResolveInstallDestination(project); } catch { }
                 var state = PackageInstaller.GetInPlaceStatus(project);
                 string engine = projSettings.ScannedEngine;
-                var (hasActivePot, siblingPos) = new ProjectService(project).GetGettextPoStatus();
+                var svc = new ProjectService(project);
+                var (hasActivePot, siblingPos) = svc.GetGettextPoStatus();
                 string savedPoTarget = projSettings.GettextPoTarget;
+                IReadOnlyList<TargetLanguageSlot> languageSlots = [TargetLanguageSlot.DefaultOriginal];
+                try { languageSlots = svc.DiscoverTargetLanguageSlots(password); } catch { }
+                string savedLanguageSlot = projSettings.TargetLanguageSlot;
                 var rtlInspection = engine.Equals("unity", StringComparison.OrdinalIgnoreCase)
                     ? UnityClassicRtlPlugin.Inspect(project)
                     : null;
                 bool includeRtlPlugin = projSettings.IncludeClassicUnityRtlPlugin;
                 bool gameMakerShape = projSettings.GameMakerShapeArabic;
-                return (Destination: destination, State: state, Engine: engine, HasActivePot: hasActivePot, SiblingPos: siblingPos, SavedPoTarget: savedPoTarget, RtlPlugin: rtlInspection, IncludeRtlPlugin: includeRtlPlugin, GameMakerShape: gameMakerShape, Error: (string?)null);
+                return (Destination: destination, State: state, Engine: engine, HasActivePot: hasActivePot, SiblingPos: siblingPos, SavedPoTarget: savedPoTarget, LanguageSlots: languageSlots, SavedLanguageSlot: savedLanguageSlot, RtlPlugin: rtlInspection, IncludeRtlPlugin: includeRtlPlugin, GameMakerShape: gameMakerShape, Error: (string?)null);
             }
             catch (Exception error)
             {
-                return (Destination: "", State: (InPlaceInstallState?)null, Engine: "", HasActivePot: false, SiblingPos: new List<string>(), SavedPoTarget: "", RtlPlugin: (UnityRtlPluginInspection?)null, IncludeRtlPlugin: false, GameMakerShape: false, Error: (string?)error.Message);
+                return (Destination: "", State: (InPlaceInstallState?)null, Engine: "", HasActivePot: false, SiblingPos: new List<string>(), SavedPoTarget: "", LanguageSlots: (IReadOnlyList<TargetLanguageSlot>)[TargetLanguageSlot.DefaultOriginal], SavedLanguageSlot: "", RtlPlugin: (UnityRtlPluginInspection?)null, IncludeRtlPlugin: false, GameMakerShape: false, Error: (string?)error.Message);
             }
         });
 
         if (!IsLoaded || request != directInstallRefreshRequest || projectPath != path) return;
-        var (destination, state, engine, hasActivePot, siblingPos, savedPoTarget, rtlPlugin, includeRtlPlugin, gameMakerShape, error) = result;
+        var (destination, state, engine, hasActivePot, siblingPos, savedPoTarget, languageSlots, savedLanguageSlot, rtlPlugin, includeRtlPlugin, gameMakerShape, error) = result;
         bool showUnityTmp = engine.Equals("unity", StringComparison.OrdinalIgnoreCase);
         ApplyGameMakerSettingsUi(engine, gameMakerShape);
         UnityTmpSettingsBorder.Visibility = showUnityTmp ? Visibility.Visible : Visibility.Collapsed;
         ApplyUnityRtlPluginUi(showUnityTmp, destination, rtlPlugin, includeRtlPlugin);
+        PopulateTargetLanguageSlotSelector(languageSlots, savedLanguageSlot);
         PopulateGettextPoTargetSelector(hasActivePot, siblingPos, savedPoTarget);
         if (NavPackages != null)
         {
@@ -373,7 +380,7 @@ public partial class MainWindow
         string path = projectPath, password = ZipPassword.Password;
         if (!TrySyncSourceAdvancedSettings(path)) return;
 
-        (string Destination, string? Running, InPlaceInstallState? Existing, string Engine, string FontName, UnityArabicDisplayOptions UnityDisplay, PreBuildQaReport? Qa) precheck;
+        (string Destination, string? Running, InPlaceInstallState? Existing, string Engine, string FontName, UnityArabicDisplayOptions UnityDisplay, string TargetLanguageSlot, PreBuildQaReport? Qa) precheck;
         try
         {
             precheck = await Task.Run(() =>
@@ -386,10 +393,11 @@ public partial class MainWindow
                 string engine = projSettings.ScannedEngine;
                 var font = projSettings.ResolveDisplayFont(CustomFontsDir);
                 var unityDisplay = projSettings.ResolveUnityDisplayOptions();
+                string targetSlot = projSettings.TargetLanguageSlot;
                 PreBuildQaReport? qa = null;
                 try { qa = PreBuildQaGate.Evaluate(project); }
                 catch (Exception) { /* QA summary is advisory; never block the install flow on a gate failure. */ }
-                return (Destination: destination, Running: running, Existing: existing, Engine: engine, FontName: font.DisplayName, UnityDisplay: unityDisplay, Qa: qa);
+                return (Destination: destination, Running: running, Existing: existing, Engine: engine, FontName: font.DisplayName, UnityDisplay: unityDisplay, TargetLanguageSlot: targetSlot, Qa: qa);
             });
         }
         catch (Exception error)
@@ -429,10 +437,15 @@ public partial class MainWindow
         string unityLine = precheck.Engine.Equals("unity", StringComparison.OrdinalIgnoreCase)
             ? $"\n• إعدادات Unity TMP: التفاف الأسطر ({precheck.UnityDisplay.WrapLabel}) · حجم الخط ({precheck.UnityDisplay.ScaleLabel})"
             : "";
+        string targetSlotLine = !string.IsNullOrWhiteSpace(precheck.TargetLanguageSlot)
+            ? $"\n• فتحة اللغة المستهدفة: {TargetLanguageSlotService.FormatSlotDisplayLabel(precheck.TargetLanguageSlot)} (تبقى الإنجليزية الأصلية سليمة)"
+            : currentTargetLanguageSlots.Count > 1
+                ? "\n• فتحة اللغة المستهدفة: استبدال اللغة الأصلية (الإنجليزية — افتراضي)"
+                : "";
         string confirmText =
             $"{actionDesc}\n\n" +
             $"• مسار اللعبة التلقائي:\n{precheck.Destination}\n" +
-            $"• الخط المختار (عند دعم المحرك): {precheck.FontName}{unityLine}\n\n" +
+            $"• الخط المختار (عند دعم المحرك): {precheck.FontName}{unityLine}{targetSlotLine}\n\n" +
             "يمكنك في أي وقت استعادة اللعبة الأصلية بضغطة واحدة من زر «إزالة التعريب واستعادة الأصل».";
         confirmText += BuildQaConfirmSection(precheck.Qa);
 
