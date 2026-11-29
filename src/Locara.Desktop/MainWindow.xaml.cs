@@ -146,6 +146,7 @@ public partial class MainWindow:Window
             capability = null;
             ResetGlossaryAuditState();
             ResetQaGateState();
+            ResetEditorCategoryFilterUi();
             loadingSharedMemoryPref = true;
             try
             {
@@ -174,6 +175,7 @@ public partial class MainWindow:Window
             LoadDisplayFontSelector(opened.DisplayFont, opened.UnityWrap, opened.UnityScale, opened.UnityShaping, opened.UnityContrast);
             RefreshDirectInstallStatus();
             RefreshScannedFiles();
+            RefreshContentCategoriesAsync();
             PackageChoices.ItemsSource = null;
             ZipPassword.Clear();
             UnrealAesKey.Text = opened.UnrealAesKey;
@@ -231,12 +233,26 @@ public partial class MainWindow:Window
     private sealed record EditorPageData(List<Unit> Rows, string Engine);
     private static bool IsUnitIdSetFilter(string filter) => filter is "glossary" or "length";
 
-    private static EditorPageData ReadEditorPage(ProjectStore project, EditorView view, IReadOnlySet<string>? filterUnitIds = null)
+    private static EditorPageData ReadEditorPage(ProjectStore project, EditorView view,
+        IReadOnlySet<string>? filterUnitIds = null, ContentCategory categoryFilter = ContentCategory.All)
     {
-        var rows = IsUnitIdSetFilter(view.Filter)
-            ? project.UnitsByIds(filterUnitIds ?? (IReadOnlySet<string>)new HashSet<string>(), view.Search, view.Offset)
-            : project.Units(view.Search, view.Offset, status: view.Filter);
-        return new(rows, new ProjectSettings(project).ScannedEngine);
+        string engine = new ProjectSettings(project).ScannedEngine;
+        if (categoryFilter == ContentCategory.All)
+        {
+            var rows = IsUnitIdSetFilter(view.Filter)
+                ? project.UnitsByIds(filterUnitIds ?? (IReadOnlySet<string>)new HashSet<string>(), view.Search, view.Offset)
+                : project.Units(view.Search, view.Offset, status: view.Filter);
+            return new(rows, engine);
+        }
+
+        var allRows = IsUnitIdSetFilter(view.Filter)
+            ? project.UnitsByIds(filterUnitIds ?? (IReadOnlySet<string>)new HashSet<string>(), view.Search, offset: 0, limit: -1)
+            : project.Units(view.Search, offset: 0, limit: -1, status: view.Filter);
+        var filtered = ContentCategoryClassifier.Filter(allRows, categoryFilter, engine)
+            .Skip(view.Offset)
+            .Take(100)
+            .ToList();
+        return new(filtered, engine);
     }
 
     private async Task RefreshRows(bool rememberView = false)
@@ -244,6 +260,7 @@ public partial class MainWindow:Window
         if (projectPath == null) return;
         string path = projectPath;
         var view = new EditorView(Search.Text, ReviewStatus, offset);
+        ContentCategory categoryFilter = ReadEditorCategoryFilter();
         HashSet<string>? glossaryIds = view.Filter switch
         {
             "glossary" => glossaryViolationsById.Keys.ToHashSet(StringComparer.Ordinal),
@@ -260,7 +277,7 @@ public partial class MainWindow:Window
             var page = await Task.Run(() =>
             {
                 using var project = new ProjectStore(path);
-                var data = ReadEditorPage(project, view, glossaryIds);
+                var data = ReadEditorPage(project, view, glossaryIds, categoryFilter);
                 if (rememberView && !IsUnitIdSetFilter(view.Filter))
                     new ProjectSettings(project).SetEditorViewRaw(JsonSerializer.Serialize(view));
                 return data;
@@ -747,6 +764,7 @@ public partial class MainWindow:Window
             if (needsAesHint) SourceAdvancedExpander.IsExpanded = true;
             ScanLogExpander.IsExpanded = scan.Diagnostics.Count > 0 || scan.Units == 0;
             RefreshScannedFiles();
+            RefreshContentCategoriesAsync();
             if (openEditor && scan.Units > 0)
             {
                 ApplyEditorView(result.View!);

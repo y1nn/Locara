@@ -32,6 +32,7 @@ public partial class MainWindow
         if (work != null || projectPath == null) return;
         if (FilesPage.IsSelected || TranslationPage.IsSelected || SettingsPage.IsSelected) UpdateOverview();
         if (FilesPage.IsSelected) RefreshScannedFiles();
+        if (TranslationPage.IsSelected) RefreshContentCategoriesAsync();
         if (PackagesPage.IsSelected) RefreshDirectInstallStatus();
     }
 

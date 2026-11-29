@@ -529,6 +529,31 @@
            </StackPanel>
           </Grid>
 
+          <Border Style="{StaticResource SubtleCardBorderStyle}" Padding="12,9" Margin="0,0,0,10">
+           <StackPanel>
+            <Grid Margin="0,0,0,6">
+             <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+             </Grid.ColumnDefinitions>
+             <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+              <TextBlock Text="فئات النصوص المطلوب تعريبها" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+              <TextBlock x:Name="CategoryScopeSummaryText" Text="" FontSize="11.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="10,0,0,0"/>
+             </StackPanel>
+             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button Content="الكل" Click="SelectAllCategoriesClick" Style="{StaticResource GhostButtonStyle}" FontSize="11.5" Padding="8,3" Margin="0,0,4,0"/>
+              <Button Content="القصة والحوارات فقط" Click="SelectDialogueOnlyCategoriesClick" Style="{StaticResource GhostButtonStyle}" FontSize="11.5" Padding="8,3" Margin="0"/>
+             </StackPanel>
+            </Grid>
+            <WrapPanel>
+             <CheckBox x:Name="CatDialogueCheck" IsChecked="True" Checked="ContentCategoryCheckChanged" Unchecked="ContentCategoryCheckChanged" Content="القصة والحوارات (0)" FontSize="12" Margin="0,0,14,2"/>
+             <CheckBox x:Name="CatUiCheck" IsChecked="True" Checked="ContentCategoryCheckChanged" Unchecked="ContentCategoryCheckChanged" Content="القوائم والإعدادات (0)" FontSize="12" Margin="0,0,14,2"/>
+             <CheckBox x:Name="CatLoreCheck" IsChecked="True" Checked="ContentCategoryCheckChanged" Unchecked="ContentCategoryCheckChanged" Content="المهام والعناصر (0)" FontSize="12" Margin="0,0,14,2"/>
+             <CheckBox x:Name="CatGeneralCheck" IsChecked="True" Checked="ContentCategoryCheckChanged" Unchecked="ContentCategoryCheckChanged" Content="نصوص عامة (0)" FontSize="12" Margin="0,0,0,2"/>
+            </WrapPanel>
+           </StackPanel>
+          </Border>
+
           <Grid Margin="0,2,0,10">
            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
            <StackPanel Grid.Column="0">
@@ -958,6 +983,13 @@
          <RadioButton x:Name="EditorChipApproved" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Tag="approved" Click="EditorFilterChipClick" Content="معتمدة"/>
          <RadioButton x:Name="EditorChipGlossary" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Tag="glossary" Click="EditorFilterChipClick" Content="مخالفات المعجم" Visibility="Collapsed"/>
           <RadioButton x:Name="EditorChipLength" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Tag="length" Click="EditorFilterChipClick" Content="تحذيرات الطول" Visibility="Collapsed"/>
+         <ComboBox x:Name="EditorCategoryFilter" Width="148" SelectedIndex="0" SelectedValuePath="Tag" SelectionChanged="ChangeEditorCategoryFilter" FontSize="12" Margin="6,0,0,0" AutomationProperties.Name="فلتر فئة النص" ToolTip="تصفية السطور حسب فئة المحتوى">
+          <ComboBoxItem Content="كل الفئات" Tag="all"/>
+          <ComboBoxItem Content="القصة والحوارات" Tag="dialogue"/>
+          <ComboBoxItem Content="القوائم والإعدادات" Tag="ui"/>
+          <ComboBoxItem Content="المهام والعناصر" Tag="lore"/>
+          <ComboBoxItem Content="نصوص عامة" Tag="general"/>
+         </ComboBox>
          <Button x:Name="EditorGlossaryAuditBtn" Content="فحص المعجم" Click="RunGlossaryAuditClick" Padding="10,5" FontSize="12" Margin="6,0,0,0" ToolTip="فحص اتّساق السطور المترجمة مع المعجم اليدوي"/>
         </WrapPanel>
 
@@ -1321,6 +1353,15 @@
             </CheckBox>
            </StackPanel>
           </Border>
+
+          <!-- Multi-Language Slot Injection (shown automatically when game contains >= 1 non-English language) -->
+         <Border x:Name="TargetLanguageSlotBorder" Visibility="Collapsed" Style="{StaticResource SubtleCardBorderStyle}" Margin="0,12,0,0">
+          <StackPanel>
+           <TextBlock Text="فتحة اللغة المستهدفة داخل اللعبة (لإبقاء الإنجليزية سليمة)" FontWeight="SemiBold" Foreground="{DynamicResource AccentIndicator}" FontSize="13" Margin="0,0,0,6"/>
+           <ComboBox x:Name="TargetLanguageSlotSelector" DisplayMemberPath="DisplayLabel" SelectionChanged="SelectTargetLanguageSlot" FontSize="12" AutomationProperties.Name="فتحة اللغة المستهدفة داخل اللعبة"/>
+           <TextBlock x:Name="TargetLanguageSlotHint" Text="الوضع الافتراضي: يستبدل التعريب ملفات اللغة الإنجليزية الأصلية مع حفظ نسخة احتياطية كاملة." FontSize="11.5" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+          </StackPanel>
+         </Border>
 
           <!-- Engine-Conditional: Gettext (.pot -> .po) Target -->
          <Border x:Name="GettextPoTargetBorder" Visibility="Collapsed" Style="{StaticResource SubtleCardBorderStyle}" Margin="0,12,0,0">
@@ -1770,7 +1811,7 @@
           </Grid.ColumnDefinitions>
           <TextBlock Grid.Column="0" Text="تحديثات Locara والإصدار" FontSize="16" FontWeight="Bold" VerticalAlignment="Center"/>
           <Border Grid.Column="1" Background="{DynamicResource AccentSoft}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="9,2.5" VerticalAlignment="Center">
-           <TextBlock x:Name="AppCurrentVersionText" Text="v1.5.0" FlowDirection="LeftToRight" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentIndicator}"/>
+           <TextBlock x:Name="AppCurrentVersionText" Text="v1.6.0" FlowDirection="LeftToRight" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentIndicator}"/>
           </Border>
          </Grid>
          <TextBlock Text="يتحقّق Locara بهدوء عند التشغيل من أحدث إصدار رسمي عبر GitHub Releases (y1nn/Locara) بمهلة قصيرة وبدون أي تتبّع أو خوادم خارجية." FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,8"/>

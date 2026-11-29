@@ -26,7 +26,8 @@ public sealed record PreBuildQaReport(
     QaCategoryReport LengthWarnings,
     int LengthOverflowCount,
     GlossaryAuditReport GlossaryAudit,
-    IReadOnlyList<string> BlockingScanErrors)
+    IReadOnlyList<string> BlockingScanErrors,
+    int ExcludedCategoryUnits = 0)
 {
     public bool HasBlockers => Level == QaReadinessLevel.Blocked;
 
@@ -54,7 +55,11 @@ public sealed record PreBuildQaReport(
             return "لا توجد أسطر نشطة للبناء حالياً — افحص مصدر اللعبة أولاً.";
 
         if (Level == QaReadinessLevel.Ready)
+        {
+            if (ExcludedCategoryUnits > 0)
+                return $"جاهز للبناء — جميع أسطر الفئات المختارة معتمدة ({ApprovedUnits}/{Math.Max(0, TotalActiveUnits - ExcludedCategoryUnits)})، مع استثناء {ExcludedCategoryUnits} سطر خارج الفئات المحددة.";
             return $"جاهز للبناء — جميع الأسطر النشطة معتمدة ({ApprovedUnits}/{TotalActiveUnits}) وخالية من الأخطاء والتنبيهات.";
+        }
 
         var warnings = new List<string>(4);
         if (UntranslatedUnits.Count > 0)
@@ -82,6 +87,7 @@ public static class PreBuildQaGate
 
         var settings = new ProjectSettings(store);
         string engine = settings.ScannedEngine;
+        ContentCategory selectedCategories = settings.SelectedContentCategories;
         var blockingScanErrors = settings.ReadScanErrors()
             .Select(FormatDiagnostic)
             .Where(text => text.Length > 0)
@@ -96,9 +102,15 @@ public static class PreBuildQaGate
 
         int approvedUnits = 0;
         int draftUnits = 0;
+        int excludedCategoryUnits = 0;
 
         foreach (var unit in activeUnits)
         {
+            bool inSelectedCategory = selectedCategories == ContentCategory.All
+                || (ContentCategoryClassifier.ClassifyUnit(unit, engine) & selectedCategories) != ContentCategory.None;
+            if (!inSelectedCategory)
+                excludedCategoryUnits++;
+
             bool hasTarget = !string.IsNullOrWhiteSpace(unit.Target);
             bool hasTokenError = string.Equals(unit.Status, "conflict", StringComparison.Ordinal)
                 || !string.IsNullOrWhiteSpace(unit.Warning)
@@ -118,7 +130,7 @@ public static class PreBuildQaGate
                 draftUnits++;
             }
 
-            if (!hasTarget || string.Equals(unit.Status, "pending", StringComparison.Ordinal))
+            if (inSelectedCategory && (!hasTarget || string.Equals(unit.Status, "pending", StringComparison.Ordinal)))
                 untranslatedIds.Add(unit.Id);
 
             if (hasTarget)
@@ -167,15 +179,21 @@ public static class PreBuildQaGate
                     ? "جميع الأسطر المترجمة ملتزمة بالمعجم اليدوي."
                     : $"{glossaryIds.Count} سطر يخالف المعجم اليدوي ({glossaryAudit.TotalTermViolations} مخالفة).");
 
+        string untranslatedSummary = untranslatedIds.Count == 0
+            ? (excludedCategoryUnits > 0
+                ? $"جميع أسطر الفئات المختارة مترجمة (تم استثناء {excludedCategoryUnits} سطر خارج الفئات المحددة)."
+                : "جميع الأسطر النشطة مترجمة.")
+            : (excludedCategoryUnits > 0
+                ? $"{untranslatedIds.Count} سطر بانتظار الترجمة ضمن الفئات المختارة (تم استثناء {excludedCategoryUnits} سطر خارج الفئات المحددة)."
+                : $"{untranslatedIds.Count} سطر بانتظار الترجمة.");
+
         var untranslatedUnits = new QaCategoryReport(
             Key: "pending",
             Title: "أسطر غير مترجمة",
             Count: untranslatedIds.Count,
             IsBlocking: false,
             UnitIds: untranslatedIds,
-            Summary: untranslatedIds.Count == 0
-                ? "جميع الأسطر النشطة مترجمة."
-                : $"{untranslatedIds.Count} سطر بانتظار الترجمة.");
+            Summary: untranslatedSummary);
 
         var lengthWarnings = new QaCategoryReport(
             Key: "length",
@@ -220,7 +238,8 @@ public static class PreBuildQaGate
             LengthWarnings: lengthWarnings,
             LengthOverflowCount: lengthOverflowCount,
             GlossaryAudit: glossaryAudit,
-            BlockingScanErrors: blockingScanErrors);
+            BlockingScanErrors: blockingScanErrors,
+            ExcludedCategoryUnits: excludedCategoryUnits);
     }
 
     private static string FormatDiagnostic(Diagnostic diagnostic)

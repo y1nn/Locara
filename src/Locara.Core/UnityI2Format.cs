@@ -791,6 +791,8 @@ internal static class UnityTmpArabicPatcher
     }
 }
 
+public sealed record I2LanguageColumn(int Index, string Name, string Code);
+
 public sealed class UnityI2Format : IFormatHandler
 {
     public static UnityI2Format Instance { get; } = new();
@@ -812,8 +814,50 @@ public sealed class UnityI2Format : IFormatHandler
     public byte[] Apply(byte[] bytes, IReadOnlyDictionary<string, string> translations) =>
         ApplyWithFont(bytes, translations, fontChoice: null, out _);
 
+    internal static IReadOnlyList<I2LanguageColumn> ListAvailableLanguages(string filePath)
+    {
+        try
+        {
+            byte[]? resAssets = ReadResourcesBytesFromFile(filePath);
+            return resAssets == null ? [] : ListAvailableLanguagesFromBytes(resAssets);
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    internal static IReadOnlyList<I2LanguageColumn> ListAvailableLanguagesFromBytes(byte[] bytes)
+    {
+        try
+        {
+            byte[]? resAssets = ResolveResourcesBytes(bytes);
+            if (resAssets == null) return [];
+            var sf = UnitySerializedFile.TryRead(resAssets);
+            if (sf == null) return [];
+
+            var result = new List<I2LanguageColumn>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (_, parsed) in FindI2Objects(sf))
+            {
+                foreach (var lang in parsed.Languages)
+                {
+                    string key = !string.IsNullOrWhiteSpace(lang.Code) ? lang.Code.Trim() : lang.Name.Trim();
+                    if (key.Length > 0 && seen.Add(key))
+                        result.Add(lang);
+                }
+            }
+            return result;
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
     internal static byte[] ApplyWithFont(byte[] bytes, IReadOnlyDictionary<string, string> translations,
-        ArabicFontChoice? fontChoice, out bool arabicFontPatched, UnityArabicDisplayOptions? displayOptions = null)
+        ArabicFontChoice? fontChoice, out bool arabicFontPatched, UnityArabicDisplayOptions? displayOptions = null,
+        string? targetLocaleCode = null)
     {
         arabicFontPatched = false;
         if (translations.Count == 0) return bytes;
@@ -826,7 +870,7 @@ public sealed class UnityI2Format : IFormatHandler
             {
                 if (node.Name.Equals("resources.assets", StringComparison.OrdinalIgnoreCase))
                 {
-                    byte[] rewritten = ApplyToResources(node.Bytes, translations, fontChoice, out arabicFontPatched, displayOptions);
+                    byte[] rewritten = ApplyToResources(node.Bytes, translations, fontChoice, out arabicFontPatched, displayOptions, targetLocaleCode);
                     if (!ReferenceEquals(rewritten, node.Bytes)) anyChanged = true;
                     updatedNodes.Add(node with { Bytes = rewritten });
                 }
@@ -834,7 +878,7 @@ public sealed class UnityI2Format : IFormatHandler
             }
             return anyChanged ? bundle.Write(updatedNodes, out _) : bytes;
         }
-        return ApplyToResources(bytes, translations, fontChoice, out arabicFontPatched, displayOptions);
+        return ApplyToResources(bytes, translations, fontChoice, out arabicFontPatched, displayOptions, targetLocaleCode);
     }
 
     internal static bool HasI2Languages(string filePath)
@@ -862,7 +906,8 @@ public sealed class UnityI2Format : IFormatHandler
 
     internal static void ApplyToFile(string sourceFilePath, string destinationFilePath,
         IReadOnlyDictionary<string, string> translations, ArabicFontChoice? fontChoice,
-        CancellationToken cancellation, out bool arabicFontPatched, UnityArabicDisplayOptions? displayOptions = null)
+        CancellationToken cancellation, out bool arabicFontPatched, UnityArabicDisplayOptions? displayOptions = null,
+        string? targetLocaleCode = null)
     {
         arabicFontPatched = false;
         string file = Path.GetFileName(sourceFilePath);
@@ -870,13 +915,13 @@ public sealed class UnityI2Format : IFormatHandler
         {
             byte[] resAssets = UnityFsStream.TryReadNode(sourceFilePath, "resources.assets")
                 ?? throw new InvalidDataException("لم يُعثر على resources.assets داخل data.unity3d.");
-            byte[] patchedRes = ApplyToResources(resAssets, translations, fontChoice, out arabicFontPatched, displayOptions);
+            byte[] patchedRes = ApplyToResources(resAssets, translations, fontChoice, out arabicFontPatched, displayOptions, targetLocaleCode);
             UnityFsStream.PatchNode(sourceFilePath, destinationFilePath, "resources.assets", patchedRes, cancellation);
             return;
         }
 
         byte[] orig = File.ReadAllBytes(sourceFilePath);
-        byte[] updated = ApplyToResources(orig, translations, fontChoice, out arabicFontPatched, displayOptions);
+        byte[] updated = ApplyToResources(orig, translations, fontChoice, out arabicFontPatched, displayOptions, targetLocaleCode);
         Directory.CreateDirectory(Path.GetDirectoryName(destinationFilePath)!);
         File.WriteAllBytes(destinationFilePath, updated);
     }
@@ -923,7 +968,8 @@ public sealed class UnityI2Format : IFormatHandler
     }
 
     internal static byte[] ApplyToResources(byte[] resAssets, IReadOnlyDictionary<string, string> translations,
-        ArabicFontChoice? fontChoice, out bool arabicFontPatched, UnityArabicDisplayOptions? displayOptions = null)
+        ArabicFontChoice? fontChoice, out bool arabicFontPatched, UnityArabicDisplayOptions? displayOptions = null,
+        string? targetLocaleCode = null)
     {
         arabicFontPatched = false;
         if (translations.Count == 0) return resAssets;
@@ -939,23 +985,43 @@ public sealed class UnityI2Format : IFormatHandler
         bool anyI2Changed = false;
         foreach (var (obj, parsed) in FindI2Objects(sf))
         {
-            int langIdx = parsed.PrimaryLanguageIndex;
+            int primaryIdx = parsed.PrimaryLanguageIndex;
+            int targetIdx = string.IsNullOrWhiteSpace(targetLocaleCode)
+                ? primaryIdx
+                : ResolveTargetLanguageIndex(parsed.Languages, targetLocaleCode);
+            bool isAlternateSlot = targetIdx != primaryIdx;
+
             bool objChanged = false;
             var updatedTerms = new List<I2Term>(parsed.Terms.Count);
             for (int i = 0; i < parsed.Terms.Count; i++)
             {
                 var term = parsed.Terms[i];
                 string locator = $"i2:{obj.PathId}:{i}:{term.Key}";
-                if (term.TermType == 0 && langIdx < term.Languages.Count
-                    && translations.TryGetValue(locator, out string? translated)
-                    && translated != term.Languages[langIdx])
+                if (term.TermType == 0 && targetIdx < term.Languages.Count
+                    && translations.TryGetValue(locator, out string? translated))
                 {
-                    bool shouldShapeI2 = (arabicFontPatched || displayOptions != null) && opts.ShapeArabic;
-                    string finalValue = shouldShapeI2 && ArabicTextEngine.HasArabic(translated)
-                        ? ArabicTextEngine.WrapAndShape(translated, opts.MaxLineChars)
-                        : translated;
+                    if (translated != term.Languages[targetIdx])
+                    {
+                        bool shouldShapeI2 = (arabicFontPatched || displayOptions != null) && opts.ShapeArabic;
+                        string finalValue = shouldShapeI2 && ArabicTextEngine.HasArabic(translated)
+                            ? ArabicTextEngine.WrapAndShape(translated, opts.MaxLineChars)
+                            : translated;
+                        var langs = term.Languages.ToArray();
+                        langs[targetIdx] = finalValue;
+                        updatedTerms.Add(term with { Languages = langs });
+                        objChanged = true;
+                    }
+                    else
+                    {
+                        updatedTerms.Add(term);
+                    }
+                }
+                else if (isAlternateSlot && term.TermType == 0
+                    && primaryIdx < term.Languages.Count && targetIdx < term.Languages.Count
+                    && term.Languages[targetIdx] != term.Languages[primaryIdx])
+                {
                     var langs = term.Languages.ToArray();
-                    langs[langIdx] = finalValue;
+                    langs[targetIdx] = langs[primaryIdx];
                     updatedTerms.Add(term with { Languages = langs });
                     objChanged = true;
                 }
@@ -980,8 +1046,95 @@ public sealed class UnityI2Format : IFormatHandler
         return sf.Rewrite(replacements);
     }
 
+    private static readonly Dictionary<string, string> I2BaseSubtagToLanguageName = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["en"] = "English",
+        ["de"] = "German",
+        ["fr"] = "French",
+        ["ru"] = "Russian",
+        ["es"] = "Spanish",
+        ["it"] = "Italian",
+        ["pt"] = "Portuguese",
+        ["ja"] = "Japanese",
+        ["ko"] = "Korean",
+        ["zh"] = "Chinese",
+        ["pl"] = "Polish",
+        ["tr"] = "Turkish",
+        ["nl"] = "Dutch",
+        ["sv"] = "Swedish",
+        ["da"] = "Danish",
+        ["fi"] = "Finnish",
+        ["no"] = "Norwegian",
+        ["cs"] = "Czech",
+        ["hu"] = "Hungarian",
+        ["ro"] = "Romanian",
+        ["uk"] = "Ukrainian",
+        ["vi"] = "Vietnamese",
+        ["th"] = "Thai",
+        ["id"] = "Indonesian",
+        ["ar"] = "Arabic"
+    };
+
+    private static int ResolveTargetLanguageIndex(IReadOnlyList<I2LanguageColumn> languages, string targetLocaleCode)
+    {
+        string wanted = targetLocaleCode.Trim();
+        string wantedNorm = wanted.Replace('_', '-');
+        string wantedBase = ExtractBaseSubtag(wantedNorm);
+
+        // 1. Exact match on Code or Name (case-insensitive)
+        foreach (var lang in languages)
+        {
+            string codeNorm = lang.Code.Trim().Replace('_', '-');
+            if (codeNorm.Equals(wantedNorm, StringComparison.OrdinalIgnoreCase)
+                || lang.Name.Trim().Equals(wanted, StringComparison.OrdinalIgnoreCase))
+                return lang.Index;
+        }
+
+        // 2. Base subtag match on Code (e.g. "de" matches "de-DE" or "de-DE" matches "de")
+        foreach (var lang in languages)
+        {
+            string codeNorm = lang.Code.Trim().Replace('_', '-');
+            if (codeNorm.Length > 0 && ExtractBaseSubtag(codeNorm).Equals(wantedBase, StringComparison.OrdinalIgnoreCase))
+                return lang.Index;
+        }
+
+        // 3. Language name match via base subtag (e.g. "de" matching Name="German" or "German" matching Code="de")
+        if (I2BaseSubtagToLanguageName.TryGetValue(wantedBase, out string? mappedName))
+        {
+            foreach (var lang in languages)
+            {
+                if (lang.Name.Trim().Equals(mappedName, StringComparison.OrdinalIgnoreCase)
+                    || lang.Name.Trim().StartsWith(mappedName + " ", StringComparison.OrdinalIgnoreCase)
+                    || lang.Name.Trim().StartsWith(mappedName + "(", StringComparison.OrdinalIgnoreCase))
+                    return lang.Index;
+            }
+        }
+
+        foreach (var (code, name) in I2BaseSubtagToLanguageName)
+        {
+            if (name.Equals(wanted, StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var lang in languages)
+                {
+                    string codeNorm = lang.Code.Trim().Replace('_', '-');
+                    if (codeNorm.Length > 0 && ExtractBaseSubtag(codeNorm).Equals(code, StringComparison.OrdinalIgnoreCase))
+                        return lang.Index;
+                }
+            }
+        }
+
+        throw new InvalidOperationException($"لم يُعثر على عمود اللغة المستهدفة «{targetLocaleCode}» داخل جدول I2Languages.");
+    }
+
+    private static string ExtractBaseSubtag(string normalizedCode)
+    {
+        int dash = normalizedCode.IndexOf('-');
+        return dash > 0 ? normalizedCode[..dash] : normalizedCode;
+    }
+
     private sealed record I2Term(string Key, int TermType, IReadOnlyList<string> Languages, byte[] TrailingRaw);
-    private sealed record ParsedI2(byte[] PrefixBeforeTerms, IReadOnlyList<I2Term> Terms, byte[] TailAfterTerms, int PrimaryLanguageIndex);
+    private sealed record ParsedI2(byte[] PrefixBeforeTerms, IReadOnlyList<I2Term> Terms, byte[] TailAfterTerms,
+        int PrimaryLanguageIndex, IReadOnlyList<I2LanguageColumn> Languages);
 
     private static List<(UnitySerializedFile.ObjectEntry Obj, ParsedI2 Data)> FindI2Objects(UnitySerializedFile sf)
     {
@@ -1061,9 +1214,10 @@ public sealed class UnityI2Format : IFormatHandler
             terms.Add(new I2Term(key, termType, langs, data.Slice(trailingStart, pos - trailingStart).ToArray()));
         }
 
-        // Parse mLanguages in the tail to find English index (and double-check structural validity!)
+        // Parse mLanguages in the tail to find English index and collect all language columns!
         int tailStart = pos;
         int primaryIdx = 0;
+        var languages = new List<I2LanguageColumn>();
         if (pos + 12 <= data.Length)
         {
             int p = pos + 8; // CaseInsensitiveTerms(4) + OnMissingTranslation(4)
@@ -1072,18 +1226,21 @@ public sealed class UnityI2Format : IFormatHandler
                 int mLangCount = BinaryPrimitives.ReadInt32LittleEndian(data[p..]); p += 4;
                 if (mLangCount == expectedLangCount)
                 {
+                    bool foundPrimary = false;
                     for (int i = 0; i < mLangCount; i++)
                     {
                         if (!TryReadAlignedString(data, p, out string lname, out p)) break;
                         if (!TryReadAlignedString(data, p, out string lcode, out p)) break;
                         if (p + 4 > data.Length) break;
                         p += 4; // Flags
-                        if (lcode.Equals("en", StringComparison.OrdinalIgnoreCase)
+                        languages.Add(new I2LanguageColumn(i, lname, lcode));
+                        if (!foundPrimary && (lcode.Equals("en", StringComparison.OrdinalIgnoreCase)
                             || lcode.StartsWith("en-", StringComparison.OrdinalIgnoreCase)
-                            || lname.Equals("English", StringComparison.OrdinalIgnoreCase))
+                            || lcode.StartsWith("en_", StringComparison.OrdinalIgnoreCase)
+                            || lname.Equals("English", StringComparison.OrdinalIgnoreCase)))
                         {
                             primaryIdx = i;
-                            break;
+                            foundPrimary = true;
                         }
                     }
                 }
@@ -1094,7 +1251,8 @@ public sealed class UnityI2Format : IFormatHandler
             data[..termsStart].ToArray(),
             terms,
             data[tailStart..].ToArray(),
-            primaryIdx);
+            primaryIdx,
+            languages);
         return true;
     }
 

@@ -1187,9 +1187,60 @@ public sealed class UnrealPakFormat : IFormatHandler
         return slots;
     }
 
+    internal static IReadOnlyList<string> ListAvailableLocresLocales(string pakPath, byte[]? aesKey = null)
+    {
+        try
+        {
+            if (!UnrealPakCodec.IsUnrealPakFile(pakPath)) return [];
+            var info = UnrealPakCodec.ReadIndex(pakPath, aesKey: aesKey);
+            var locales = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var entry in info.Entries)
+            {
+                if (entry.UncompressedSize <= 0
+                    || !entry.Path.EndsWith(".locres", StringComparison.OrdinalIgnoreCase)
+                    || entry.Path.StartsWith("Engine/", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                string[] segments = entry.Path.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+                if (segments.Length < 2) continue;
+
+                string localeSeg = segments[^2];
+                if (LocaleClassifier.IsEnglishLocaleCode(localeSeg)) continue;
+                if (!LocaleClassifier.IsKnownLocaleToken(localeSeg) && !IsLikelyUnrealCultureSegment(localeSeg))
+                    continue;
+
+                if (seen.Add(localeSeg))
+                    locales.Add(localeSeg);
+            }
+
+            return locales;
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private static bool IsLikelyUnrealCultureSegment(string segment)
+    {
+        if (segment.Length is < 2 or > 15) return false;
+        string[] parts = segment.Split(['-', '_'], StringSplitOptions.None);
+        if (parts.Length is < 1 or > 3) return false;
+        if (parts[0].Length is not (2 or 3) || !parts[0].All(char.IsLetter)) return false;
+        for (int i = 1; i < parts.Length; i++)
+        {
+            if (parts[i].Length is < 2 or > 4 || !parts[i].All(char.IsLetterOrDigit))
+                return false;
+        }
+        return true;
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last", Justification = "Preserves backwards-compatible trailing optional parameters.")]
     internal static (string MountPoint, int Version, ulong PathHashSeed, List<UnrealPakPatchFile> PatchedFiles, string? InjectedFontName, int PatchedFontCount) BuildPatchedLocresEntries(
         string pakPath, IReadOnlyDictionary<string, string> translations, ArabicFontChoice? fontChoice = null,
-        CancellationToken cancellation = default, byte[]? aesKey = null)
+        CancellationToken cancellation = default, byte[]? aesKey = null, string? targetLocaleCode = null)
     {
         var info = UnrealPakCodec.ReadIndex(pakPath, cancellation, aesKey);
         var grouped = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
@@ -1219,6 +1270,7 @@ public sealed class UnrealPakFormat : IFormatHandler
             }
         }
 
+        bool hasTargetLocaleOverride = !string.IsNullOrWhiteSpace(targetLocaleCode);
         var patched = new List<UnrealPakPatchFile>();
         foreach (var (entryPath, innerTranslations) in grouped)
         {
@@ -1227,8 +1279,13 @@ public sealed class UnrealPakFormat : IFormatHandler
             if (entry == null) continue;
             byte[] originalLocres = UnrealPakCodec.ReadEntryBytes(pakPath, entry, info.Version, info.CompressionMethods, cancellation, aesKey);
             byte[] updatedLocres = UnrealLocresFormat.Instance.Apply(originalLocres, innerTranslations);
-            if (!ReferenceEquals(updatedLocres, originalLocres))
-                patched.Add(new UnrealPakPatchFile(entry.Path, updatedLocres));
+            if (!ReferenceEquals(updatedLocres, originalLocres) || (hasTargetLocaleOverride && innerTranslations.Count > 0))
+            {
+                string outputPath = hasTargetLocaleOverride
+                    ? ResolveTargetLocresPath(entry.Path, info.Entries, targetLocaleCode!)
+                    : entry.Path;
+                patched.Add(new UnrealPakPatchFile(outputPath, updatedLocres));
+            }
         }
 
         foreach (var (stPath, innerTranslations) in groupedStringTables)
@@ -1432,6 +1489,73 @@ public sealed class UnrealPakFormat : IFormatHandler
                 return true;
         }
         return false;
+    }
+
+    private static string ResolveTargetLocresPath(string sourceEntryPath, IReadOnlyList<UnrealPakEntryInfo> allEntries, string targetLocaleCode)
+    {
+        string normalizedSource = sourceEntryPath.Replace('\\', '/');
+        string[] srcSegments = normalizedSource.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        string wanted = targetLocaleCode.Trim();
+        string wantedNorm = wanted.Replace('_', '-');
+        string wantedBase = ExtractLocaleBaseSubtag(wantedNorm);
+
+        if (srcSegments.Length < 2)
+            return normalizedSource;
+
+        int localeIdx = srcSegments.Length - 2;
+        if (!LocaleClassifier.IsEnglishLocaleCode(srcSegments[localeIdx]))
+        {
+            for (int i = srcSegments.Length - 2; i >= 0; i--)
+            {
+                if (LocaleClassifier.IsEnglishLocaleCode(srcSegments[i]))
+                {
+                    localeIdx = i;
+                    break;
+                }
+            }
+        }
+
+        string? exactMatch = null;
+        string? baseMatch = null;
+        foreach (var candidate in allEntries)
+        {
+            if (!candidate.Path.EndsWith(".locres", StringComparison.OrdinalIgnoreCase)) continue;
+            string[] candSegments = candidate.Path.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (candSegments.Length != srcSegments.Length) continue;
+
+            bool structureMatches = true;
+            for (int i = 0; i < srcSegments.Length; i++)
+            {
+                if (i == localeIdx) continue;
+                if (!candSegments[i].Equals(srcSegments[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    structureMatches = false;
+                    break;
+                }
+            }
+            if (!structureMatches) continue;
+
+            string candNorm = candSegments[localeIdx].Replace('_', '-');
+            if (candNorm.Equals(wantedNorm, StringComparison.OrdinalIgnoreCase))
+            {
+                exactMatch = candidate.Path;
+                break;
+            }
+            if (baseMatch == null && ExtractLocaleBaseSubtag(candNorm).Equals(wantedBase, StringComparison.OrdinalIgnoreCase))
+                baseMatch = candidate.Path;
+        }
+
+        if (exactMatch != null) return exactMatch;
+        if (baseMatch != null) return baseMatch;
+
+        srcSegments[localeIdx] = wanted;
+        return string.Join('/', srcSegments);
+    }
+
+    private static string ExtractLocaleBaseSubtag(string normalizedCode)
+    {
+        int dash = normalizedCode.IndexOf('-');
+        return dash > 0 ? normalizedCode[..dash] : normalizedCode;
     }
 
     internal static string MakePakLocator(string entryPath, string innerLocator) =>

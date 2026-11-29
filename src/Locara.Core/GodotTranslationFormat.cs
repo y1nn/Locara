@@ -51,20 +51,47 @@ public sealed class GodotTranslationFormat : IFormatHandler
         return [];
     }
 
-    public byte[] Apply(byte[] bytes, IReadOnlyDictionary<string, string> translations)
+    public static string? ReadLocale(byte[] bytes)
     {
-        if (translations.Count == 0) return bytes;
-        var doc = ParseRsrc(bytes);
-        if (doc == null) return bytes;
+        try
+        {
+            return ParseRsrc(bytes)?.GetStringProperty("locale");
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
-        bool changed = doc.ResourceType switch
+    public byte[] Apply(byte[] bytes, IReadOnlyDictionary<string, string> translations) =>
+        ApplyWithLocaleOverride(bytes, translations, targetLocaleCode: null);
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Companion instance API alongside IFormatHandler.Apply.")]
+    public byte[] ApplyWithLocaleOverride(byte[] englishBytes, IReadOnlyDictionary<string, string> translations, string? targetLocaleCode)
+    {
+        bool hasLocaleOverride = !string.IsNullOrWhiteSpace(targetLocaleCode);
+        if (translations.Count == 0 && !hasLocaleOverride) return englishBytes;
+        var doc = ParseRsrc(englishBytes);
+        if (doc == null) return englishBytes;
+
+        bool changed = translations.Count > 0 && doc.ResourceType switch
         {
             "OptimizedTranslation" or "PHashTranslation" => ApplyOptimized(doc, translations),
             "Translation" => ApplyPlainTranslation(doc, translations),
             _ => false
         };
 
-        return changed ? WriteRsrc(doc) : bytes;
+        if (hasLocaleOverride)
+        {
+            string normalizedLocale = targetLocaleCode!.Trim();
+            if (!string.Equals(doc.GetStringProperty("locale"), normalizedLocale, StringComparison.Ordinal))
+            {
+                doc.SetStringProperty("locale", normalizedLocale);
+                changed = true;
+            }
+        }
+
+        return changed ? WriteRsrc(doc) : englishBytes;
     }
 
     private static IReadOnlyList<TextSlot> ExtractOptimized(RsrcDocument doc, string ctxBase)
@@ -347,6 +374,32 @@ public sealed class GodotTranslationFormat : IFormatHandler
         public string? GetStringProperty(string name) => FindProperty(name)?.StringValue;
         public int[]? GetInt32ArrayProperty(string name) => FindProperty(name)?.Int32ArrayValue;
         public byte[]? GetByteArrayProperty(string name) => FindProperty(name)?.ByteArrayValue;
+
+        public void SetStringProperty(string name, string value)
+        {
+            var p = FindProperty(name);
+            if (p != null)
+            {
+                p.StringValue = value;
+                return;
+            }
+
+            int strIdx = StringTable.IndexOf(name);
+            if (strIdx < 0)
+            {
+                strIdx = StringTable.Count;
+                StringTable.Add(name);
+            }
+
+            Properties.Insert(0, new RsrcProperty
+            {
+                NameIndex = (uint)strIdx,
+                Name = name,
+                InlineName = false,
+                VariantType = VariantString,
+                StringValue = value
+            });
+        }
 
         public void SetInt32ArrayProperty(string name, int[] value)
         {

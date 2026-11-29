@@ -445,8 +445,10 @@ public partial class MainWindow
             }
 
             InspectorTargetBox.IsEnabled = work == null;
+            string catLabel = ContentCategoryClassifier.GetShortArabicLabel(
+                ContentCategoryClassifier.ClassifyUnit(row, scannedEngine));
             string contextPart = string.IsNullOrWhiteSpace(row.Context) ? "" : $" · {row.Context}";
-            InspectorMetaText.Text = $"{row.Path} · {row.Locator}{contextPart}";
+            InspectorMetaText.Text = $"[{catLabel}] · {row.Path} · {row.Locator}{contextPart}";
             InspectorSourceText.Text = row.Source;
             InspectorTargetBox.Text = row.Target;
             UpdateInspectorTokenAndLengthState(row, row.Source, row.Target, row.Warning);
