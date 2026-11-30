@@ -261,4 +261,49 @@ public sealed class PreBuildQaGateTests
         Assert.Equal(0, report.TotalActiveUnits);
         Assert.Contains("لا توجد أسطر نشطة", report.Summary, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void TokenErrorsVsBlockingScanErrorsUseAccurateArabicSummaries()
+    {
+        using var ws = new TempWorkspace();
+        string gameDir = Directory.CreateDirectory(ws.PathOf("Game")).FullName;
+        File.WriteAllText(Path.Combine(gameDir, "ui.json"),
+            """{"ok":"Play","tok":"HP: {0} / {1}"}""",
+            Encoding.UTF8);
+
+        using var store = ProjectStore.Create(ws.PathOf("qa-wording.locara"), "QaWording", gameDir);
+        new ProjectService(store).Scan();
+        var bySource = store.Units(limit: -1).ToDictionary(u => u.Source);
+        bySource["Play"].Target = "العب";
+        bySource["HP: {0} / {1}"].Target = "الصحة: {1}"; // Dropped {0}
+        store.SavePage([(bySource["Play"], Approve: true), (bySource["HP: {0} / {1}"], Approve: false)]);
+
+        // 1. Token errors only -> clarifies auto-exclusion, does not claim the whole build is blocked
+        var tokenOnly = PreBuildQaGate.Evaluate(store);
+        Assert.Equal(QaReadinessLevel.Blocked, tokenOnly.Level);
+        Assert.True(tokenOnly.HasBlockers);
+        Assert.Empty(tokenOnly.BlockingScanErrors);
+        Assert.Equal(1, tokenOnly.TokenErrors.Count);
+        Assert.Contains("ستُستبعد", tokenOnly.Summary, StringComparison.Ordinal);
+        Assert.Contains("سيُستبعد", tokenOnly.TokenErrors.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("محظور قبل البناء", tokenOnly.Summary, StringComparison.Ordinal);
+
+        // 2. Both scan errors and token errors -> mentions both scan blocking and token exclusion
+        new ProjectSettings(store).WriteScanErrors([new Diagnostic("data/bad.json", "ملف تالف")]);
+        var both = PreBuildQaGate.Evaluate(store);
+        Assert.Equal(QaReadinessLevel.Blocked, both.Level);
+        Assert.Contains("محظور قبل البناء", both.Summary, StringComparison.Ordinal);
+        Assert.Contains("يمنع البناء", both.Summary, StringComparison.Ordinal);
+        Assert.Contains("تُستبعد", both.Summary, StringComparison.Ordinal);
+
+        // 3. Scan errors only -> states build-blocking scan error
+        bySource["HP: {0} / {1}"].Target = "الصحة: {0} / {1}";
+        store.SavePage([(bySource["HP: {0} / {1}"], Approve: true)]);
+        var scanOnly = PreBuildQaGate.Evaluate(store);
+        Assert.Equal(QaReadinessLevel.Blocked, scanOnly.Level);
+        Assert.Equal(0, scanOnly.TokenErrors.Count);
+        Assert.Single(scanOnly.BlockingScanErrors);
+        Assert.Contains("محظور قبل البناء", scanOnly.Summary, StringComparison.Ordinal);
+        Assert.Contains("يمنع البناء", scanOnly.Summary, StringComparison.Ordinal);
+    }
 }

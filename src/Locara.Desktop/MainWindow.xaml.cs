@@ -14,6 +14,9 @@ public partial class MainWindow:Window
     private string? packagePath;
     private CancellationTokenSource? work;
     private int offset;
+    private int lastEditorTotalCount;
+    private string currentScanVersion = "";
+    private EditorCategoryCacheEntry? editorCategoryCache;
     private bool recoveringTrial;
     private bool openingProject;
     private int editorRequest;
@@ -66,7 +69,12 @@ public partial class MainWindow:Window
         Loaded += (_, _) => SyncNavRailSelection();
         Loaded += async (_, _) => await RecoverTrial();
         Loaded += async (_, _) => await CheckForUpdatesOnStartupAsync();
-        Closed += (_, _) => recoveryLifetime.Cancel();
+        Closed += (_, _) =>
+        {
+            inspectorDebounceTimer?.Stop();
+            InvalidateEditorCategoryCache();
+            recoveryLifetime.Cancel();
+        };
     }
     private static string Selected(ComboBox box)=>((ComboBoxItem)box.SelectedItem).Content.ToString()!;
     private sealed record RecentProject(string Path, string Name, string SourceDisplay, string EngineBadge, double ProgressPercent, string StatsText)
@@ -106,6 +114,7 @@ public partial class MainWindow:Window
     private async Task<bool> SetProject(string path)
     {
         if (openingProject || work != null || !SaveEdits()) return false;
+        inspectorDebounceTimer?.Stop();
         openingProject = true;
         Tabs.IsEnabled = false;
         Status.Text = "جارٍ فتح المشروع…";
@@ -141,6 +150,9 @@ public partial class MainWindow:Window
 
             projectPath = opened.DirectoryPath;
             editorRequest++;
+            InvalidateEditorCategoryCache();
+            lastEditorTotalCount = 0;
+            currentScanVersion = "";
             packagePath = null;
             capabilityKey = null;
             capability = null;
@@ -230,45 +242,111 @@ public partial class MainWindow:Window
     private readonly object recentLock = new();
     private List<RecentProject>? latestRecent;
 
-    private sealed record EditorPageData(List<Unit> Rows, string Engine);
-    private static bool IsUnitIdSetFilter(string filter) => filter is "glossary" or "length";
+    private sealed record EditorCategoryCacheKey(
+        string ProjectPath,
+        string ScanVersion,
+        string Search,
+        string Filter,
+        ContentCategory CategoryFilter,
+        string IdsKey);
 
-    private static EditorPageData ReadEditorPage(ProjectStore project, EditorView view,
-        IReadOnlySet<string>? filterUnitIds = null, ContentCategory categoryFilter = ContentCategory.All)
+    private sealed record EditorCategoryCacheEntry(
+        EditorCategoryCacheKey Key,
+        string Engine,
+        List<Unit> AllRows);
+
+    private sealed record EditorPageData(
+        List<Unit> Rows,
+        int TotalCount,
+        string Engine,
+        string ScanVersion,
+        List<Unit>? CachedCategoryRows = null,
+        EditorCategoryCacheKey? CategoryCacheKey = null);
+
+    private void InvalidateEditorCategoryCache() => editorCategoryCache = null;
+
+    private static bool IsUnitIdSetFilter(string filter) => ProjectStore.IsUnitIdSetFilter(filter);
+
+    private HashSet<string>? CaptureEditorUnitIdFilter(string filter) => filter switch
     {
-        string engine = new ProjectSettings(project).ScannedEngine;
-        if (categoryFilter == ContentCategory.All)
-        {
-            var rows = IsUnitIdSetFilter(view.Filter)
-                ? project.UnitsByIds(filterUnitIds ?? (IReadOnlySet<string>)new HashSet<string>(), view.Search, view.Offset)
-                : project.Units(view.Search, view.Offset, status: view.Filter);
-            return new(rows, engine);
-        }
+        "glossary" => glossaryViolationsById.Keys.ToHashSet(StringComparer.Ordinal),
+        "length" => new HashSet<string>(lengthWarningUnitIds, StringComparer.Ordinal),
+        _ => null
+    };
 
-        var allRows = IsUnitIdSetFilter(view.Filter)
-            ? project.UnitsByIds(filterUnitIds ?? (IReadOnlySet<string>)new HashSet<string>(), view.Search, offset: 0, limit: -1)
-            : project.Units(view.Search, offset: 0, limit: -1, status: view.Filter);
-        var filtered = ContentCategoryClassifier.Filter(allRows, categoryFilter, engine)
-            .Skip(view.Offset)
-            .Take(100)
-            .ToList();
-        return new(filtered, engine);
+    private static string BuildUnitIdFilterKey(IReadOnlySet<string>? ids)
+    {
+        if (ids == null || ids.Count == 0) return "";
+        var sorted = ids.OrderBy(id => id, StringComparer.Ordinal).ToArray();
+        return Identity.Hash(Encoding.UTF8.GetBytes(string.Join('\n', sorted)));
     }
 
-    private async Task RefreshRows(bool rememberView = false)
+    private static EditorPageData ReadEditorPage(ProjectStore project, EditorView view,
+        IReadOnlySet<string>? filterUnitIds = null, ContentCategory categoryFilter = ContentCategory.All,
+        string idsKey = "")
+    {
+        var projSettings = new ProjectSettings(project);
+        string engine = projSettings.ScannedEngine;
+        string scanVersion = projSettings.ScanVersion;
+        int safeOffset = Math.Max(0, view.Offset);
+
+        if (categoryFilter == ContentCategory.All)
+        {
+            var page = project.FilteredUnitsPage(view.Search, view.Filter, filterUnitIds, categoryFilter, engine, safeOffset, limit: 100);
+            return new(page.Rows, page.TotalCount, engine, scanVersion);
+        }
+
+        var allMatched = project.FilteredUnits(view.Search, view.Filter, filterUnitIds, categoryFilter, engine, offset: 0, limit: -1);
+        var slice = allMatched.Skip(safeOffset).Take(100).ToList();
+        var cacheKey = new EditorCategoryCacheKey(project.DirectoryPath, scanVersion, view.Search, view.Filter, categoryFilter, idsKey);
+        return new(slice, allMatched.Count, engine, scanVersion, allMatched, cacheKey);
+    }
+
+    private async void PersistEditorViewIfLatestAsync(string path, EditorView view, int request)
+    {
+        await editorReads.WaitAsync();
+        try
+        {
+            if (request != editorRequest || projectPath != path) return;
+            await Task.Run(() =>
+            {
+                using var project = new ProjectStore(path, commandTimeout: 2);
+                new ProjectSettings(project).SetEditorViewRaw(JsonSerializer.Serialize(view));
+            });
+        }
+        catch { }
+        finally { editorReads.Release(); }
+    }
+
+    private async Task RefreshRows(bool rememberView = false, bool useCategoryCache = false)
     {
         if (projectPath == null) return;
         string path = projectPath;
         var view = new EditorView(Search.Text, ReviewStatus, offset);
         ContentCategory categoryFilter = ReadEditorCategoryFilter();
-        HashSet<string>? glossaryIds = view.Filter switch
+        HashSet<string>? filterUnitIds = CaptureEditorUnitIdFilter(view.Filter);
+        string idsKey = BuildUnitIdFilterKey(filterUnitIds);
+
+        if (useCategoryCache && categoryFilter != ContentCategory.All && editorCategoryCache is { } cached)
         {
-            "glossary" => glossaryViolationsById.Keys.ToHashSet(StringComparer.Ordinal),
-            "length" => new HashSet<string>(lengthWarningUnitIds, StringComparer.Ordinal),
-            _ => null
-        };
+            var expectedKey = new EditorCategoryCacheKey(path, currentScanVersion, view.Search, view.Filter, categoryFilter, idsKey);
+            if (cached.Key == expectedKey)
+            {
+                int cachedRequest = ++editorRequest;
+                var slice = cached.AllRows.Skip(Math.Max(0, view.Offset)).Take(100).ToList();
+                var cachedPage = new EditorPageData(slice, cached.AllRows.Count, cached.Engine, cached.Key.ScanVersion);
+                ApplyEditorPage(cachedPage, view.Offset);
+                if (rememberView && !IsUnitIdSetFilter(view.Filter))
+                    PersistEditorViewIfLatestAsync(path, view, cachedRequest);
+                return;
+            }
+        }
+
+        InvalidateEditorCategoryCache();
         int request = ++editorRequest;
         Rows.IsEnabled = false;
+        if (EditorPrevBtn != null) EditorPrevBtn.IsEnabled = false;
+        if (EditorNextBtn != null) EditorNextBtn.IsEnabled = false;
         PageInfo.Text = "جارٍ تحميل النصوص…";
         await editorReads.WaitAsync();
         try
@@ -277,12 +355,19 @@ public partial class MainWindow:Window
             var page = await Task.Run(() =>
             {
                 using var project = new ProjectStore(path);
-                var data = ReadEditorPage(project, view, glossaryIds, categoryFilter);
+                var data = ReadEditorPage(project, view, filterUnitIds, categoryFilter, idsKey);
                 if (rememberView && !IsUnitIdSetFilter(view.Filter))
                     new ProjectSettings(project).SetEditorViewRaw(JsonSerializer.Serialize(view));
                 return data;
             });
-            if (request == editorRequest) ApplyEditorPage(page, view.Offset);
+            if (request == editorRequest)
+            {
+                if (page.CachedCategoryRows != null && page.CategoryCacheKey != null)
+                    editorCategoryCache = new EditorCategoryCacheEntry(page.CategoryCacheKey, page.Engine, page.CachedCategoryRows);
+                else
+                    editorCategoryCache = null;
+                ApplyEditorPage(page, view.Offset);
+            }
         }
         catch (Exception error)
         {
@@ -290,6 +375,8 @@ public partial class MainWindow:Window
             {
                 PageInfo.Text = "تعذّر تحميل النصوص.";
                 Status.Text = error.Message;
+                if (EditorPrevBtn != null) EditorPrevBtn.IsEnabled = offset > 0;
+                if (EditorNextBtn != null) EditorNextBtn.IsEnabled = false;
             }
         }
         finally
@@ -302,15 +389,59 @@ public partial class MainWindow:Window
     private void ApplyEditorPage(EditorPageData page, int pageOffset)
     {
         var rows = page.Rows;
+        int totalCount = page.TotalCount;
+        lastEditorTotalCount = totalCount;
+        currentScanVersion = page.ScanVersion;
         Rows.ItemsSource = rows;
         savedTargets = rows.ToDictionary(row => row.Id, row => row.Target);
         scannedEngine = page.Engine;
         Rows.IsEnabled = true;
-        PageInfo.Text = rows.Count == 0 ? "لا توجد نصوص" : $"الصفوف {pageOffset + 1}–{pageOffset + rows.Count}";
+        if (totalCount == 0)
+            PageInfo.Text = "لا توجد نصوص مطابقة";
+        else if (rows.Count == 0)
+            PageInfo.Text = $"لا توجد صفوف في هذه الصفحة (الإجمالي {totalCount:N0})";
+        else
+            PageInfo.Text = $"الصفوف {pageOffset + 1:N0}–{pageOffset + rows.Count:N0} من {totalCount:N0}";
+        if (EditorPrevBtn != null)
+            EditorPrevBtn.IsEnabled = pageOffset > 0;
+        if (EditorNextBtn != null)
+            EditorNextBtn.IsEnabled = pageOffset + rows.Count < totalCount;
+        UpdateEditorClearFiltersVisibility();
         if (rows.Count > 0 && Rows.SelectedItem == null)
             Rows.SelectedIndex = 0;
         else
             PopulateEditorInspector(Rows.SelectedItem as Unit);
+    }
+
+    private void UpdateEditorClearFiltersVisibility()
+    {
+        if (EditorClearFiltersBtn == null) return;
+        bool hasFilter = !string.IsNullOrWhiteSpace(Search?.Text)
+            || ReviewStatus.Length > 0
+            || ReadEditorCategoryFilter() != ContentCategory.All;
+        EditorClearFiltersBtn.Visibility = hasFilter ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void EditorSearchTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (IsLoaded) UpdateEditorClearFiltersVisibility();
+    }
+
+    private async void ClearEditorFiltersClick(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || projectPath == null || !SaveEdits()) return;
+        settingProject = true;
+        try
+        {
+            Search.Clear();
+            ReviewFilter.SelectedValue = "";
+            SyncEditorFilterChips("");
+        }
+        finally { settingProject = false; }
+        ResetEditorCategoryFilterUi();
+        UpdateEditorClearFiltersVisibility();
+        offset = 0;
+        await RefreshRows(rememberView: true);
     }
 
     private bool SaveEdits(Unit? selected = null, bool approve = false, bool approvePage = false, bool commit = true,
@@ -336,6 +467,7 @@ public partial class MainWindow:Window
         {
             using var project = new ProjectStore(projectPath, commandTimeout: 1);
             project.SavePage(edits);
+            InvalidateEditorCategoryCache();
             foreach (var edit in edits) savedTargets[edit.Unit.Id] = edit.Unit.Target;
             var newlyApproved = edits
                 .Where(e => e.Approve && e.Unit.Status == "approved" && !string.IsNullOrWhiteSpace(e.Unit.Target))
@@ -360,6 +492,7 @@ public partial class MainWindow:Window
                     var rows = Rows.Items.OfType<Unit>().Where(row => row != draft).ToList();
                     Rows.ItemsSource = rows;
                     savedTargets.Remove(draft.Id);
+                    InvalidateEditorCategoryCache();
                 }
                 return false;
             }
@@ -371,6 +504,7 @@ public partial class MainWindow:Window
                 if (choice == MessageBoxResult.Yes) current.Target = draft.Target;
                 Rows.ItemsSource = Rows.Items.OfType<Unit>().Select(row => row == draft ? current : row).ToList();
                 Rows.SelectedItem = current;
+                InvalidateEditorCategoryCache();
             }
         }
         catch (Exception ex) { Status.Text = ex.Message; }
@@ -415,6 +549,7 @@ public partial class MainWindow:Window
             if (keepTranslationInteractive) SetTranslationRunLock(running: false);
             else { Tabs.IsEnabled = true; SetStudioNavEnabled(enabled: true); }
             SyncSettingsProjectScope();
+            InvalidateEditorCategoryCache();
             await RefreshRows();
             UpdateOverview();
         }
@@ -779,9 +914,26 @@ public partial class MainWindow:Window
             }
         });
     }
-    private async void SearchRows(object sender,RoutedEventArgs e){if (!SaveEdits()) return;offset=0;await RefreshRows(rememberView: true);}
-    private async void Previous(object sender,RoutedEventArgs e){if (!Rows.IsEnabled || !SaveEdits()) return;offset=Math.Max(0,offset-100);await RefreshRows(rememberView: true);}
-    private async void Next(object sender,RoutedEventArgs e){if(Rows.IsEnabled && Rows.Items.Count==100 && SaveEdits()){offset+=100;await RefreshRows(rememberView: true);}}
+    private async void SearchRows(object sender, RoutedEventArgs e)
+    {
+        if (!SaveEdits()) return;
+        offset = 0;
+        await RefreshRows(rememberView: true);
+    }
+
+    private async void Previous(object sender, RoutedEventArgs e)
+    {
+        if (!Rows.IsEnabled || offset <= 0 || !SaveEdits()) return;
+        offset = Math.Max(0, offset - 100);
+        await RefreshRows(rememberView: true, useCategoryCache: true);
+    }
+
+    private async void Next(object sender, RoutedEventArgs e)
+    {
+        if (!Rows.IsEnabled || offset + Rows.Items.Count >= lastEditorTotalCount || !SaveEdits()) return;
+        offset += 100;
+        await RefreshRows(rememberView: true, useCategoryCache: true);
+    }
     private void SaveSelected(object sender,RoutedEventArgs e)
     {
         if (Rows.IsEnabled && Rows.SelectedItem is Unit row && SaveEdits(row)) Status.Text = "حُفظت الترجمة";
@@ -813,11 +965,17 @@ public partial class MainWindow:Window
             int eligible = plan.Resources.Sum(resource => resource.Translations);
             BuildLog.Text = $"النصوص المؤهلة — {eligible}\nالملفات التي ستتغير — {plan.ChangedFiles.Count}";
             if (plan.ChangedFiles.Count > 0) BuildLog.Text += "\n" + string.Join('\n', plan.ChangedFiles);
+            if (plan.SkippedUnroutableFiles.Count > 0)
+                BuildLog.Text += $"\nالملفات المستثناة لحماية الأصل (بلا مسار في فتحة اللغة) — {plan.SkippedUnroutableFiles.Count}";
             if (plan.Notice.Length > 0) BuildLog.Text += "\n" + plan.Notice;
             if (plan.Blocked > 0) BuildLog.Text += $"\nالنصوص المستبعدة من البناء — {plan.Blocked}";
             if (plan.ChangedFiles.Count == 0)
             {
-                BuildLog.Text += eligible == 0 ? "\nلا توجد ترجمات مؤهلة لهذا البناء." : "\nتطابق الترجمات المؤهلة محتوى الملفات الحالي.";
+                BuildLog.Text += plan.SkippedUnroutableFiles.Count > 0 && eligible == 0
+                    ? "\nاستُثنيت جميع الملفات المترجمة لعدم وجود مسار مقابل في فتحة اللغة المختارة (بقيت الملفات الأصلية سليمة)."
+                    : eligible == 0
+                        ? "\nلا توجد ترجمات مؤهلة لهذا البناء."
+                        : "\nتطابق الترجمات المؤهلة محتوى الملفات الحالي.";
                 return;
             }
             string destination;
@@ -957,5 +1115,23 @@ public partial class MainWindow:Window
         });
     }
     private void CancelWork(object sender,RoutedEventArgs e)=>work?.Cancel();
-    protected override void OnClosing(System.ComponentModel.CancelEventArgs e){if(work!=null){work.Cancel();e.Cancel=true;Status.Text="جارٍ إلغاء العملية؛ أعد إغلاق التطبيق بعد اكتمالها.";}else if (!SaveEdits()) e.Cancel = true;base.OnClosing(e);}
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        inspectorDebounceTimer?.Stop();
+        if (work != null)
+        {
+            work.Cancel();
+            e.Cancel = true;
+            Status.Text = "جارٍ إلغاء العملية؛ أعد إغلاق التطبيق بعد اكتمالها.";
+        }
+        else if (!SaveEdits())
+        {
+            e.Cancel = true;
+        }
+        else
+        {
+            InvalidateEditorCategoryCache();
+        }
+        base.OnClosing(e);
+    }
 }

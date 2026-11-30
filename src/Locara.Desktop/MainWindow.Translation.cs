@@ -457,15 +457,20 @@ public partial class MainWindow
     {
         if (projectPath is not { } path || !SaveEdits()) return;
         string search = Search.Text, status = ReviewStatus;
+        ContentCategory editorCategory = ReadEditorCategoryFilter();
+        HashSet<string>? editorFilterIds = CaptureEditorUnitIdFilter(status);
         try
         {
             var result = await Task.Run(() =>
             {
                 using var project = new ProjectStore(path);
-                var rows = project.Units(search, limit: -1, status: status).Where(row => row.Status == "pending").ToList();
+                string engine = new ProjectSettings(project).ScannedEngine;
+                var rows = project.FilteredUnits(search, status, editorFilterIds, editorCategory, engine, offset: 0, limit: -1)
+                    .Where(row => row.Status == "pending")
+                    .ToList();
                 return (rows.Count, Characters: rows.Sum(row => row.Source.Length));
             });
-            if (projectPath == path && Search.Text == search && ReviewStatus == status)
+            if (projectPath == path && Search.Text == search && ReviewStatus == status && ReadEditorCategoryFilter() == editorCategory)
                 Status.Text = $"{result.Count} نصاً في نتائج البحث / {result.Characters} حرفاً.";
         }
         catch (Exception error) { if (projectPath == path) Status.Text = error.Message; }
@@ -481,7 +486,8 @@ public partial class MainWindow
 
     private async void TranslateSection(object sender, RoutedEventArgs e) => await Translate();
     private async void TranslateAll(object sender, RoutedEventArgs e) => await Translate(all: true);
-    private async void TranslateSample(object sender, RoutedEventArgs e) => await Translate(maximumUnits: 3);
+    private async void TranslateSample(object sender, RoutedEventArgs e)
+        => await Translate(maximumUnits: 3, all: TranslationMode?.SelectedValue as string != "editor-scope");
     private async void ResumeTranslation(object sender, RoutedEventArgs e) => await Translate(resume: true);
 
     private async Task Translate(IReadOnlyList<Unit>? selection = null, int? maximumUnits = null,
@@ -499,6 +505,8 @@ public partial class MainWindow
         {
             string search = Search.Text, filter = ReviewStatus;
             ContentCategory selectedCats = ReadSelectedContentCategories();
+            ContentCategory editorCategory = ReadEditorCategoryFilter();
+            HashSet<string>? editorFilterIds = CaptureEditorUnitIdFilter(filter);
             var selectedRows = selection?.Where(row => row.Status == "pending")
                 .ToDictionary(row => row.Id, row => row.Revision, StringComparer.Ordinal);
             string label = all ? "مشروع التعريب" : selection != null ? "الصفوف المحددة"
@@ -517,11 +525,16 @@ public partial class MainWindow
                 {
                     captured = runner.Capture(label, selectedRows, options);
                 }
-                else
+                else if (all)
                 {
-                    var sourceRows = all ? project.Units(limit: -1) : project.Units(search, limit: -1, status: filter);
+                    var sourceRows = project.Units(limit: -1);
                     if (selectedCats != ContentCategory.All)
                         sourceRows = ContentCategoryClassifier.Filter(sourceRows, selectedCats, engine);
+                    captured = runner.Capture(label, sourceRows, options);
+                }
+                else
+                {
+                    var sourceRows = project.FilteredUnits(search, filter, editorFilterIds, editorCategory, engine, offset: 0, limit: -1);
                     captured = runner.Capture(label, sourceRows, options);
                 }
                 return (captured, runner.Estimate(captured, maximumUnits), runner.Usage(captured));
@@ -720,10 +733,14 @@ public partial class MainWindow
         var dialog = new SaveFileDialog { Title = "تصدير نتائج البحث للمراجعة", Filter = "CSV|*.csv", FileName = "Locara-review.csv" };
         if (dialog.ShowDialog(this) != true) return;
         string path = projectPath, search = Search.Text, status = ReviewStatus;
+        ContentCategory editorCategory = ReadEditorCategoryFilter();
+        HashSet<string>? editorFilterIds = CaptureEditorUnitIdFilter(status);
         await Run(cancellation => Task.Run(() =>
         {
             using var project = new ProjectStore(path);
-            new ReviewExchange(project).Export(dialog.FileName, project.Units(search, limit: -1, status: status));
+            string engine = new ProjectSettings(project).ScannedEngine;
+            var rows = project.FilteredUnits(search, status, editorFilterIds, editorCategory, engine, offset: 0, limit: -1);
+            new ReviewExchange(project).Export(dialog.FileName, rows);
         }, cancellation));
     }
 

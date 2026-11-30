@@ -174,4 +174,95 @@ public sealed class ContentCategoryTests
         Assert.Equal("نصوص عامة أخرى", ContentCategoryClassifier.GetArabicLabel(ContentCategory.GeneralOther));
         Assert.Equal("عام", ContentCategoryClassifier.GetShortArabicLabel(ContentCategory.GeneralOther));
     }
+
+    [Theory]
+    [InlineData("locales/en.json", "options/subtitle_size", "", "Subtitle Size")]
+    [InlineData("locales/en.json", "ui/show_subtitles", "", "Show Subtitles")]
+    [InlineData("locales/en.json", "settings/dialogue_speed", "", "Dialogue Speed")]
+    [InlineData("locales/en.json", "ui/skip_cutscene", "", "Skip Cutscene")]
+    [InlineData("locales/en.json", "menu/story_mode", "", "Story Mode")]
+    [InlineData("locales/en.json", "settings/narrator_toggle", "", "Screen Reader")]
+    [InlineData("locales/en.json", "hud/prompt_talk", "", "Press {0} to Talk")]
+    [InlineData("ui/subtitles.json", "/subtitles/opacity", "", "Subtitle Opacity")]
+    [InlineData("ui/subtitles.json", "/subtitles/background_color", "", "Background Color")]
+    [InlineData("hud/prompts.json", "/interact_npc", "", "Press E to Talk")]
+    public void UiAndSettingsControlsReferencingDialogueClassifyAsUiAndSettings(
+        string path,
+        string locator,
+        string context,
+        string source)
+    {
+        ContentCategory category = ContentCategoryClassifier.Classify(path, locator, context, source);
+        Assert.Equal(ContentCategory.UiAndSettings, category);
+    }
+
+    [Theory]
+    [InlineData("data.win", "strg:501", "Who's there?", "gamemaker")]
+    [InlineData("data.win", "strg:502", "Watch out!", "gamemaker")]
+    [InlineData("strings.json", "ID_503", "Wait... what?", "")]
+    [InlineData("Game.locres", "NS_001/K_004", "I'm sorry.", "unreal")]
+    [InlineData("strings.json", "ID_505", "Come with me.", "")]
+    [InlineData("data.win", "strg:506", "Save me!", "gamemaker")]
+    [InlineData("strings.json", "ID_507", "من هناك؟", "")]
+    [InlineData("data.win", "strg:508", "\"Are you sure?\"", "gamemaker")]
+    [InlineData("data.win", "strg:509", "Elena: Are you sure?", "gamemaker")]
+    public void ShortSpokenDialogueInOpaqueFlatFilesClassifiesAsDialogue(
+        string path,
+        string locator,
+        string source,
+        string engine)
+    {
+        ContentCategory category = ContentCategoryClassifier.Classify(path, locator, "", source, engine);
+        Assert.Equal(ContentCategory.DialogueAndSubtitles, category);
+    }
+
+    [Theory]
+    [InlineData("data.win", "strg:601", "Quit game?", "gamemaker")]
+    [InlineData("data.win", "strg:602", "Exit to desktop?", "gamemaker")]
+    [InlineData("strings.json", "ID_603", "Delete save?", "")]
+    [InlineData("strings.json", "ID_604", "Overwrite file?", "")]
+    [InlineData("Game.locres", "NS_001/K_605", "Are you sure?", "unreal")]
+    [InlineData("Game.locres", "NS_001/K_606", "Are you sure you want to quit?", "unreal")]
+    [InlineData("strings.json", "ID_607", "Reset settings?", "")]
+    [InlineData("strings.json", "ID_608", "Apply changes?", "")]
+    [InlineData("strings.json", "ID_609", "Discard changes?", "")]
+    [InlineData("strings.json", "ID_610", "Save changes?", "")]
+    [InlineData("data.win", "strg:611", "Restart required!", "gamemaker")]
+    [InlineData("data.win", "strg:612", "Please wait...", "gamemaker")]
+    public void UiConfirmationQuestionsAndShortAlertsAreNeverClassifiedAsDialogue(
+        string path,
+        string locator,
+        string source,
+        string engine)
+    {
+        ContentCategory category = ContentCategoryClassifier.Classify(path, locator, "", source, engine);
+        Assert.NotEqual(ContentCategory.DialogueAndSubtitles, category);
+        Assert.Equal(ContentCategory.UiAndSettings, category);
+    }
+
+    [Theory]
+    [InlineData("strings.json", "dlg_01", "", "Keep your voice down.", ContentCategory.DialogueAndSubtitles)]
+    [InlineData("strings.json", "convo_guard_02", "", "Move along, traveler.", ContentCategory.DialogueAndSubtitles)]
+    [InlineData("ui/confirm_dlg/btn_ok.json", "/modal/confirm_dlg/btn_ok", "", "OK", ContentCategory.UiAndSettings)]
+    [InlineData("strings.json", "qst_01", "", "Retrieve the rusted key from the cellar.", ContentCategory.LoreQuestsAndItems)]
+    [InlineData("strings.json", "itm_sword", "", "Forged from pale iron.", ContentCategory.LoreQuestsAndItems)]
+    [InlineData("strings.json", "wpn_longbow", "", "Yew Longbow", ContentCategory.LoreQuestsAndItems)]
+    [InlineData("strings.json", "ach_first_win", "", "Complete the opening stage.", ContentCategory.LoreQuestsAndItems)]
+    [InlineData("strings.json", "tut_dodge", "", "Press Shift to dodge incoming attacks.", ContentCategory.LoreQuestsAndItems)]
+    [InlineData("strings.json", "inv_slot_01", "", "Empty Slot", ContentCategory.LoreQuestsAndItems)]
+    [InlineData("strings.json", "cfg_graphics", "", "Graphics Quality", ContentCategory.UiAndSettings)]
+    [InlineData("strings.json", "opt_audio", "", "Audio", ContentCategory.UiAndSettings)]
+    [InlineData("strings.json", "lbl_score", "", "Score", ContentCategory.UiAndSettings)]
+    [InlineData("strings.json", "chk_subtitles", "", "Show Subtitles", ContentCategory.UiAndSettings)]
+    [InlineData("strings.json", "sld_voice", "", "Voice Volume", ContentCategory.UiAndSettings)]
+    public void CommonGameKeyAbbreviationsClassifyAccurately(
+        string path,
+        string locator,
+        string context,
+        string source,
+        ContentCategory expected)
+    {
+        ContentCategory category = ContentCategoryClassifier.Classify(path, locator, context, source);
+        Assert.Equal(expected, category);
+    }
 }

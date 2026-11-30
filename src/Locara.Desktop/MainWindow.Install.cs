@@ -449,8 +449,14 @@ public partial class MainWindow
             "يمكنك في أي وقت استعادة اللعبة الأصلية بضغطة واحدة من زر «إزالة التعريب واستعادة الأصل».";
         confirmText += BuildQaConfirmSection(precheck.Qa);
 
+        bool qaScanBlocked = precheck.Qa is { BlockingScanErrors.Count: > 0 };
         bool qaBlocked = precheck.Qa is { HasBlockers: true };
-        if (MessageBox.Show(this, confirmText, qaBlocked ? heading + " — ⛔ أخطاء حرجة" : heading, MessageBoxButton.YesNo,
+        string confirmTitle = qaScanBlocked
+            ? heading + " — ⛔ أخطاء فحص"
+            : qaBlocked
+                ? heading + " — ⚠ أخطاء حرجة"
+                : heading;
+        if (MessageBox.Show(this, confirmText, confirmTitle, MessageBoxButton.YesNo,
                 qaBlocked ? MessageBoxImage.Warning : MessageBoxImage.Question,
                 qaBlocked ? MessageBoxResult.No : MessageBoxResult.Yes) != MessageBoxResult.Yes)
             return;

@@ -492,7 +492,7 @@
            </Grid.ColumnDefinitions>
            <StackPanel Grid.Column="0">
             <TextBlock Text="النطاق المستهدف" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,4"/>
-            <ComboBox x:Name="TranslationMode" SelectedIndex="0" SelectedValuePath="Tag">
+            <ComboBox x:Name="TranslationMode" SelectedIndex="0" SelectedValuePath="Tag" SelectionChanged="TranslationModeChanged">
              <ComboBoxItem Content="كل النصوص المتبقية في المشروع" Tag="all-pending"/>
              <ComboBoxItem Content="مراجعة المسودات بالذكاء الاصطناعي" Tag="review-drafts"/>
              <ComboBoxItem Content="النطاق المفلتر حالياً في المحرّر" Tag="editor-scope"/>
@@ -960,7 +960,7 @@
        <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <WrapPanel Grid.Column="0" VerticalAlignment="Center">
-         <TextBox x:Name="Search" Width="210" AutomationProperties.Name="بحث في النصوص" KeyDown="SearchKey" Margin="0,0,6,0" ToolTip="ابحث في النص الأصلي أو العربي أو مسار الملف (Ctrl+F)"/>
+         <TextBox x:Name="Search" Width="210" AutomationProperties.Name="بحث في النصوص" KeyDown="SearchKey" TextChanged="EditorSearchTextChanged" Margin="0,0,6,0" ToolTip="ابحث في النص الأصلي أو العربي أو مسار الملف (Ctrl+F)"/>
          <Button Content="بحث" Click="SearchRows" Padding="11,6" Margin="0,0,10,0"/>
 
          <!-- Hidden ComboBox preserved for code compatibility, synced with interactive chips -->
@@ -990,13 +990,14 @@
           <ComboBoxItem Content="المهام والعناصر" Tag="lore"/>
           <ComboBoxItem Content="نصوص عامة" Tag="general"/>
          </ComboBox>
+         <Button x:Name="EditorClearFiltersBtn" Content="مسح الفلاتر" Click="ClearEditorFiltersClick" Style="{StaticResource GhostButtonStyle}" Visibility="Collapsed" Padding="9,5" FontSize="12" Margin="6,0,0,0" ToolTip="مسح البحث وفلاتر الحالة والفئة"/>
          <Button x:Name="EditorGlossaryAuditBtn" Content="فحص المعجم" Click="RunGlossaryAuditClick" Padding="10,5" FontSize="12" Margin="6,0,0,0" ToolTip="فحص اتّساق السطور المترجمة مع المعجم اليدوي"/>
         </WrapPanel>
 
         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
          <TextBlock x:Name="PageInfo" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-         <Button Content="◀ السابق" Click="Previous" Padding="10,5" FontSize="12"/>
-         <Button Content="التالي ▶" Click="Next" Padding="10,5" FontSize="12"/>
+         <Button x:Name="EditorPrevBtn" Content="◀ السابق" Click="Previous" IsEnabled="False" Padding="10,5" FontSize="12"/>
+         <Button x:Name="EditorNextBtn" Content="التالي ▶" Click="Next" IsEnabled="False" Padding="10,5" FontSize="12"/>
          <Button x:Name="EditorTrial" Content="جرّب اللعبة" Click="TryGame" Visibility="Collapsed" Padding="10,5" FontSize="12"/>
          <Menu VerticalAlignment="Center">
           <MenuItem Header="أدوات المحرّر ▾" Padding="10,6">
@@ -1027,7 +1028,7 @@
 
        <!-- Strings DataGrid -->
        <Border Grid.Column="0" CornerRadius="10" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" ClipToBounds="True">
-        <DataGrid x:Name="Rows" BorderThickness="0" RowEditEnding="SaveRowAfterEdit" SelectionChanged="SelectEditorRow" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Extended" EnableRowVirtualization="True" EnableColumnVirtualization="True" RowHeight="62" FontSize="13.5">
+        <DataGrid x:Name="Rows" BorderThickness="0" RowEditEnding="SaveRowAfterEdit" SelectionChanged="SelectEditorRow" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Extended" EnableRowVirtualization="True" EnableColumnVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling" RowHeight="62" FontSize="13.5">
          <DataGrid.Columns>
           <DataGridTextColumn Header="النص الأصلي" Binding="{Binding Source}" IsReadOnly="True" Width="*">
            <DataGridTextColumn.ElementStyle>

@@ -43,12 +43,11 @@ public sealed record PreBuildQaReport(
     {
         if (Level == QaReadinessLevel.Blocked)
         {
-            var blockers = new List<string>(2);
-            if (TokenErrors.Count > 0)
-                blockers.Add($"{TokenErrors.Count} خطأ رموز/تعارض");
+            if (BlockingScanErrors.Count > 0 && TokenErrors.Count > 0)
+                return $"محظور قبل البناء: {BlockingScanErrors.Count} خطأ فحص يمنع البناء · و{TokenErrors.Count} خطأ رموز/تعارض (تُستبعد أسطرها من البناء).";
             if (BlockingScanErrors.Count > 0)
-                blockers.Add($"{BlockingScanErrors.Count} خطأ فحص");
-            return "محظور قبل البناء: " + string.Join(" · ", blockers) + ".";
+                return $"محظور قبل البناء: {BlockingScanErrors.Count} خطأ فحص يمنع البناء.";
+            return $"أخطاء حرجة: {TokenErrors.Count} خطأ رموز/تعارض — ستُستبعد هذه الأسطر من البناء تلقائياً حتى تُصلح.";
         }
 
         if (TotalActiveUnits == 0)
@@ -165,7 +164,7 @@ public static class PreBuildQaGate
             UnitIds: tokenErrorIds,
             Summary: tokenErrorIds.Count == 0
                 ? "لا توجد أخطاء رموز أو تعارضات."
-                : $"{tokenErrorIds.Count} سطر يحتوي على رموز مفقودة أو زائدة أو تعارض يمنع البناء.");
+                : $"{tokenErrorIds.Count} سطر يحتوي على رموز مفقودة أو زائدة أو تعارض — سيُستبعد من البناء تلقائياً حتى يُصلح.");
 
         var glossaryViolations = new QaCategoryReport(
             Key: "glossary",

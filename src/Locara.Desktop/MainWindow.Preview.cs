@@ -49,13 +49,13 @@ public partial class MainWindow
             || !int.TryParse(tag, NumberStyles.Integer, CultureInfo.InvariantCulture, out int width))
             return;
         livePreviewBoxWidth = width;
-        RefreshEditorLivePreview();
+        FlushInspectorDebounce(runUpdates: true);
     }
 
     private void PreviewModeClick(object sender, RoutedEventArgs e)
     {
         if (sender is not RadioButton { Tag: string tag }) return;
         livePreviewMode = tag == "logical" ? ArabicPreviewMode.Logical : ArabicPreviewMode.PreShaped;
-        RefreshEditorLivePreview();
+        FlushInspectorDebounce(runUpdates: true);
     }
 }

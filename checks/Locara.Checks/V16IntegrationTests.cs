@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text;
 using Locara.Core;
 using Xunit;
@@ -240,5 +241,397 @@ public sealed class V16IntegrationTests
             Assert.Contains("locales/fr/strings.json", previewFrench.ChangedFiles);
             Assert.DoesNotContain("locales/en/strings.json", previewFrench.ChangedFiles);
         }
+    }
+
+    [Fact]
+    public void TargetLanguageSlotSkipsUnroutableSharedFilesWithoutOverwritingOriginals()
+    {
+        using var ws = new TempWorkspace();
+        string gameDir = ws.PathOf("game");
+        string enDialoguePath = Path.Combine(gameDir, "locales", "en", "dialogue.json");
+        string deDialoguePath = Path.Combine(gameDir, "locales", "de", "dialogue.json");
+        string sharedDataPath = Path.Combine(gameDir, "data", "shared.json");
+
+        Directory.CreateDirectory(Path.GetDirectoryName(enDialoguePath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(deDialoguePath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(sharedDataPath)!);
+
+        File.WriteAllText(enDialoguePath, """{ "hero_line": "Hold the line!" }""", new UTF8Encoding(false));
+        File.WriteAllText(deDialoguePath, """{ "hero_line": "Haltet die Stellung!" }""", new UTF8Encoding(false));
+        File.WriteAllText(sharedDataPath, """{ "shared_title": "Chronicles of Dawn" }""", new UTF8Encoding(false));
+
+        byte[] origEnBytes = File.ReadAllBytes(enDialoguePath);
+        byte[] origSharedBytes = File.ReadAllBytes(sharedDataPath);
+
+        using var store = ProjectStore.Create(ws.PathOf("proj.locara"), "SkipUnroutable", gameDir);
+        var service = new ProjectService(store);
+        service.Scan();
+
+        // Include shared.json explicitly if it was treated as auxiliary or already scanned
+        var allUnits = store.Units(limit: -1);
+        Assert.Equal(2, allUnits.Count);
+        foreach (var unit in allUnits)
+            unit.Target = unit.Path.Contains("shared.json", StringComparison.OrdinalIgnoreCase)
+                ? "سجلات الفجر"
+                : "اثبتوا في مواقعكم!";
+        store.SavePage(allUnits.Select(u => (u, Approve: true)).ToList());
+
+        new ProjectSettings(store).TargetLanguageSlot = "de";
+
+        var plan = service.Preview(final: true);
+        Assert.Single(plan.ChangedFiles);
+        Assert.Contains("locales/de/dialogue.json", plan.ChangedFiles);
+        Assert.DoesNotContain("data/shared.json", plan.ChangedFiles);
+        Assert.DoesNotContain("locales/en/dialogue.json", plan.ChangedFiles);
+        Assert.Equal(["data/shared.json"], plan.SkippedUnroutableFiles);
+        Assert.Equal(1, plan.Resources.Sum(r => r.Translations));
+        Assert.Contains("استثناء", plan.Notice, StringComparison.Ordinal);
+
+        var build = service.Build(ws.PathOf("build-out"), final: true, reviewed: plan);
+        Assert.Equal(1, build.Translations);
+
+        var install = PackageInstaller.InstallInPlace(store, build.Directory);
+        Assert.Equal(1, install.Files);
+        Assert.Equal(origEnBytes, File.ReadAllBytes(enDialoguePath));
+        Assert.Equal(origSharedBytes, File.ReadAllBytes(sharedDataPath));
+        Assert.Contains("اثبتوا في مواقعكم!", File.ReadAllText(deDialoguePath, Encoding.UTF8), StringComparison.Ordinal);
+
+        // Also verify when ONLY the unroutable shared file has translations: shared.json is still skipped and never overwritten
+        var dialogueUnit = allUnits.Single(u => u.Path.Contains("dialogue.json", StringComparison.OrdinalIgnoreCase));
+        dialogueUnit.Target = "";
+        store.SavePage([(dialogueUnit, Approve: false)]);
+
+        var sharedOnlyPlan = service.Preview(final: true);
+        Assert.Empty(sharedOnlyPlan.ChangedFiles);
+        Assert.DoesNotContain("تم حقن التعريب", sharedOnlyPlan.Notice, StringComparison.Ordinal);
+        Assert.Equal(["data/shared.json"], sharedOnlyPlan.SkippedUnroutableFiles);
+        Assert.Equal(0, sharedOnlyPlan.Resources.Sum(r => r.Translations));
+        Assert.Contains("استثناء", sharedOnlyPlan.Notice, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GettextPotExportArWithTargetLanguageSlotDeliversArPoWithoutFalseSkipOrDoubleWrite()
+    {
+        const string potContent = """
+            msgid ""
+            msgstr ""
+            "Content-Type: text/plain; charset=UTF-8\n"
+
+            msgid "Start a new journey"
+            msgstr ""
+            """;
+        const string dePoContent = """
+            msgid ""
+            msgstr ""
+            "Language: de\n"
+            "Content-Type: text/plain; charset=UTF-8\n"
+
+            msgid "Start a new journey"
+            msgstr "Eine neue Reise beginnen"
+            """;
+
+        foreach (bool withSiblingDePo in new[] { false, true })
+        {
+            using var ws = new TempWorkspace();
+            string gameDir = ws.PathOf("game");
+            string stringsDir = Path.Combine(gameDir, "locales");
+            Directory.CreateDirectory(stringsDir);
+
+            string potPath = Path.Combine(stringsDir, "strings_template.pot");
+            File.WriteAllText(potPath, potContent, new UTF8Encoding(false));
+            string dePoPath = Path.Combine(stringsDir, "strings_de.po");
+            if (withSiblingDePo)
+                File.WriteAllText(dePoPath, dePoContent, new UTF8Encoding(false));
+
+            using var store = ProjectStore.Create(ws.PathOf("proj.locara"), "PotExportArSlot", gameDir);
+            var service = new ProjectService(store);
+            service.Scan();
+
+            var unit = Assert.Single(store.Units(limit: -1));
+            unit.Target = "ابدأ رحلة جديدة";
+            store.SavePage([(unit, Approve: true)]);
+
+            var settings = new ProjectSettings(store);
+            settings.TargetLanguageSlot = "de";
+            settings.GettextPoTarget = "export-ar";
+
+            var plan = service.Preview(final: true);
+            Assert.Equal(["locales/strings_template_ar.po"], plan.ChangedFiles);
+            Assert.Empty(plan.SkippedUnroutableFiles);
+            Assert.Equal(1, plan.Resources.Sum(r => r.Translations));
+            Assert.DoesNotContain("استثناء", plan.Notice, StringComparison.Ordinal);
+
+            var build = service.Build(ws.PathOf("build-out"), final: true, reviewed: plan);
+            Assert.Equal(1, build.Translations);
+            string exportedAr = File.ReadAllText(Path.Combine(build.Directory, "resources", "locales", "strings_template_ar.po"), Encoding.UTF8);
+            Assert.Contains("Language: ar", exportedAr, StringComparison.Ordinal);
+            Assert.Contains("ابدأ رحلة جديدة", exportedAr, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void TargetLanguageSlotZipArchiveBuildSucceedsRegardlessOfEntryOrder()
+    {
+        using var ws = new TempWorkspace();
+        byte[] enBytes = Encoding.UTF8.GetBytes("""{ "greet": "Hello there, traveler!" }""");
+        byte[] frBytes = Encoding.UTF8.GetBytes("""{ "greet": "Bonjour, voyageur !" }""");
+
+        static string CreateTestZip(string zipPath, params (string EntryName, byte[] Data)[] entries)
+        {
+            using var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create);
+            foreach (var (entryName, data) in entries)
+            {
+                var entry = archive.CreateEntry(entryName);
+                using var stream = entry.Open();
+                stream.Write(data, 0, data.Length);
+            }
+            return zipPath;
+        }
+
+        string zipEnFirst = CreateTestZip(ws.PathOf("en-first.zip"), ("en/strings.json", enBytes), ("fr/strings.json", frBytes));
+        string zipFrFirst = CreateTestZip(ws.PathOf("fr-first.zip"), ("fr/strings.json", frBytes), ("en/strings.json", enBytes));
+
+        foreach (var (label, zipPath) in new[] { ("enFirst", zipEnFirst), ("frFirst", zipFrFirst) })
+        {
+            using var store = ProjectStore.Create(ws.PathOf("proj-" + label), "ZipOrder-" + label, zipPath);
+            var service = new ProjectService(store);
+            service.Scan();
+
+            var unit = Assert.Single(store.Units(limit: -1));
+            unit.Target = "مرحباً بك أيها المسافر!";
+            store.SavePage([(unit, Approve: true)]);
+
+            new ProjectSettings(store).TargetLanguageSlot = "fr";
+            var plan = service.Preview(final: true);
+            string outDir = ws.PathOf("out-" + label);
+            var build = service.Build(outDir, final: true, reviewed: plan);
+            Assert.Equal(1, build.Translations);
+
+            string builtZip = Path.Combine(outDir, Path.GetFileName(zipPath));
+            Assert.True(File.Exists(builtZip));
+            using var readZip = ZipFile.OpenRead(builtZip);
+
+            using var enStream = readZip.GetEntry("en/strings.json")!.Open();
+            using var enMs = new MemoryStream();
+            enStream.CopyTo(enMs);
+            Assert.Equal(enBytes, enMs.ToArray());
+
+            using var frReader = new StreamReader(readZip.GetEntry("fr/strings.json")!.Open(), Encoding.UTF8);
+            string frText = frReader.ReadToEnd();
+            Assert.Contains("مرحباً بك أيها المسافر!", frText, StringComparison.Ordinal);
+            Assert.DoesNotContain("Bonjour", frText, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void FilteredUnitsHonorsCategoryAndUnitIdFiltersForEditorScope()
+    {
+        using var ws = new TempWorkspace();
+        string gameDir = ws.PathOf("game");
+        Directory.CreateDirectory(Path.Combine(gameDir, "locales", "en"));
+        File.WriteAllText(Path.Combine(gameDir, "locales", "en", "dialogue.json"), """
+            {
+              "dlg_1": "Are you ready for the journey ahead?",
+              "dlg_2": "Wait by the northern gate until dawn."
+            }
+            """, new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(gameDir, "locales", "en", "menu.json"), """
+            {
+              "menu_play_label": "Play Game",
+              "menu_exit_label": "Exit Game"
+            }
+            """, new UTF8Encoding(false));
+
+        using var store = ProjectStore.Create(ws.PathOf("proj.locara"), "EditorScope", gameDir);
+        new ProjectService(store).Scan();
+        string engine = new ProjectSettings(store).ScannedEngine;
+
+        var allUnits = store.Units(limit: -1);
+        Assert.Equal(4, allUnits.Count);
+
+        // 1. Category filter isolates DialogueAndSubtitles from UiAndSettings and matches TranslationTeam.Capture
+        var dialogueFiltered = store.FilteredUnits(
+            search: "",
+            statusFilter: "pending",
+            filterUnitIds: null,
+            categoryFilter: ContentCategory.DialogueAndSubtitles,
+            engine: engine);
+        Assert.Equal(2, dialogueFiltered.Count);
+        Assert.All(dialogueFiltered, u => Assert.Contains("dialogue.json", u.Path, StringComparison.OrdinalIgnoreCase));
+
+        var team = new TranslationTeam(store);
+        var plan = team.Capture(dialogueFiltered, TestHelpers.ScopedOptions, new TeamSettings(Workers: 1));
+        var capturedIds = plan.Batches.SelectMany(b => b.Rows).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(dialogueFiltered.Select(u => u.Id).ToHashSet(StringComparer.Ordinal), capturedIds);
+
+        // Simulate Shared TM filling one dialogue unit; re-querying must still exclude UI units
+        var firstDlg = dialogueFiltered[0];
+        firstDlg.Target = "هل أنت مستعد للرحلة القادمة؟";
+        store.SavePage([(firstDlg, Approve: false)]);
+
+        var remainingDialogue = store.FilteredUnits(
+            search: "",
+            statusFilter: "pending",
+            filterUnitIds: null,
+            categoryFilter: ContentCategory.DialogueAndSubtitles,
+            engine: engine);
+        Assert.Single(remainingDialogue);
+        Assert.Equal(dialogueFiltered[1].Id, remainingDialogue[0].Id);
+
+        // 2. Unit-ID-set filters ("glossary" and "length") work with search + category filter
+        var uiUnit = allUnits.Single(u => u.Source == "Play Game");
+        var idSet = new HashSet<string>(StringComparer.Ordinal) { dialogueFiltered[1].Id, uiUnit.Id };
+
+        var glossaryAllCats = store.FilteredUnits(
+            search: "",
+            statusFilter: "glossary",
+            filterUnitIds: idSet,
+            categoryFilter: ContentCategory.All,
+            engine: engine);
+        Assert.Equal(2, glossaryAllCats.Count);
+
+        var lengthUiOnly = store.FilteredUnits(
+            search: "Play",
+            statusFilter: "length",
+            filterUnitIds: idSet,
+            categoryFilter: ContentCategory.UiAndSettings,
+            engine: engine);
+        Assert.Single(lengthUiOnly);
+        Assert.Equal(uiUnit.Id, lengthUiOnly[0].Id);
+
+        // 3. Empty/null ID set returns empty for unit-ID-set filters
+        Assert.Empty(store.FilteredUnits(statusFilter: "glossary", filterUnitIds: null, categoryFilter: ContentCategory.All, engine: engine));
+        Assert.Empty(store.FilteredUnits(statusFilter: "length", filterUnitIds: new HashSet<string>(), categoryFilter: ContentCategory.All, engine: engine));
+    }
+
+    [Fact]
+    public void FilteredUnitsPageReturnsExactTotalCountAndSlicesAccurately()
+    {
+        using var ws = new TempWorkspace();
+        string gameDir = ws.PathOf("game");
+        Directory.CreateDirectory(Path.Combine(gameDir, "locales", "en"));
+        File.WriteAllText(Path.Combine(gameDir, "locales", "en", "dialogue.json"), """
+            {
+              "dlg_1": "Are you ready for the northern journey?",
+              "dlg_2": "Wait by the northern gate until dawn.",
+              "dlg_3": "The northern wind grows colder tonight.",
+              "dlg_4": "Keep your lantern lit in the fog.",
+              "dlg_5": "We will meet again at sunrise."
+            }
+            """, new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(gameDir, "locales", "en", "menu.json"), """
+            {
+              "menu_play_label": "Play Game",
+              "menu_volume_label": "Master Volume",
+              "menu_exit_label": "Exit Game"
+            }
+            """, new UTF8Encoding(false));
+
+        using var store = ProjectStore.Create(ws.PathOf("proj.locara"), "PagedEditor", gameDir);
+        new ProjectService(store).Scan();
+        string engine = new ProjectSettings(store).ScannedEngine;
+
+        var allUnits = store.Units(limit: -1);
+        Assert.Equal(8, allUnits.Count);
+
+        // Approve 2 units (1 dialogue, 1 UI) so status filters exercise mixed states
+        var approvedDlg = allUnits.Single(u => u.Source.Contains("northern journey", StringComparison.Ordinal));
+        var approvedUi = allUnits.Single(u => u.Source == "Play Game");
+        approvedDlg.Target = "هل أنت مستعد للرحلة الشمالية؟";
+        approvedUi.Target = "العب اللعبة";
+        store.SavePage([(approvedDlg, Approve: true), (approvedUi, Approve: true)]);
+
+        // (a) ContentCategory.All + pagination (offset/limit) + search + status
+        var p1 = store.FilteredUnitsPage(categoryFilter: ContentCategory.All, engine: engine, offset: 0, limit: 3);
+        var p2 = store.FilteredUnitsPage(categoryFilter: ContentCategory.All, engine: engine, offset: 3, limit: 3);
+        var p3 = store.FilteredUnitsPage(categoryFilter: ContentCategory.All, engine: engine, offset: 6, limit: 3);
+        var pBeyond = store.FilteredUnitsPage(categoryFilter: ContentCategory.All, engine: engine, offset: 10, limit: 3);
+
+        Assert.Equal(8, p1.TotalCount);
+        Assert.Equal(3, p1.Rows.Count);
+        Assert.Equal(8, p2.TotalCount);
+        Assert.Equal(3, p2.Rows.Count);
+        Assert.Equal(8, p3.TotalCount);
+        Assert.Equal(2, p3.Rows.Count);
+        Assert.Equal(8, pBeyond.TotalCount);
+        Assert.Empty(pBeyond.Rows);
+
+        var pagedAllIds = p1.Rows.Concat(p2.Rows).Concat(p3.Rows).Select(u => u.Id).ToList();
+        Assert.Equal(allUnits.Select(u => u.Id).ToList(), pagedAllIds);
+
+        var pendingPage = store.FilteredUnitsPage(statusFilter: "pending", categoryFilter: ContentCategory.All, engine: engine, offset: 0, limit: 4);
+        Assert.Equal(6, pendingPage.TotalCount);
+        Assert.Equal(4, pendingPage.Rows.Count);
+        Assert.All(pendingPage.Rows, u => Assert.Equal("pending", u.Status));
+
+        // FTS search (>=3 runes) + status + pagination
+        var searchP1 = store.FilteredUnitsPage(search: "northern", statusFilter: "pending", categoryFilter: ContentCategory.All, engine: engine, offset: 0, limit: 1);
+        var searchP2 = store.FilteredUnitsPage(search: "northern", statusFilter: "pending", categoryFilter: ContentCategory.All, engine: engine, offset: 1, limit: 1);
+        Assert.Equal(2, searchP1.TotalCount);
+        Assert.Single(searchP1.Rows);
+        Assert.Equal(2, searchP2.TotalCount);
+        Assert.Single(searchP2.Rows);
+        Assert.NotEqual(searchP1.Rows[0].Id, searchP2.Rows[0].Id);
+
+        // Short LIKE search (<3 runes)
+        var expectedShort = store.FilteredUnits(search: "at", statusFilter: "pending", categoryFilter: ContentCategory.All, engine: engine);
+        var shortPage = store.FilteredUnitsPage(search: "at", statusFilter: "pending", categoryFilter: ContentCategory.All, engine: engine, offset: 0, limit: 1);
+        Assert.Equal(expectedShort.Count, shortPage.TotalCount);
+        Assert.Equal(expectedShort.Count > 0 ? 1 : 0, shortPage.Rows.Count);
+
+        var noMatch = store.FilteredUnitsPage(search: "zzzz_nomatch", categoryFilter: ContentCategory.All, engine: engine, offset: 0, limit: 10);
+        Assert.Equal(0, noMatch.TotalCount);
+        Assert.Empty(noMatch.Rows);
+
+        // (b) ContentCategory.DialogueAndSubtitles + pagination
+        var dlgP1 = store.FilteredUnitsPage(categoryFilter: ContentCategory.DialogueAndSubtitles, engine: engine, offset: 0, limit: 2);
+        var dlgP2 = store.FilteredUnitsPage(categoryFilter: ContentCategory.DialogueAndSubtitles, engine: engine, offset: 2, limit: 2);
+        var dlgP3 = store.FilteredUnitsPage(categoryFilter: ContentCategory.DialogueAndSubtitles, engine: engine, offset: 4, limit: 2);
+        Assert.Equal(5, dlgP1.TotalCount);
+        Assert.Equal(2, dlgP1.Rows.Count);
+        Assert.Equal(5, dlgP2.TotalCount);
+        Assert.Equal(2, dlgP2.Rows.Count);
+        Assert.Equal(5, dlgP3.TotalCount);
+        Assert.Single(dlgP3.Rows);
+
+        var allDialoguePaged = dlgP1.Rows.Concat(dlgP2.Rows).Concat(dlgP3.Rows).ToList();
+        Assert.Equal(5, allDialoguePaged.Select(u => u.Id).Distinct(StringComparer.Ordinal).Count());
+        Assert.All(allDialoguePaged, u => Assert.Contains("dialogue.json", u.Path, StringComparison.OrdinalIgnoreCase));
+
+        var dlgPending = store.FilteredUnitsPage(statusFilter: "pending", categoryFilter: ContentCategory.DialogueAndSubtitles, engine: engine, offset: 0, limit: 3);
+        Assert.Equal(4, dlgPending.TotalCount);
+        Assert.Equal(3, dlgPending.Rows.Count);
+
+        // (c) "glossary" / "length" ID-set filters + category + pagination
+        var exitUi = allUnits.Single(u => u.Source == "Exit Game");
+        var pendingDialogueIds = allDialoguePaged.Where(u => u.Id != approvedDlg.Id).Take(3).Select(u => u.Id).ToList();
+        var idSet = new HashSet<string>(pendingDialogueIds, StringComparer.Ordinal) { approvedUi.Id, exitUi.Id };
+
+        var glossP1 = store.FilteredUnitsPage(statusFilter: "glossary", filterUnitIds: idSet, categoryFilter: ContentCategory.All, engine: engine, offset: 0, limit: 2);
+        var glossP3 = store.FilteredUnitsPage(statusFilter: "glossary", filterUnitIds: idSet, categoryFilter: ContentCategory.All, engine: engine, offset: 4, limit: 2);
+        Assert.Equal(5, glossP1.TotalCount);
+        Assert.Equal(2, glossP1.Rows.Count);
+        Assert.Equal(5, glossP3.TotalCount);
+        Assert.Single(glossP3.Rows);
+
+        var lenDlgP1 = store.FilteredUnitsPage(statusFilter: "length", filterUnitIds: idSet, categoryFilter: ContentCategory.DialogueAndSubtitles, engine: engine, offset: 0, limit: 2);
+        var lenDlgP2 = store.FilteredUnitsPage(statusFilter: "length", filterUnitIds: idSet, categoryFilter: ContentCategory.DialogueAndSubtitles, engine: engine, offset: 2, limit: 2);
+        Assert.Equal(3, lenDlgP1.TotalCount);
+        Assert.Equal(2, lenDlgP1.Rows.Count);
+        Assert.Equal(3, lenDlgP2.TotalCount);
+        Assert.Single(lenDlgP2.Rows);
+        Assert.Equal(3, lenDlgP1.Rows.Concat(lenDlgP2.Rows).Select(u => u.Id).Distinct(StringComparer.Ordinal).Count());
+
+        var lenUiSearch = store.FilteredUnitsPage(search: "Game", statusFilter: "length", filterUnitIds: idSet, categoryFilter: ContentCategory.UiAndSettings, engine: engine, offset: 0, limit: 1);
+        Assert.Equal(2, lenUiSearch.TotalCount);
+        Assert.Single(lenUiSearch.Rows);
+        Assert.Contains("menu.json", lenUiSearch.Rows[0].Path, StringComparison.OrdinalIgnoreCase);
+
+        var emptyGloss = store.FilteredUnitsPage(statusFilter: "glossary", filterUnitIds: null, categoryFilter: ContentCategory.All, engine: engine, offset: 0, limit: 10);
+        var emptyLen = store.FilteredUnitsPage(statusFilter: "length", filterUnitIds: new HashSet<string>(), categoryFilter: ContentCategory.DialogueAndSubtitles, engine: engine, offset: 0, limit: 10);
+        Assert.Equal(0, emptyGloss.TotalCount);
+        Assert.Empty(emptyGloss.Rows);
+        Assert.Equal(0, emptyLen.TotalCount);
+        Assert.Empty(emptyLen.Rows);
     }
 }

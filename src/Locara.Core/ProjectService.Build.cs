@@ -139,8 +139,24 @@ public sealed partial class ProjectService
             : [];
         bool hasAnyTranslatedUnits = units.Count > 0;
         bool targetSlotApplied = false;
+        var skippedUnroutableFiles = new List<string>();
+        var skippedUnroutableSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool HasRecordedChange(string path) =>
+            changes.Any(c => c.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
+        void RecordExpectedOriginal(string path, string beforeHash)
+        {
+            if (!HasRecordedChange(path))
+                expected[path] = beforeHash;
+        }
+        void RecordSkippedUnroutable(string relPath, string resourceKey)
+        {
+            resources.RemoveAll(r => r.Path == resourceKey);
+            if (skippedUnroutableSeen.Add(relPath))
+                skippedUnroutableFiles.Add(relPath);
+        }
         var gettextPotDeliveries = new List<(string PotPath, Dictionary<string, string> EffectiveReplacements, byte[] RewrittenPotBytes)>();
         var companionUexpDeliveries = new List<(string UexpRelPath, string BeforeHash, byte[] NewBytes)>();
+        var deferredUntranslatedSlotFallbacks = new List<(ResourceEntry? ExistingTarget, string ActualTargetPath, string TargetBefore, string TargetAfter, byte[] FallbackBytes)>();
         int seenScanned = 0;
         var matchedTranslatedPaths = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in index.Entries)
@@ -212,7 +228,7 @@ public sealed partial class ProjectService
                 string beforeI2 = entry.Hash(cancellation);
                 if (scanned.GetValueOrDefault(key) != beforeI2)
                     throw new InvalidOperationException("تغير المورد منذ الفحص — " + key);
-                expected[entry.Path] = beforeI2;
+                RecordExpectedOriginal(entry.Path, beforeI2);
                 if (replacements.Count == 0) continue;
 
                 bool hasArabicI2 = replacements.Values.Any(ArabicTextEngine.HasArabic);
@@ -245,8 +261,13 @@ public sealed partial class ProjectService
                 string beforeAssets = entry.Hash(cancellation);
                 if (scanned.GetValueOrDefault(key) != beforeAssets)
                     throw new InvalidOperationException("تغير المورد منذ الفحص — " + key);
-                expected[entry.Path] = beforeAssets;
+                RecordExpectedOriginal(entry.Path, beforeAssets);
                 if (replacements.Count == 0) continue;
+                if (hasTargetLanguageSlot)
+                {
+                    RecordSkippedUnroutable(entry.Path, key);
+                    continue;
+                }
 
                 bool hasArabicAsset = replacements.Values.Any(ArabicTextEngine.HasArabic);
                 if (hasArabicAsset) anyNonI2UnityArabic = true;
@@ -279,8 +300,13 @@ public sealed partial class ProjectService
                 string beforeGm = entry.Hash(cancellation);
                 if (scanned.GetValueOrDefault(key) != beforeGm)
                     throw new InvalidOperationException("تغير المورد منذ الفحص — " + key);
-                expected[entry.Path] = beforeGm;
+                RecordExpectedOriginal(entry.Path, beforeGm);
                 if (replacements.Count == 0) continue;
+                if (hasTargetLanguageSlot)
+                {
+                    RecordSkippedUnroutable(entry.Path, key);
+                    continue;
+                }
 
                 if (reserveStreamedRewrite != null && commitStreamedRewrite != null)
                 {
@@ -306,8 +332,13 @@ public sealed partial class ProjectService
                 string beforeUa = entry.Hash(cancellation);
                 if (scanned.GetValueOrDefault(key) != beforeUa)
                     throw new InvalidOperationException("تغير المورد منذ الفحص — " + key);
-                expected[entry.Path] = beforeUa;
+                RecordExpectedOriginal(entry.Path, beforeUa);
                 if (replacements.Count == 0) continue;
+                if (hasTargetLanguageSlot)
+                {
+                    RecordSkippedUnroutable(entry.Path, key);
+                    continue;
+                }
 
                 string fullUa = Directory.Exists(source.Path) ? Path.Combine(source.Path, entry.Path) : source.Path;
                 string fullUexp = Path.ChangeExtension(fullUa, ".uexp");
@@ -335,7 +366,7 @@ public sealed partial class ProjectService
                 string beforePak = entry.Hash(cancellation);
                 if (scanned.GetValueOrDefault(key) != beforePak)
                     throw new InvalidOperationException("تغير المورد منذ الفحص — " + key);
-                expected[entry.Path] = beforePak;
+                RecordExpectedOriginal(entry.Path, beforePak);
                 if (replacements.Count == 0) continue;
 
                 string fullPak = Directory.Exists(source.Path) ? Path.Combine(source.Path, entry.Path) : source.Path;
@@ -378,7 +409,7 @@ public sealed partial class ProjectService
             string before = original == null ? entry.Hash(cancellation) : Identity.Hash(original);
             if (scanned.GetValueOrDefault(key) != before)
                 throw new InvalidOperationException("تغير المورد منذ الفحص — " + key);
-            expected[entry.Path] = before;
+            RecordExpectedOriginal(entry.Path, before);
             if (original == null) continue;
 
             if (needsUntranslatedSlotFallback && fallbackTargetRelPath != null)
@@ -391,36 +422,29 @@ public sealed partial class ProjectService
                     ? GodotTranslationFormat.Instance.ApplyWithLocaleOverride(original, replacements, targetLanguageSlot)
                     : original;
                 string targetAfter = Identity.Hash(fallbackBytes);
-                if (targetBefore != targetAfter
-                    && !changes.Any(c => c.Path.Equals(actualTargetPath, StringComparison.OrdinalIgnoreCase)))
-                {
-                    expected[actualTargetPath] = targetAfter;
-                    changes.Add(new(actualTargetPath, targetBefore, targetAfter));
-                    stageChange?.Invoke(existingTarget ?? ResourceEntry.FromBytes(actualTargetPath, fallbackBytes), fallbackBytes);
-                    targetSlotApplied = true;
-                }
+                deferredUntranslatedSlotFallbacks.Add((existingTarget, actualTargetPath, targetBefore, targetAfter, fallbackBytes));
                 continue;
             }
 
             bool hasUnityFontTarget = standaloneUnityTmpHost != null || looseUnityFonts.Count > 0;
+            bool hasNonI2UnityArabic = profile.Name == "unity" && !source.IsArchive && replacements.Values.Any(ArabicTextEngine.HasArabic);
             bool shapeBundleOrLooseUnity = profile.Name == "unity" && !source.IsArchive
                 && !hasI2InIndex && unityDisplay.ShapeArabic
                 && replacements.Values.Any(ArabicTextEngine.HasArabic);
-            if (profile.Name == "unity" && !source.IsArchive && replacements.Values.Any(ArabicTextEngine.HasArabic))
-                anyNonI2UnityArabic = true;
 
             if (hasTargetLanguageSlot && format is UnityBundleFormat targetBundleFmt)
             {
                 var targetBundleEntry = FindSiblingUnityBundleEntry(entry, targetLanguageSlot, index, allIndexPaths, cancellation);
                 if (targetBundleEntry != null)
                 {
+                    if (hasNonI2UnityArabic) anyNonI2UnityArabic = true;
                     byte[] targetOrigBytes = targetBundleEntry.Read(cancellation);
                     string targetBefore = Identity.Hash(targetOrigBytes);
                     byte[] targetRewritten = targetBundleFmt.ApplyToSiblingLocaleBundle(
                         original, targetOrigBytes, replacements, shapeBundleOrLooseUnity ? unityDisplay : null);
                     string targetAfter = Identity.Hash(targetRewritten);
                     if (targetBefore != targetAfter
-                        && !changes.Any(c => c.Path.Equals(targetBundleEntry.Path, StringComparison.OrdinalIgnoreCase)))
+                        && !HasRecordedChange(targetBundleEntry.Path))
                     {
                         expected[targetBundleEntry.Path] = targetAfter;
                         changes.Add(new(targetBundleEntry.Path, targetBefore, targetAfter));
@@ -435,6 +459,8 @@ public sealed partial class ProjectService
                     }
                     continue;
                 }
+                RecordSkippedUnroutable(entry.Path, key);
+                continue;
             }
 
             if (hasTargetLanguageSlot && format is GodotTranslationFormat)
@@ -453,7 +479,7 @@ public sealed partial class ProjectService
                     string targetBefore = existingTarget != null ? existingTarget.Hash(cancellation) : "";
                     string targetAfter = Identity.Hash(targetBytes);
                     if (targetBefore != targetAfter
-                        && !changes.Any(c => c.Path.Equals(actualTargetPath, StringComparison.OrdinalIgnoreCase)))
+                        && !HasRecordedChange(actualTargetPath))
                     {
                         expected[actualTargetPath] = targetAfter;
                         changes.Add(new(actualTargetPath, targetBefore, targetAfter));
@@ -462,6 +488,8 @@ public sealed partial class ProjectService
                     }
                     continue;
                 }
+                RecordSkippedUnroutable(entry.Path, key);
+                continue;
             }
 
             byte[] rewritten;
@@ -519,8 +547,9 @@ public sealed partial class ProjectService
                 && gettextPoTarget.Length > 0
                 && !gettextPoTarget.Equals("pot-only", StringComparison.OrdinalIgnoreCase))
             {
+                if (hasNonI2UnityArabic) anyNonI2UnityArabic = true;
                 gettextPotDeliveries.Add((entry.Path, effectiveReplacements, rewritten));
-                if (redirectingPotToSiblingPo) continue;
+                if (redirectingPotToSiblingPo || hasTargetLanguageSlot) continue;
             }
 
             if (hasTargetLanguageSlot && format is not StarTruckerCatalog && !redirectingPotToSiblingPo)
@@ -530,6 +559,7 @@ public sealed partial class ProjectService
                 if (!string.IsNullOrWhiteSpace(targetRelPath)
                     && !targetRelPath.Equals(entry.Path, StringComparison.OrdinalIgnoreCase))
                 {
+                    if (hasNonI2UnityArabic) anyNonI2UnityArabic = true;
                     var existingTarget = targetExists
                         ? index.Entries.FirstOrDefault(e => e.Path.Equals(targetRelPath, StringComparison.OrdinalIgnoreCase))
                         : null;
@@ -549,7 +579,7 @@ public sealed partial class ProjectService
                     }
                     string targetAfter = Identity.Hash(targetBytes);
                     if (targetBefore != targetAfter
-                        && !changes.Any(c => c.Path.Equals(actualTargetPath, StringComparison.OrdinalIgnoreCase)))
+                        && !HasRecordedChange(actualTargetPath))
                     {
                         expected[actualTargetPath] = targetAfter;
                         changes.Add(new(actualTargetPath, targetBefore, targetAfter));
@@ -558,10 +588,13 @@ public sealed partial class ProjectService
                     }
                     continue;
                 }
+                RecordSkippedUnroutable(entry.Path, key);
+                continue;
             }
 
+            if (hasNonI2UnityArabic) anyNonI2UnityArabic = true;
             string after = Identity.Hash(rewritten);
-            if (before == after) continue;
+            if (before == after || HasRecordedChange(entry.Path)) continue;
             arabicDisplay |= shapedLabels;
             expected[entry.Path] = after;
             changes.Add(new(entry.Path, before, after));
@@ -634,6 +667,20 @@ public sealed partial class ProjectService
                             notice = notice.Length == 0 ? poNote : notice + "\n" + poNote;
                         }
                     }
+                }
+            }
+        }
+
+        if (resources.Count > 0 && deferredUntranslatedSlotFallbacks.Count > 0)
+        {
+            foreach (var (existingTarget, actualTargetPath, targetBefore, targetAfter, fallbackBytes) in deferredUntranslatedSlotFallbacks)
+            {
+                if (targetBefore != targetAfter && !HasRecordedChange(actualTargetPath))
+                {
+                    expected[actualTargetPath] = targetAfter;
+                    changes.Add(new(actualTargetPath, targetBefore, targetAfter));
+                    stageChange?.Invoke(existingTarget ?? ResourceEntry.FromBytes(actualTargetPath, fallbackBytes), fallbackBytes);
+                    targetSlotApplied = true;
                 }
             }
         }
@@ -839,6 +886,16 @@ public sealed partial class ProjectService
             string slotNote = $"تم حقن التعريب في فتحة لغة «{slotLabel}» مع إبقاء ملفات الإنجليزية الأصلية سليمة دون تعديل — اختر هذه اللغة من إعدادات اللعبة لتظهر العربية.";
             notice = notice.Length == 0 ? slotNote : notice + "\n" + slotNote;
         }
+        IReadOnlyList<string> skippedUnroutableOrdered = skippedUnroutableFiles
+            .OrderBy(p => p, StringComparer.Ordinal)
+            .ToList();
+        if (hasTargetLanguageSlot && skippedUnroutableOrdered.Count > 0)
+        {
+            string sampleNames = string.Join("، ", skippedUnroutableOrdered.Take(3).Select(Path.GetFileName));
+            if (skippedUnroutableOrdered.Count > 3) sampleNames += "…";
+            string skipNote = $"تم استثناء {skippedUnroutableOrdered.Count:N0} ملف مشترك/غير قابل للتوجيه ({sampleNames}) لحماية الملفات الأصلية من الاستبدال أثناء استخدام فتحة اللغة الثانوية.";
+            notice = notice.Length == 0 ? skipNote : notice + "\n" + skipNote;
+        }
 
         string package = source.IsArchive ? source.OutputPath : "";
         IReadOnlyList<string> changedFiles = changes.Select(change => change.Path).Order(StringComparer.Ordinal).ToList();
@@ -847,6 +904,7 @@ public sealed partial class ProjectService
         var plan = new PackagePreview(package, final, resources, blocked, changedFiles)
         {
             Notice = arabicDisplay ? $"{notice} · الخط: {displayFont.DisplayName}" : notice,
+            SkippedUnroutableFiles = skippedUnroutableOrdered,
             Fingerprint = Identity.Hash(JsonSerializer.SerializeToUtf8Bytes(new
             {
                 source.Root,
@@ -865,6 +923,7 @@ public sealed partial class ProjectService
                 gettextPoDelivered,
                 targetLanguageSlot,
                 targetSlotApplied,
+                skippedUnroutableFiles = skippedUnroutableOrdered,
                 displayFont = displayFont.Id,
                 unityWrap = unityDisplay.WrapMode,
                 unityFontScale = unityDisplay.FontScale,
