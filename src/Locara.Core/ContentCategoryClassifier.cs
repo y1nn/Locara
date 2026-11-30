@@ -35,42 +35,47 @@ public static class ContentCategoryClassifier
     {
         "dialogue", "dialogues", "subtitle", "subtitles", "caption", "captions",
         "cutscene", "cutscenes", "cinematic", "cinematics", "conversation", "conversations",
-        "narrator", "narrators", "narration", "monologue", "monologues",
+        "convo", "narrator", "narrators", "narration", "monologue", "monologues",
         "banter", "bark", "barks", "chatter", "speech", "voice", "vo"
     };
 
     private static readonly HashSet<string> GeneralDialogueTokens = new(StringComparer.Ordinal)
     {
-        "dialog", "dialogs", "sub", "subs", "conv", "talk", "story", "radio", "npc", "npcs"
+        "dialog", "dialogs", "dlg", "sub", "subs", "conv", "talk", "story", "radio", "npc", "npcs"
     };
 
     private static readonly HashSet<string> ExplicitUiSettingsTokens = new(StringComparer.Ordinal)
     {
         "menu", "menus", "mainmenu", "pause", "setting", "settings", "option", "options",
-        "hud", "control", "controls", "graphics", "video", "audio", "sound",
+        "opt", "cfg", "hud", "control", "controls", "graphics", "video", "audio", "sound",
         "display", "resolution", "fullscreen", "windowed", "vsync", "gamma", "sensitivity",
         "keybind", "keybinds", "hotkey", "hotkeys", "saveslot", "saveslots", "lobby", "credits"
     };
 
     private static readonly HashSet<string> SettingsOverrideTokens = new(StringComparer.Ordinal)
     {
-        "setting", "settings", "option", "options", "audio", "sound", "graphics", "video",
-        "display", "resolution", "fullscreen", "windowed", "vsync", "gamma", "sensitivity",
-        "control", "controls", "keybind", "keybinds", "hotkey", "hotkeys", "volume"
+        "setting", "settings", "option", "options", "opt", "cfg", "config", "accessibility",
+        "audio", "sound", "graphics", "video", "display", "resolution", "fullscreen", "windowed",
+        "vsync", "gamma", "sensitivity", "control", "controls", "keybind", "keybinds",
+        "hotkey", "hotkeys", "volume", "chk", "sld",
+        "size", "toggle", "enabled", "enable", "disable", "disabled", "speed", "skip",
+        "mode", "show", "hide", "opacity", "scale", "color", "colour", "font",
+        "background", "prompt", "prompts", "interact"
     };
 
     private static readonly HashSet<string> ShortUiWidgetLeafTokens = new(StringComparer.Ordinal)
     {
         "button", "buttons", "btn", "tab", "tabs", "header", "headers", "heading", "headings",
-        "setting", "settings", "hotkey", "hotkeys", "confirm", "cancel"
+        "setting", "settings", "hotkey", "hotkeys", "confirm", "cancel",
+        "lbl", "chk", "sld", "toggle", "prompt", "prompts", "volume"
     };
 
     private static readonly HashSet<string> GeneralUiTokens = new(StringComparer.Ordinal)
     {
         "ui", "gui", "btn", "button", "buttons", "tab", "tabs", "header", "headers",
-        "heading", "headings", "title", "titles", "label", "labels", "popup", "popups",
-        "modal", "modals", "confirm", "cancel", "binding", "bindings", "input", "inputs",
-        "loading", "quit", "exit", "screen", "screens", "widget", "widgets",
+        "heading", "headings", "title", "titles", "label", "labels", "lbl", "chk", "sld",
+        "popup", "popups", "modal", "modals", "confirm", "cancel", "binding", "bindings",
+        "input", "inputs", "loading", "quit", "exit", "screen", "screens", "widget", "widgets",
         "tooltip", "tooltips", "prompt", "prompts", "toast", "banner", "alert", "alerts",
         "error", "errors", "warning", "warnings", "nav", "footer", "sidebar", "system"
     };
@@ -91,13 +96,13 @@ public static class ContentCategoryClassifier
 
     private static readonly HashSet<string> ExplicitLoreTokens = new(StringComparer.Ordinal)
     {
-        "tutorial", "tutorials", "quest", "quests", "item", "items", "lore", "codex",
-        "weapon", "weapons", "armor", "armour", "armors", "armours",
-        "skill", "skills", "ability", "abilities", "achievement", "achievements",
+        "tutorial", "tutorials", "tut", "quest", "quests", "qst", "item", "items", "itm",
+        "lore", "codex", "weapon", "weapons", "wpn", "armor", "armour", "armors", "armours",
+        "skill", "skills", "ability", "abilities", "achievement", "achievements", "ach",
         "trophy", "trophies", "mission", "missions", "objective", "objectives",
         "journal", "diary", "encyclopedia", "bestiary", "glossary",
         "perk", "perks", "talent", "talents", "spell", "spells",
-        "craft", "crafting", "recipe", "recipes", "inventory", "equipment", "gear",
+        "craft", "crafting", "recipe", "recipes", "inventory", "inv", "equipment", "gear",
         "consumable", "consumables", "bio", "biography", "biographies", "flavor", "flavour"
     };
 
@@ -131,7 +136,59 @@ public static class ContentCategoryClassifier
         "you", "you're", "you've", "you'll", "you'd", "your", "yours", "yourself", "yourselves",
         "hey", "hello", "hi", "please", "sorry", "thanks", "thank",
         "let's", "don't", "can't", "won't", "didn't", "isn't", "aren't", "wasn't", "weren't",
-        "haven't", "hasn't", "couldn't", "wouldn't", "shouldn't"
+        "haven't", "hasn't", "couldn't", "wouldn't", "shouldn't",
+        "that's", "there's", "here's", "what's", "who's", "he's", "she's",
+        "they're", "they've", "they'll"
+    };
+
+    private static readonly string[] UiPromptPhrases =
+    [
+        "please wait", "try again", "press any key", "press any button",
+        "click to continue", "tap to continue", "will be lost", "cannot be undone",
+        "can't be undone", "restart required", "reboot required", "update required",
+        "update available", "access denied", "permission denied", "out of memory",
+        "disk full", "storage full", "inventory full", "connection lost",
+        "connection failed", "network error", "server error", "invalid input",
+        "invalid password", "invalid code", "save and quit", "save and exit",
+        "return to menu", "return to title", "return to desktop",
+        "exit to desktop", "exit to menu", "exit to title",
+        "quit to desktop", "quit to menu", "quit to title"
+    ];
+
+    private static readonly HashSet<string> UiPromptUnambiguousTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "settings", "setting", "options", "option", "desktop", "keybind", "keybinds",
+        "hotkey", "hotkeys", "fullscreen", "resolution", "graphics", "subtitles", "subtitle",
+        "cutscene", "cutscenes", "tutorial", "tutorials", "lobby", "server", "servers",
+        "controller", "gamepad", "keyboard", "autosave", "checkpoint", "username", "password",
+        "clipboard", "uninstall", "reboot", "disconnected", "corrupted", "unsaved",
+        "overwrite", "discard", "config", "configuration", "saveslot", "defaults",
+        "error", "warning"
+    };
+
+    private static readonly HashSet<string> UiPromptActionVerbs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "quit", "exit", "delete", "erase", "remove", "clear", "overwrite", "reset",
+        "apply", "discard", "revert", "save", "load", "restart", "reboot", "skip",
+        "cancel", "confirm", "enable", "disable", "toggle", "retry", "reconnect",
+        "disconnect", "install", "uninstall", "update", "download", "upload",
+        "export", "import", "leave", "close", "resume"
+    };
+
+    private static readonly HashSet<string> UiPromptTargetNouns = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "game", "app", "application", "file", "files", "save", "saves", "slot", "slots",
+        "profile", "profiles", "changes", "progress", "data", "menu", "title", "desktop",
+        "controls", "bindings", "audio", "video", "sound", "volume", "level", "stage",
+        "match", "session", "account", "character", "project", "workspace", "document",
+        "cache", "history", "intro", "selection", "connection", "network", "download",
+        "update", "install"
+    };
+
+    private static readonly HashSet<string> UiPromptStatusWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "required", "failed", "saved", "applied", "deleted", "loaded", "cancelled",
+        "canceled", "complete", "completed", "disconnected", "available"
     };
 
     public static ContentCategory Classify(
@@ -152,6 +209,9 @@ public static class ContentCategoryClassifier
         bool isShortLabel = !isMultiLine
             && wordCount <= 3
             && !EndsWithSentencePunctuation(cleanSource);
+        bool isShortControlLabel = !isMultiLine
+            && wordCount <= 5
+            && !EndsWithSentencePunctuation(cleanSource);
 
         var pathTokens = TokenizeMetadata(path);
         var locatorTokens = TokenizeMetadata(locator);
@@ -165,7 +225,7 @@ public static class ContentCategoryClassifier
         AccumulateTokens(locatorTokens, weightBonus: 1, ref signals);
         AccumulateTokens(contextTokens, weightBonus: 1, ref signals);
 
-        // Disambiguate UI dialog boxes (e.g. "ui/confirm_dialog/btn_ok") from narrative dialogue.
+        // Disambiguate UI dialog boxes (e.g. "ui/confirm_dialog/btn_ok", "ui/confirm_dlg/btn_ok") from narrative dialogue.
         if (signals.HasDialogToken && !signals.HasExplicitDialogue && signals.HasUiDialogContext && !signals.HasNonDialogDialogue)
         {
             signals.DialogueScore = Math.Max(0, signals.DialogueScore - signals.DialogTokenScore);
@@ -173,9 +233,14 @@ public static class ContentCategoryClassifier
 
         if (signals.DialogueScore > 0 || signals.UiScore > 0 || signals.LoreScore > 0)
         {
-            // Short settings/options entries referencing dialogue features (e.g. "settings/audio/voice_volume" -> "Voice Volume")
-            if (signals.HasSettingsOverride && isShortLabel && (signals.HasExplicitUiSettings || leafIsShortUiWidget))
+            // Short UI/settings controls and HUD prompts referencing dialogue/subtitle/story features
+            // (e.g. "settings/audio/voice_volume", "options/subtitle_size", "ui/show_subtitles", "ui/skip_cutscene", "hud/prompt_talk")
+            if (signals.HasSettingsOverride
+                && isShortControlLabel
+                && (signals.HasExplicitUiSettings || leafIsShortUiWidget || (!signals.HasExplicitLore && signals.UiScore > 0)))
+            {
                 return ContentCategory.UiAndSettings;
+            }
 
             if (signals.HasExplicitDialogue)
                 return ContentCategory.DialogueAndSubtitles;
@@ -498,7 +563,7 @@ public static class ContentCategoryClassifier
 
                 int score = 2 + weightBonus;
                 signals.DialogueScore += score;
-                if (token is "dialog" or "dialogs")
+                if (token is "dialog" or "dialogs" or "dlg")
                 {
                     signals.HasDialogToken = true;
                     signals.DialogTokenScore += score;
@@ -542,6 +607,12 @@ public static class ContentCategoryClassifier
         if (cleanSource.Length == 0 || wordCount == 0)
             return ContentCategory.GeneralOther;
 
+        if (HasSpeakerPrefix(cleanSource) || HasDialogueQuotes(cleanSource))
+            return ContentCategory.DialogueAndSubtitles;
+
+        if (LooksLikeUiPromptOrAlert(cleanSource, wordCount))
+            return ContentCategory.UiAndSettings;
+
         if (LooksConversational(cleanSource, wordCount))
             return ContentCategory.DialogueAndSubtitles;
 
@@ -560,28 +631,134 @@ public static class ContentCategoryClassifier
 
     private static bool LooksConversational(string cleanSource, int wordCount)
     {
-        if (HasSpeakerPrefix(cleanSource))
-            return true;
-
-        if (HasDialogueQuotes(cleanSource))
-            return true;
-
         if (wordCount >= 6)
         {
-            if (cleanSource.Contains('?', StringComparison.Ordinal)
-                || cleanSource.Contains('؟', StringComparison.Ordinal)
-                || cleanSource.Contains('!', StringComparison.Ordinal)
-                || cleanSource.Contains("...", StringComparison.Ordinal)
-                || cleanSource.Contains('…', StringComparison.Ordinal))
-            {
+            if (HasExpressiveDialoguePunctuation(cleanSource))
                 return true;
-            }
 
             if (HasConversationalPronounOrCue(cleanSource))
                 return true;
         }
+        else if (wordCount >= 2)
+        {
+            if (HasExpressiveDialoguePunctuation(cleanSource))
+                return true;
+
+            if (EndsWithSentencePunctuation(cleanSource) && HasConversationalPronounOrCue(cleanSource))
+                return true;
+        }
 
         return false;
+    }
+
+    private static bool HasExpressiveDialoguePunctuation(string text) =>
+        text.Contains('?', StringComparison.Ordinal)
+        || text.Contains('؟', StringComparison.Ordinal)
+        || text.Contains('!', StringComparison.Ordinal)
+        || text.Contains("...", StringComparison.Ordinal)
+        || text.Contains('…', StringComparison.Ordinal);
+
+    private static bool LooksLikeUiPromptOrAlert(string cleanSource, int wordCount)
+    {
+        if (wordCount is < 2 or > 10)
+            return false;
+
+        foreach (string phrase in UiPromptPhrases)
+        {
+            if (cleanSource.Contains(phrase, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        if (wordCount <= 5 && cleanSource.Contains("not found", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        bool hasAreYouSure = cleanSource.Contains("are you sure", StringComparison.OrdinalIgnoreCase);
+        if (hasAreYouSure && (wordCount <= 4
+            || cleanSource.Contains("want to", StringComparison.OrdinalIgnoreCase)
+            || cleanSource.Contains("wish to", StringComparison.OrdinalIgnoreCase)
+            || cleanSource.Contains("like to", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        if (wordCount > 6 && !hasAreYouSure)
+            return false;
+
+        int wordIndex = 0;
+        int actionVerbCount = 0;
+        int firstActionVerbIdx = -1;
+        bool hasConfirmVerb = false;
+        int targetNounCount = 0;
+        int firstTargetNounIdx = -1;
+        int statusWordCount = 0;
+        int firstStatusWordIdx = -1;
+
+        int i = 0;
+        while (i < cleanSource.Length)
+        {
+            while (i < cleanSource.Length && !char.IsLetter(cleanSource[i]))
+                i++;
+
+            int start = i;
+            while (i < cleanSource.Length && (char.IsLetter(cleanSource[i]) || cleanSource[i] is '\'' or '’'))
+                i++;
+
+            if (i <= start)
+                continue;
+
+            string word = cleanSource[start..i].Trim('\'', '’').Replace('’', '\'');
+            if (word.Length == 0)
+                continue;
+
+            if (UiPromptUnambiguousTokens.Contains(word))
+                return true;
+
+            if (UiPromptActionVerbs.Contains(word))
+            {
+                if (hasAreYouSure)
+                    return true;
+
+                if (actionVerbCount == 0)
+                    firstActionVerbIdx = wordIndex;
+                actionVerbCount++;
+                if (string.Equals(word, "confirm", StringComparison.OrdinalIgnoreCase))
+                    hasConfirmVerb = true;
+            }
+
+            if (UiPromptTargetNouns.Contains(word))
+            {
+                if (targetNounCount == 0)
+                    firstTargetNounIdx = wordIndex;
+                targetNounCount++;
+            }
+
+            if (UiPromptStatusWords.Contains(word))
+            {
+                if (statusWordCount == 0)
+                    firstStatusWordIdx = wordIndex;
+                statusWordCount++;
+            }
+
+            wordIndex++;
+        }
+
+        if (wordCount > 6)
+            return false;
+
+        if (hasConfirmVerb && actionVerbCount >= 2)
+            return true;
+
+        return HasDistinctPair(actionVerbCount, firstActionVerbIdx, targetNounCount, firstTargetNounIdx)
+            || HasDistinctPair(actionVerbCount, firstActionVerbIdx, statusWordCount, firstStatusWordIdx)
+            || HasDistinctPair(targetNounCount, firstTargetNounIdx, statusWordCount, firstStatusWordIdx);
+    }
+
+    private static bool HasDistinctPair(int countA, int firstIdxA, int countB, int firstIdxB)
+    {
+        if (countA == 0 || countB == 0)
+            return false;
+
+        return countA > 1 || countB > 1 || firstIdxA != firstIdxB;
     }
 
     private static bool HasSpeakerPrefix(string text)

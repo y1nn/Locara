@@ -22,6 +22,7 @@ public record PackagePreview(string Package, bool Final, IReadOnlyList<PlannedRe
     IReadOnlyList<string> ChangedFiles)
 {
     public string Notice { get; init; } = "";
+    public IReadOnlyList<string> SkippedUnroutableFiles { get; init; } = [];
     internal string Fingerprint { get; init; } = "";
 }
 public record ExtractionRule(string? Key = null, string? Source = null, string? Target = null, string? Sheet = null, string[]? Fields = null, string[]? FieldPatterns = null);

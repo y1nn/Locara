@@ -59,8 +59,13 @@ public partial class MainWindow
         }
         else
         {
-            TargetLanguageSlotHint.Text =
+            string hint =
                 $"تبقى اللغة الإنجليزية سليمة 100% دون تعديل — يُحقن التعريب في «{slot.DisplayLabel}»؛ اختر هذه اللغة من إعدادات اللعبة لتظهر العربية.";
+            if (slot.TotalActiveResourceCount > 0 && slot.MatchedResourceCount < slot.TotalActiveResourceCount)
+            {
+                hint += $"\nيغطي {slot.MatchedResourceCount:N0} من {slot.TotalActiveResourceCount:N0} ملفات نشطة — الملفات المشتركة بدون مسار لغة مقابل ستُستثنى تلقائياً لحماية الأصل.";
+            }
+            TargetLanguageSlotHint.Text = hint;
         }
     }
 

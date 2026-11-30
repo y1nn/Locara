@@ -43,6 +43,7 @@ public partial class MainWindow
         updatingEditorCategoryFilter = true;
         try { EditorCategoryFilter.SelectedIndex = 0; }
         finally { updatingEditorCategoryFilter = false; }
+        UpdateEditorClearFiltersVisibility();
     }
 
     private void ApplySelectedCategoriesToUi(ContentCategory mask)
@@ -90,7 +91,9 @@ public partial class MainWindow
         if ((selected & ContentCategory.GeneralOther) != ContentCategory.None) included += counts.GeneralOther;
 
         string summary;
-        if (counts.Total == 0)
+        if (TranslationMode?.SelectedValue as string == "editor-scope")
+            summary = "نطاق المحرّر يعتمد فلاتر صفحة المحرّر (البحث، الحالة، وفئة المحرّر)";
+        else if (counts.Total == 0)
             summary = "افحص اللعبة لعرض توزيع الفئات";
         else if (selected == ContentCategory.All)
             summary = $"جميع الفئات مشمولة ({counts.Total:N0} نص)";
@@ -101,6 +104,11 @@ public partial class MainWindow
             CategoryScopeSummaryText.Text = summary;
         if (ScopeSummary != null)
             ScopeSummary.Text = summary;
+    }
+
+    private void TranslationModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (IsLoaded) UpdateCategoryScopeSummary();
     }
 
     private async void RefreshContentCategoriesAsync()
@@ -131,6 +139,8 @@ public partial class MainWindow
 
             ApplySelectedCategoriesToUi(data.Saved);
             ApplyCategoryCountsToUi(data.Counts);
+            if (Rows?.SelectedItem is Unit selectedRow && InspectorTargetBox?.IsKeyboardFocusWithin != true)
+                PopulateEditorInspector(selectedRow);
         }
         catch (Exception)
         {
@@ -178,6 +188,8 @@ public partial class MainWindow
         PersistSelectedContentCategories(mask);
         UpdateCategoryScopeSummary();
         RefreshQaGate();
+        if (Rows?.SelectedItem is Unit selectedRow && InspectorTargetBox?.IsKeyboardFocusWithin != true)
+            PopulateEditorInspector(selectedRow);
     }
 
     private void SelectAllCategoriesClick(object sender, RoutedEventArgs e)
@@ -186,6 +198,8 @@ public partial class MainWindow
         PersistSelectedContentCategories(ContentCategory.All);
         UpdateCategoryScopeSummary();
         RefreshQaGate();
+        if (Rows?.SelectedItem is Unit selectedRow && InspectorTargetBox?.IsKeyboardFocusWithin != true)
+            PopulateEditorInspector(selectedRow);
         Status.Text = "تم تحديد جميع فئات النصوص للتعريب.";
     }
 
@@ -195,12 +209,15 @@ public partial class MainWindow
         PersistSelectedContentCategories(ContentCategory.DialogueAndSubtitles);
         UpdateCategoryScopeSummary();
         RefreshQaGate();
+        if (Rows?.SelectedItem is Unit selectedRow && InspectorTargetBox?.IsKeyboardFocusWithin != true)
+            PopulateEditorInspector(selectedRow);
         Status.Text = "تم تحديد فئة «القصة والحوارات» فقط — ستبقى القوائم والإعدادات بالإنجليزية.";
     }
 
     private async void ChangeEditorCategoryFilter(object sender, SelectionChangedEventArgs e)
     {
         if (updatingEditorCategoryFilter || !IsLoaded || openingProject || projectPath == null) return;
+        UpdateEditorClearFiltersVisibility();
         if (!SaveEdits()) return;
         offset = 0;
         await RefreshRows(rememberView: false);

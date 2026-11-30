@@ -482,6 +482,107 @@ public sealed class ProjectStore : IDisposable
         return matched.ToList();
     }
 
+    public static bool IsUnitIdSetFilter(string? statusFilter) => statusFilter is "glossary" or "length";
+
+    private int CountUnits(string search = "", string status = "")
+    {
+        if (string.IsNullOrEmpty(search))
+            return Query("""
+                SELECT COUNT(*) FROM units
+                WHERE active=1
+                AND ($status='' OR status=$status OR ($status='issues' AND (status='conflict' OR warning<>''))
+                     OR ($status='review' AND status IN ('translated','imported') AND warning=''))
+                """, r => r.GetInt32(0), ("$status", status)).Single();
+
+        if (search.EnumerateRunes().Skip(2).Any())
+        {
+            string fts = "\"" + search.Replace("\"", "\"\"") + "\"";
+            return Query("""
+                SELECT COUNT(*) FROM units
+                WHERE active=1 AND (id=$id OR rowid IN (SELECT rowid FROM units_fts WHERE units_fts MATCH $fts))
+                AND ($status='' OR status=$status OR ($status='issues' AND (status='conflict' OR warning<>''))
+                     OR ($status='review' AND status IN ('translated','imported') AND warning=''))
+                """, r => r.GetInt32(0), ("$id", search), ("$fts", fts), ("$status", status)).Single();
+        }
+
+        return Query("""
+            SELECT COUNT(*) FROM units
+            WHERE active=1 AND (source LIKE $s OR target LIKE $s OR path LIKE $s OR context LIKE $s OR id=$id)
+            AND ($status='' OR status=$status OR ($status='issues' AND (status='conflict' OR warning<>''))
+                 OR ($status='review' AND status IN ('translated','imported') AND warning=''))
+            """, r => r.GetInt32(0), ("$id", search), ("$s", "%" + search + "%"), ("$status", status)).Single();
+    }
+
+    public List<Unit> FilteredUnits(
+        string search = "",
+        string statusFilter = "",
+        IReadOnlySet<string>? filterUnitIds = null,
+        ContentCategory categoryFilter = ContentCategory.All,
+        string engine = "",
+        int offset = 0,
+        int limit = -1)
+    {
+        string effectiveFilter = statusFilter ?? "";
+        if (categoryFilter == ContentCategory.All)
+        {
+            return IsUnitIdSetFilter(effectiveFilter)
+                ? UnitsByIds(filterUnitIds ?? (IReadOnlySet<string>)new HashSet<string>(), search, offset, limit)
+                : Units(search, offset, limit, status: effectiveFilter);
+        }
+
+        var allRows = IsUnitIdSetFilter(effectiveFilter)
+            ? UnitsByIds(filterUnitIds ?? (IReadOnlySet<string>)new HashSet<string>(), search, offset: 0, limit: -1)
+            : Units(search, offset: 0, limit: -1, status: effectiveFilter);
+        IEnumerable<Unit> filtered = ContentCategoryClassifier.Filter(allRows, categoryFilter, engine);
+        if (offset > 0) filtered = filtered.Skip(offset);
+        if (limit >= 0) filtered = filtered.Take(limit);
+        return filtered.ToList();
+    }
+
+    public Locara.Core.FilteredUnitsPage FilteredUnitsPage(
+        string search = "",
+        string statusFilter = "",
+        IReadOnlySet<string>? filterUnitIds = null,
+        ContentCategory categoryFilter = ContentCategory.All,
+        string engine = "",
+        int offset = 0,
+        int limit = 100)
+    {
+        string effectiveSearch = search ?? "";
+        string effectiveFilter = statusFilter ?? "";
+        int safeOffset = Math.Max(0, offset);
+
+        if (categoryFilter == ContentCategory.All && !IsUnitIdSetFilter(effectiveFilter))
+        {
+            int totalCount = CountUnits(effectiveSearch, effectiveFilter);
+            var rows = totalCount == 0
+                ? []
+                : Units(effectiveSearch, safeOffset, limit, status: effectiveFilter);
+            return new(rows, totalCount);
+        }
+
+        List<Unit> matched;
+        if (IsUnitIdSetFilter(effectiveFilter))
+        {
+            if (filterUnitIds == null || filterUnitIds.Count == 0)
+                return new([], 0);
+            matched = UnitsByIds(filterUnitIds, effectiveSearch, offset: 0, limit: -1);
+            if (categoryFilter != ContentCategory.All)
+                matched = ContentCategoryClassifier.Filter(matched, categoryFilter, engine);
+        }
+        else
+        {
+            var allRows = Units(effectiveSearch, offset: 0, limit: -1, status: effectiveFilter);
+            matched = ContentCategoryClassifier.Filter(allRows, categoryFilter, engine);
+        }
+
+        int total = matched.Count;
+        IEnumerable<Unit> slice = matched;
+        if (safeOffset > 0) slice = slice.Skip(safeOffset);
+        if (limit >= 0) slice = slice.Take(limit);
+        return new(slice.ToList(), total);
+    }
+
     internal List<Unit> ApplyPendingTranslations(IReadOnlyList<(Unit Unit, string Target)> matches, bool approve)
     {
         if (matches.Count == 0) return [];
@@ -754,6 +855,8 @@ public sealed class ProjectStore : IDisposable
     }
     public void Dispose() => connection.Dispose();
 }
+
+public sealed record FilteredUnitsPage(List<Unit> Rows, int TotalCount);
 
 public sealed record BotGlossaryEntry(string Source, string Target, string Note, string Updated);
 

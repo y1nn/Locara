@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Locara.Core;
 
 namespace Locara.Desktop;
@@ -50,6 +51,7 @@ public partial class MainWindow
     private bool loadingUpdatePref;
     private bool checkingUpdates;
     private ReleaseCheckResult? latestUpdateResult;
+    private DispatcherTimer? inspectorDebounceTimer;
 
     private Brush ResBrush(string key) =>
         (Application.Current?.Resources[key] as Brush) ?? Brushes.Gray;
@@ -58,7 +60,11 @@ public partial class MainWindow
     {
         ThemeManager.AttachWindow(this);
         ThemeManager.ThemeChanged += OnStudioThemeChanged;
-        Closed += (_, _) => ThemeManager.ThemeChanged -= OnStudioThemeChanged;
+        Closed += (_, _) =>
+        {
+            inspectorDebounceTimer?.Stop();
+            ThemeManager.ThemeChanged -= OnStudioThemeChanged;
+        };
         LiveTranslationFeed.ItemsSource = liveSamples;
         BotTermsList.ItemsSource = botTermRows;
         UpdateThemeToggleVisual();
@@ -415,6 +421,7 @@ public partial class MainWindow
                     : Visibility.Collapsed;
         }
         finally { syncingEditorChips = false; }
+        UpdateEditorClearFiltersVisibility();
     }
 
     private void SelectEditorRow(object sender, SelectionChangedEventArgs e)
@@ -425,6 +432,7 @@ public partial class MainWindow
 
     private void PopulateEditorInspector(Unit? row)
     {
+        inspectorDebounceTimer?.Stop();
         if (InspectorSourceText == null) return;
         updatingInspector = true;
         try
@@ -445,13 +453,18 @@ public partial class MainWindow
             }
 
             InspectorTargetBox.IsEnabled = work == null;
-            string catLabel = ContentCategoryClassifier.GetShortArabicLabel(
-                ContentCategoryClassifier.ClassifyUnit(row, scannedEngine));
+            ContentCategory rowCat = ContentCategoryClassifier.ClassifyUnit(row, scannedEngine);
+            string catLabel = ContentCategoryClassifier.GetShortArabicLabel(rowCat);
+            ContentCategory selectedStage2 = ReadSelectedContentCategories();
+            string excludedPart = selectedStage2 != ContentCategory.All
+                && (rowCat & selectedStage2) == ContentCategory.None
+                ? " · خارج فئات التعريب المختارة"
+                : "";
             string contextPart = string.IsNullOrWhiteSpace(row.Context) ? "" : $" · {row.Context}";
-            InspectorMetaText.Text = $"[{catLabel}] · {row.Path} · {row.Locator}{contextPart}";
+            InspectorMetaText.Text = $"[{catLabel}] · {row.Path} · {row.Locator}{contextPart}{excludedPart}";
             InspectorSourceText.Text = row.Source;
             InspectorTargetBox.Text = row.Target;
-            UpdateInspectorTokenAndLengthState(row, row.Source, row.Target, row.Warning);
+            UpdateInspectorTokenAndLengthState(row, row.Source, row.Target, row.Warning, includeGlossary: true);
 
             var pageUnits = Rows.Items.OfType<Unit>().ToList();
             int idx = pageUnits.IndexOf(row);
@@ -478,7 +491,57 @@ public partial class MainWindow
         }
     }
 
-    private void UpdateInspectorTokenAndLengthState(Unit? row, string source, string target, string savedWarning)
+    private void UpdateInspectorGlossaryAlert(string source, string target)
+    {
+        if (InspectorGlossaryAlertBorder == null) return;
+        var glossaryViolations = GlossaryConsistencyChecker.CheckUnit(source, target, cachedManualGlossary, scannedEngine);
+        if (glossaryViolations.Count == 0)
+        {
+            InspectorGlossaryAlertBorder.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            InspectorGlossaryAlertText.Text = "مخالفة معجم يدوي: " + string.Join(" · ",
+                glossaryViolations.Select(v => $"«{v.TermSource}» ← المطلوب «{v.ExpectedArabic}»"));
+            InspectorGlossaryAlertBorder.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void RestartInspectorDebounce()
+    {
+        if (inspectorDebounceTimer == null)
+        {
+            inspectorDebounceTimer = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher)
+            {
+                Interval = TimeSpan.FromMilliseconds(120)
+            };
+            inspectorDebounceTimer.Tick += OnInspectorDebounceTick;
+        }
+        inspectorDebounceTimer.Stop();
+        inspectorDebounceTimer.Start();
+    }
+
+    private void OnInspectorDebounceTick(object? sender, EventArgs e)
+    {
+        inspectorDebounceTimer?.Stop();
+        if (!IsLoaded) return;
+        if (Rows?.SelectedItem is Unit row)
+            UpdateInspectorGlossaryAlert(row.Source, row.Target);
+        RefreshEditorLivePreview();
+    }
+
+    private void FlushInspectorDebounce(bool runUpdates = true)
+    {
+        inspectorDebounceTimer?.Stop();
+        if (!runUpdates || !IsLoaded) return;
+        if (Rows?.SelectedItem is Unit row)
+            UpdateInspectorGlossaryAlert(row.Source, row.Target);
+        else if (InspectorGlossaryAlertBorder != null)
+            InspectorGlossaryAlertBorder.Visibility = Visibility.Collapsed;
+        RefreshEditorLivePreview();
+    }
+
+    private void UpdateInspectorTokenAndLengthState(Unit? row, string source, string target, string savedWarning, bool includeGlossary = true)
     {
         var lengthEval = UiLengthGuard.Evaluate(source, target, row?.Context, row?.Locator, scannedEngine);
         InspectorLengthText.Text = lengthEval.Severity != UiLengthSeverity.NotApplicable && lengthEval.RecommendedMaxLength > 0
@@ -523,21 +586,10 @@ public partial class MainWindow
             }
         }
 
-        if (InspectorGlossaryAlertBorder != null)
-        {
-            var glossaryViolations = GlossaryConsistencyChecker.CheckUnit(source, target, cachedManualGlossary, scannedEngine);
-            if (glossaryViolations.Count == 0)
-            {
-                InspectorGlossaryAlertBorder.Visibility = Visibility.Collapsed;
-            }
-            else
-            {
-                InspectorGlossaryAlertText.Text = "مخالفة معجم يدوي: " + string.Join(" · ",
-                    glossaryViolations.Select(v => $"«{v.TermSource}» ← المطلوب «{v.ExpectedArabic}»"));
-                InspectorGlossaryAlertBorder.Visibility = Visibility.Visible;
-            }
-        }
+        if (includeGlossary)
+            UpdateInspectorGlossaryAlert(source, target);
 
+        string liveValidation = Tokens.Validate(source, target, scannedEngine);
         var inspections = Tokens.Inspect(source, target, scannedEngine);
         if (inspections.Count == 0)
         {
@@ -553,13 +605,12 @@ public partial class MainWindow
             }).ToList();
             InspectorTokensList.ItemsSource = chips;
 
-            string liveValidation = Tokens.Validate(source, target, scannedEngine);
             bool allOk = liveValidation.Length == 0;
             InspectorTokenStatusText.Text = allOk ? "✓ الرموز سليمة" : liveValidation;
             InspectorTokenStatusText.SetResourceReference(TextBlock.ForegroundProperty, allOk ? "SuccessFg" : "WarningFg");
         }
 
-        string effectiveWarning = Tokens.Validate(source, target, scannedEngine);
+        string effectiveWarning = liveValidation;
         if (effectiveWarning.Length == 0 && !string.IsNullOrWhiteSpace(savedWarning))
             effectiveWarning = savedWarning;
 
@@ -571,12 +622,14 @@ public partial class MainWindow
     {
         if (updatingInspector || Rows.SelectedItem is not Unit row) return;
         row.Target = InspectorTargetBox.Text;
-        UpdateInspectorTokenAndLengthState(row, row.Source, row.Target, row.Warning);
-        RefreshEditorLivePreview();
+        UpdateInspectorTokenAndLengthState(row, row.Source, row.Target, row.Warning, includeGlossary: false);
+        RestartInspectorDebounce();
     }
 
     private void InspectorTargetLostFocus(object sender, RoutedEventArgs e)
     {
+        bool hadPending = inspectorDebounceTimer?.IsEnabled == true;
+        inspectorDebounceTimer?.Stop();
         if (work == null && Rows.SelectedItem is Unit row && savedTargets.GetValueOrDefault(row.Id) != row.Target)
         {
             if (SaveEdits(commit: false))
@@ -584,7 +637,14 @@ public partial class MainWindow
                 Status.Text = "حُفظ التعديل تلقائياً.";
                 PopulateEditorInspector(row);
                 UpdateOverview();
+                return;
             }
+        }
+        if (hadPending && IsLoaded)
+        {
+            if (Rows?.SelectedItem is Unit current)
+                UpdateInspectorGlossaryAlert(current.Source, current.Target);
+            RefreshEditorLivePreview();
         }
     }
 
@@ -627,7 +687,6 @@ public partial class MainWindow
         if (selectedSet.Count == 0) selectedSet.Add(current);
         if (!SaveEdits(approveUnits: selectedSet)) return;
 
-        Rows.Items.Refresh();
         Status.Text = $"اعتُمد النص ({selectedSet.Count}).";
         UpdateOverview();
 
@@ -816,6 +875,7 @@ public partial class MainWindow
     {
         lastGlossaryAudit = null;
         glossaryViolationsById.Clear();
+        InvalidateEditorCategoryCache();
         if (BotGlossaryAuditBanner != null) BotGlossaryAuditBanner.Visibility = Visibility.Collapsed;
         if (GlossaryAuditBanner != null) GlossaryAuditBanner.Visibility = Visibility.Collapsed;
         if (EditorChipGlossary != null)
@@ -879,6 +939,7 @@ public partial class MainWindow
     {
         lastGlossaryAudit = report;
         glossaryViolationsById = report.Items.ToDictionary(item => item.Unit.Id, StringComparer.Ordinal);
+        InvalidateEditorCategoryCache();
 
         bool hasViolations = report.ViolatingUnitCount > 0;
         string title = $"عُثر على {report.ViolatingUnitCount:N0} سطر يخالف المعجم اليدوي ({report.TotalTermViolations:N0} مخالفة)";
@@ -947,7 +1008,10 @@ public partial class MainWindow
             });
             if (!IsLoaded || projectPath != path) return;
             if (fixedCount > 0)
+            {
+                InvalidateEditorCategoryCache();
                 SyncProjectApprovedToSharedMemoryBackground(path);
+            }
             Status.Text = fixedCount == 0
                 ? "لم تتبقَ مطابقات تامة للتحديث."
                 : $"تم تحديث {fixedCount:N0} سطر متطابق 100% وفق المعجم اليدوي.";

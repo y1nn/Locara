@@ -108,7 +108,9 @@ public partial class MainWindow
             switch (report.Level)
             {
                 case QaReadinessLevel.Blocked:
-                    SetQaBadge("محظور — أخطاء حرجة", "DangerFg", "DangerBg", "DangerFg");
+                    SetQaBadge(
+                        report.BlockingScanErrors.Count > 0 ? "محظور — أخطاء فحص" : "أخطاء حرجة — ستُستبعد أسطر",
+                        "DangerFg", "DangerBg", "DangerFg");
                     break;
                 case QaReadinessLevel.WarningsOnly:
                     SetQaBadge("جاهز مع تنبيهات", "WarningFg", "WarningBg", "WarningFg");
@@ -171,10 +173,15 @@ public partial class MainWindow
 
         var sb = new StringBuilder();
         sb.Append("\n\n");
-        if (report.HasBlockers)
+        if (report.BlockingScanErrors.Count > 0)
         {
-            sb.Append("⛔ تحذير حرج من بوابة الجاهزية: ").Append(report.Summary).Append('\n');
-            sb.Append("أسطر الرموز المفقودة أو المتعارضة قد تُكسر اللعبة أو تُستبعد من البناء — يُنصح بإصلاحها في المحرّر أولاً.");
+            sb.Append("⛔ أخطاء فحص تمنع البناء: ").Append(report.Summary).Append('\n');
+            sb.Append("يجب معالجة أخطاء الفحص وإعادة الفحص قبل التثبيت.");
+        }
+        else if (report.HasBlockers)
+        {
+            sb.Append("⚠ أخطاء حرجة من بوابة الجاهزية: ").Append(report.Summary).Append('\n');
+            sb.Append("ستُستبعد أسطر الرموز المفقودة أو المتعارضة من البناء تلقائياً وتبقى بنصّها الأصلي — يُنصح بإصلاحها في المحرّر أولاً.");
         }
         else
         {

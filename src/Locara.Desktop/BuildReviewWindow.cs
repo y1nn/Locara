@@ -55,6 +55,9 @@ internal sealed class BuildReviewWindow : Window
                     + (launch == GameLaunch.Steam
                         ? "\nستُطبَّق الحزمة مؤقتاً على تثبيت Steam التالي، ويستعيد Locara الأصل تلقائياً بعد إغلاق اللعبة:\n" + trialDestination
                         : trialDestination != null ? "\nستُشغّل التجربة من المسار المستقل التالي:\n" + trialDestination : "")
+                    + (plan.SkippedUnroutableFiles.Count > 0
+                        ? $"\nالملفات المستثناة لحماية الأصل (بلا مسار في فتحة اللغة): {plan.SkippedUnroutableFiles.Count:N0}"
+                        : "")
                     + (plan.Blocked > 0 ? $"\nالنصوص المستبعدة من البناء: {plan.Blocked:N0}" : ""),
                 TextWrapping = TextWrapping.Wrap,
                 FontSize = 13

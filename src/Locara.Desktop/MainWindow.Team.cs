@@ -576,6 +576,8 @@ public partial class MainWindow
         var profiles = BuildProviderProfiles(options);
         string search = Search.Text, filter = ReviewStatus;
         ContentCategory selectedCats = ReadSelectedContentCategories();
+        ContentCategory editorCategory = ReadEditorCategoryFilter();
+        HashSet<string>? editorFilterIds = CaptureEditorUnitIdFilter(filter);
 
         TeamPlan? plan;
         SharedMemoryPrefillResult? prefillResult = null;
@@ -591,7 +593,7 @@ public partial class MainWindow
                 List<Unit> rows = reviewDrafts
                     ? project.Units(limit: -1, status: "review")
                     : editorScope
-                        ? project.Units(search, limit: -1, status: filter)
+                        ? project.FilteredUnits(search, filter, editorFilterIds, editorCategory, engine, offset: 0, limit: -1)
                         : project.Units(limit: -1, status: "pending");
 
                 if (!editorScope && selectedCats != ContentCategory.All)
@@ -605,7 +607,7 @@ public partial class MainWindow
                     if (prefill.MatchedUnits > 0)
                     {
                         rows = editorScope
-                            ? project.Units(search, limit: -1, status: filter)
+                            ? project.FilteredUnits(search, filter, editorFilterIds, editorCategory, engine, offset: 0, limit: -1)
                             : project.Units(limit: -1, status: "pending");
                         if (!editorScope && selectedCats != ContentCategory.All)
                             rows = ContentCategoryClassifier.Filter(rows, selectedCats, engine);
@@ -618,8 +620,14 @@ public partial class MainWindow
                 return ((TeamPlan?)team.Capture(rows, options, settings, profiles), prefill);
             });
         }
-        catch (Exception error) { Status.Text = error.Message; return; }
+        catch (Exception error)
+        {
+            if (useSharedPrefill) InvalidateEditorCategoryCache();
+            Status.Text = error.Message;
+            return;
+        }
 
+        if (useSharedPrefill) InvalidateEditorCategoryCache();
         if (path != projectPath || openingProject || work != null || !IsLoaded) return;
 
         if (prefillResult is { MatchedUnits: > 0 })
