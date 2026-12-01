@@ -291,6 +291,37 @@ public partial class MainWindow
         try { SyncWorkerRoutingRows(); }
         finally { loadingRouting = false; }
         RefreshProviderSummary();
+        UpdateBotAdvancedSummary();
+    }
+
+    private void BatchSizeChoiceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || loadingRouting) return;
+        UpdateBotAdvancedSummary();
+    }
+
+    private void AutoApproveReviewedChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        UpdateBotAdvancedSummary();
+    }
+
+    private static string FormatWorkersLabel(int workers) => workers switch
+    {
+        1 => "1 بوت",
+        2 => "2 بوتان",
+        <= 10 => $"{workers} بوتات",
+        _ => $"{workers} بوتاً"
+    };
+
+    private void UpdateBotAdvancedSummary()
+    {
+        if (BotAdvancedSummaryText == null) return;
+        string workersLabel = FormatWorkersLabel(SelectedWorkers());
+        int batchSize = SelectedBatchSize();
+        string approveLabel = AutoApproveReviewed?.IsChecked == true ? "اعتماد تلقائي" : "اعتماد يدوي";
+        string memoryLabel = UseSharedMemoryPrefill?.IsChecked == true ? "ذاكرة مشتركة" : "دون ذاكرة مشتركة";
+        BotAdvancedSummaryText.Text = $"ضبط التشغيل المتقدم · {workersLabel} · {batchSize} نصاً/دفعة · {approveLabel} · {memoryLabel}";
     }
 
     private void RefreshProviderSummary()
@@ -371,6 +402,7 @@ public partial class MainWindow
         }
         finally { loadingRouting = false; }
         RefreshProviderSummary();
+        UpdateBotAdvancedSummary();
     }
 
     private void SetRoleRoutingUi(ComboBox profileBox, ComboBox modelBox, string? profile, string? model, List<ProfileChoice> choices)
@@ -383,8 +415,8 @@ public partial class MainWindow
         modelBox.Text = (model ?? "").Trim();
     }
 
-    private int SelectedWorkers() => int.TryParse(WorkersCount.SelectedValue as string, out int n) ? Math.Clamp(n, 1, 16) : 4;
-    private int SelectedBatchSize() => int.TryParse(BatchSizeChoice.SelectedValue as string, out int n) ? Math.Clamp(n, 1, 80) : 30;
+    private int SelectedWorkers() => int.TryParse(WorkersCount?.SelectedValue as string, out int n) ? Math.Clamp(n, 1, 16) : 4;
+    private int SelectedBatchSize() => int.TryParse(BatchSizeChoice?.SelectedValue as string, out int n) ? Math.Clamp(n, 1, 80) : 30;
     private bool SelectedFastMode() => (SpeedMode.SelectedValue as string) == "fast";
     private bool SelectedSmartMode() => (SpeedMode.SelectedValue as string) is null or "smart";
 
@@ -694,6 +726,52 @@ public partial class MainWindow
             await RunGlossaryAuditCoreAsync(autoFilterInEditor: ReviewStatus == "glossary");
     }
 
+    private async Task StartTargetedLengthShorteningAsync(IReadOnlyList<string> unitIds)
+    {
+        if (projectPath is not { } path || work != null || unitIds.Count == 0 || !SaveEdits()) return;
+        ProviderOptions options;
+        try { options = ReadProvider(); }
+        catch (Exception error)
+        {
+            OpenConnectionSettings();
+            Status.Text = error.Message;
+            return;
+        }
+
+        var baseSettings = ReadInlineTeamSettings(reviewDrafts: true) with
+        {
+            FastMode = false,
+            SmartReview = false,
+            ReviewDrafts = true,
+            IncludeApproved = true,
+            ShortenLength = true
+        };
+        var profiles = BuildProviderProfiles(options);
+        var freshIds = unitIds.ToHashSet(StringComparer.Ordinal);
+
+        TeamPlan plan;
+        try
+        {
+            plan = await Task.Run(() =>
+            {
+                using var project = new ProjectStore(path);
+                var freshRows = project.UnitsByIds(freshIds, limit: -1);
+                return new TranslationTeam(project).Capture(freshRows, options, baseSettings, profiles);
+            });
+        }
+        catch (Exception error) { Status.Text = error.Message; return; }
+
+        if (path != projectPath || openingProject || work != null || !IsLoaded) return;
+        SelectStage(TranslationPage);
+        await RunTeamLive(path, plan, options, profiles, saveSettings: false,
+            overrideWorkers: baseSettings.Workers, overrideFastMode: false, overrideSettings: baseSettings);
+        if (IsLoaded && projectPath == path && work == null)
+        {
+            await RefreshQaGateAsync();
+            await RefreshRows();
+        }
+    }
+
     private async void ResumeTeamQuick(object sender, RoutedEventArgs e) => await ResumeTeamQuickCore();
 
     private async Task ResumeTeamQuickCore()
@@ -773,7 +851,8 @@ public partial class MainWindow
             ? "الوكلاء يراجعون المسودات الآن…"
             : fastMode ? "البوتات تعمل الآن (وضع سريع متسلسل)…"
             : activeSettings.SmartReview ? "البوتات الذكية المترابطة تعمل الآن…" : "فريق الترجمة والمراجعة الشاملة يعمل الآن…";
-        LiveModeBadge.Text = plan.Settings.ReviewDrafts ? "مراجعة مسودات"
+        LiveModeBadge.Text = plan.Settings.ShortenLength ? "اختصار طول الواجهة"
+            : plan.Settings.ReviewDrafts ? "مراجعة مسودات"
             : fastMode ? "وضع سريع"
             : activeSettings.SmartReview ? "بوتات ذكية مترابطة" : "مراجعة شاملة";
         LiveActiveAgentsText.Text = $"{workers} / {workers}";
@@ -1006,6 +1085,7 @@ public partial class MainWindow
         LiveNotesCountText.Text = $"ملاحظات: {notesCount}";
         LiveActiveAgentsText.Text = "0";
         LiveModeBadge.Text = plan == null ? "—"
+            : plan.Settings.ShortenLength ? "اختصار طول الواجهة"
             : plan.Settings.ReviewDrafts ? "مراجعة مسودات"
             : plan.Settings.FastMode ? "وضع سريع"
             : plan.Settings.SmartReview ? "بوتات ذكية مترابطة" : "مراجعة شاملة";

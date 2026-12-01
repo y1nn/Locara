@@ -1,13 +1,13 @@
 # Locara — Maintainer & Developer Reference
 
-Concise engineering reference for maintaining and extending **Locara** (`v1.6.1` baseline, November 2026).
+Concise engineering reference for maintaining and extending **Locara** (`v1.6.2` baseline, December 2026).
 
 ---
 
 ## 1. Build, Test, CI & Publish Commands
 
 - **SDK:** `.NET 10.0.404` pinned in [global.json](../global.json) (`TreatWarningsAsErrors=true`, `RestorePackagesWithLockFile=true`).
-- **Build & Test (`336` xUnit tests):**
+- **Build & Test (`342` xUnit tests):**
   ```powershell
   dotnet build -c Release -p:RestoreLockedMode=true
   dotnet test -c Release --no-build
@@ -46,7 +46,7 @@ Concise engineering reference for maintaining and extending **Locara** (`v1.6.1`
 | `ArabicTextEngine.cs` / `StarTruckerDisplay.cs` | Engine-agnostic `ArabicTextEngine` facade + native Windows `icu.dll` Arabic shaping, UAX #9 BiDi, and DP tag-safe `WrapArabicParagraph` (atomic `<nobr>`/`<link>`/`<a>` & BBCode `[tag]...[/tag]` spans) |
 | `ArabicPreviewFormatter.cs` | Live In-Game Arabic Preview for the editor inspector card: 30/45/60-character box widths, `PreShaped` (visual order; LRM `\u200E` grapheme-cluster isolation only in `DisplayText`) vs `Logical` modes, `ExceedsBoxWidth` flag |
 | `GameMakerDataWinFormat.cs` | Streamed GameMaker IFF `FORM` (`data.win` / `game.unx` / `game.ios`) `STRG` reader and rebuilder with structural human-string filtering and 128-byte aligned `TXTR`/`AUDO` pointer shifting; optional `gamemaker_shape_arabic` setting (default `false`) |
-| `PreBuildQaGate.cs` | Pre-Build QA Gate: `issues` (blocking), `glossary`, `pending`, `length` categories; Packages-page card, direct-install confirm-dialog warnings, `length` editor filter |
+| `PreBuildQaGate.cs` | Pre-Build QA Gate: `issues` (blocking), `glossary`, `pending`, `length` (with `LengthOverflowUnitIds` separating critical `Overflow` vs mild `Warning` counts); auto-collapsing Packages-page card, direct-install confirm-dialog warnings, `length` editor filter & bot-shortening banner |
 | `GlossaryExchange.cs` / `LocaraPatchExchange.cs` | Glossary JSON/CSV (`locara-glossary-v1`) and `.locara-patch.json` (`locara-patch-v1`) exchange; `PatchImportWindow` in `Locara.Desktop`; imports default to `imported` status, optional approve checkbox |
 | `AppSelfUpdater.cs` | Verified in-app self-updater: SHA-256 verified `Locara-windows-x64.zip` download, swap + restart script, manual GitHub link always kept |
 | `ArabicFontCatalog.cs` | Bundled OFL 1.1 Arabic fonts, Windows system fonts, custom `.ttf`/`.otf` import, `ResolveBilingual` / `ResolveForUnreal` / `ResolveContrastVariant`, OFL license writer |
@@ -54,7 +54,7 @@ Concise engineering reference for maintaining and extending **Locara** (`v1.6.1`
 | `UnrealStringTableFormat.cs` | Pure-C# UE4/UE5 `UStringTable` `.uasset` (standalone and split `.uasset` + `.uexp` pairs) reader/writer |
 | `UnrealPakCodec.cs` | Pure-C# `.pak` v4–v12 reader (None/Zlib/Gzip/LZ4/Oodle + AES-256 ECB encrypted index & payload decryption), v8/v11/v12 drop-in `*_Locara_P.pak` writer, UE5 IoStore streaming `PatchExistingPak`, `.locres` + `StringTable` `.uasset`/`.uexp` + bilingual `.ufont`/`.ttf` patcher |
 | `GodotTranslationFormat.cs` | Pure-C# Godot 3 & 4 `RSRC` and compressed `RSCC` (`FastLZ`, `Zlib/Deflate`, `Zstd`, `Gzip`) `.translation` (`OptimizedTranslation` / `PHashTranslation` with SMAZ + `Translation`) |
-| `Translation.cs` / `TranslationBots.cs` / `TranslationTeam.cs` | Token masking/validation, multi-turn `ChatTurn[]` API providers, `ArabicPromptPresets`, autonomous Lore & Glossary Bot (`GameTermMiner`), contiguous `SceneLaneBuilder` + rolling `SceneSessionState` + `LiveGlossary`, and `SmartQaEvaluator` |
+| `Translation.cs` / `TranslationBots.cs` / `TranslationTeam.cs` | Token masking/validation, multi-turn `ChatTurn[]` API providers, `ArabicPromptPresets`, autonomous Lore & Glossary Bot (`GameTermMiner`), contiguous `SceneLaneBuilder` + rolling `SceneSessionState` + `LiveGlossary`, `SmartQaEvaluator` (with `UiLengthSeverity.Overflow` QA routing), proactive `maxChars` UI length hints, and single-pass guarded `ShortenLength` bot shortening |
 | `SharedTranslationMemory.cs` / `GlossaryConsistencyChecker.cs` / `UiLengthGuard.cs` | Cross-project SQLite WAL translation memory (`%LOCALAPPDATA%\Locara\translation-memory.db`) with 100% prefill, post-translation manual glossary consistency audit & exact-match fixer, and UI length overflow guard |
 | `UnityClassicRtlReflow.cs` / `UnityClassicRtlPlugin.cs` / `src/Locara.UnityRtlFix/` | Shared `netstandard2.0` + `net10.0` classic Unity multi-line Arabic RTL reflow engine + embedded MIT BepInEx 5 runtime plugin (`Locara.UnityRtlFix.dll`) with 1-click Stage 4 install/restore |
 | `AppUpdateChecker.cs` | Quiet, opt-out GitHub Releases (`y1nn/Locara`) update checker with SemVer 2.0.0 comparison, strict URL validation, 5s timeout, and zero telemetry |
