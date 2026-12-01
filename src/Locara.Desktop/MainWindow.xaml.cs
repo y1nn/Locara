@@ -166,6 +166,7 @@ public partial class MainWindow:Window
                     UseSharedMemoryPrefill.IsChecked = opened.UseSharedMemoryPrefill;
             }
             finally { loadingSharedMemoryPref = false; }
+            UpdateBotAdvancedSummary();
             _ = RefreshSharedMemoryBadgeAsync();
             SetTrialVisibility(false);
             ProjectTitle.Text = DashboardName.Text = opened.Info.Name;
@@ -570,7 +571,17 @@ public partial class MainWindow:Window
 
     private void SetTranslationRunLock(bool running)
     {
-        TranslationControlsPanel.IsEnabled = !running;
+        if (TranslationControlsPanel != null)
+        {
+            TranslationControlsPanel.IsEnabled = !running;
+            TranslationControlsPanel.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (TranslationRunningCompactBar != null)
+            TranslationRunningCompactBar.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        if (ToggleBotSetupCardBtn != null)
+            ToggleBotSetupCardBtn.Content = "إظهار الإعدادات ▾";
+        if (running && TranslationRunningSummaryText != null)
+            TranslationRunningSummaryText.Text = BuildTranslationRunningSummary();
         ConnectionPanel.IsEnabled = !running;
         RoutingPanel.IsEnabled = !running;
         if (GlossaryEditControls != null) GlossaryEditControls.IsEnabled = !running;
@@ -590,6 +601,35 @@ public partial class MainWindow:Window
         {
             if (tab != TranslationPage) tab.IsEnabled = !running && (tab == LibraryPage || tab == SettingsPage || projectPath != null);
         }
+    }
+
+    private void ToggleBotSetupCardClick(object sender, RoutedEventArgs e)
+    {
+        if (TranslationControlsPanel == null || ToggleBotSetupCardBtn == null) return;
+        bool show = TranslationControlsPanel.Visibility != Visibility.Visible;
+        TranslationControlsPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        ToggleBotSetupCardBtn.Content = show ? "إخفاء الإعدادات ▴" : "إظهار الإعدادات ▾";
+    }
+
+    private string BuildTranslationRunningSummary()
+    {
+        string modeLabel = (TranslationMode?.SelectedValue as string) switch
+        {
+            "review-drafts" => "مراجعة المسودات",
+            "editor-scope" => "نطاق المحرّر",
+            _ => "كل النصوص المتبقية"
+        };
+        string speedLabel = (SpeedMode?.SelectedValue as string) switch
+        {
+            "fast" => "وضع سريع",
+            "team" => "مراجعة شاملة",
+            _ => "بوتات ذكية مترابطة"
+        };
+        string workersLabel = FormatWorkersLabel(SelectedWorkers());
+        string scopeDetail = CategoryScopeSummaryText?.Text?.Trim() ?? "";
+        return string.IsNullOrEmpty(scopeDetail)
+            ? $"التشغيل جارٍ · {speedLabel} · {modeLabel} · {workersLabel}"
+            : $"التشغيل جارٍ · {speedLabel} · {modeLabel} · {workersLabel} · {scopeDetail}";
     }
     private async void CreateProject(object sender,RoutedEventArgs e)
     {

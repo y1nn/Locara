@@ -70,6 +70,7 @@ public partial class MainWindow
         UpdateThemeToggleVisual();
         SyncSettingsProjectScope();
         UpdateBudgetCapBadge();
+        UpdateBotAdvancedSummary();
         InitializeUpdateCheckerUi();
         _ = RefreshSharedMemoryBadgeAsync();
     }
@@ -394,6 +395,13 @@ public partial class MainWindow
 
     // ==================== SPLIT STUDIO EDITOR INSPECTOR ====================
 
+    private void InspectorSubTabChanged(object sender, RoutedEventArgs e)
+    {
+        if (InspectorPreviewSubPanel == null || InspectorContextSubPanel == null) return;
+        InspectorPreviewSubPanel.Visibility = InspectorTabPreview?.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        InspectorContextSubPanel.Visibility = InspectorTabContext?.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void EditorFilterChipClick(object sender, RoutedEventArgs e)
     {
         if (syncingEditorChips || sender is not RadioButton { Tag: string filterTag }) return;
@@ -419,6 +427,7 @@ public partial class MainWindow
                 GlossaryAuditBanner.Visibility = filter == "glossary" && lastGlossaryAudit is { ViolatingUnitCount: > 0 }
                     ? Visibility.Visible
                     : Visibility.Collapsed;
+            UpdateLengthAuditBanner(filter);
         }
         finally { syncingEditorChips = false; }
         UpdateEditorClearFiltersVisibility();
@@ -788,7 +797,9 @@ public partial class MainWindow
 
     private void UseSharedMemoryPrefillChanged(object sender, RoutedEventArgs e)
     {
-        if (!IsLoaded || loadingSharedMemoryPref || projectPath is not { } path) return;
+        if (!IsLoaded || loadingSharedMemoryPref) return;
+        UpdateBotAdvancedSummary();
+        if (projectPath is not { } path) return;
         bool enabled = UseSharedMemoryPrefill?.IsChecked == true;
         try
         {

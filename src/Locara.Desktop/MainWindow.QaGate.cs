@@ -27,6 +27,7 @@ public partial class MainWindow
         if (ReviewStatus == "length" && ReviewFilter != null)
             ReviewFilter.SelectedValue = "";
         ResetQaGateUi();
+        UpdateLengthAuditBanner();
     }
 
     private void ResetQaGateUi()
@@ -40,6 +41,17 @@ public partial class MainWindow
             count.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
             button.IsEnabled = false;
         }
+        if (QaLabelLength != null) QaLabelLength.Text = "تحذيرات طول الواجهة";
+        if (QaFixLengthBotButton != null) QaFixLengthBotButton.IsEnabled = false;
+        SetQaDetailsExpanded(false);
+    }
+
+    private void SetQaDetailsExpanded(bool expanded)
+    {
+        if (QaGateDetailsPanel != null)
+            QaGateDetailsPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        if (QaGateToggleBtn != null)
+            QaGateToggleBtn.Content = expanded ? "إخفاء ▴" : "التفاصيل ▾";
     }
 
     private IEnumerable<(TextBlock Count, Button Fix)> QaRows()
@@ -131,6 +143,15 @@ public partial class MainWindow
                 rows[i].Count.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
                 rows[i].Fix.IsEnabled = category.Count > 0 && work == null;
             }
+            int lengthTotal = report.LengthWarnings.Count;
+            int overflow = report.OverflowUnitIds.Count;
+            int mild = Math.Max(0, lengthTotal - overflow);
+            QaLabelLength.Text = lengthTotal == 0 ? "تحذيرات طول الواجهة"
+                : overflow > 0 && mild > 0 ? $"تحذيرات طول الواجهة ({overflow:N0} فيض حرج · {mild:N0} تنبيه خفيف)"
+                : overflow > 0 ? $"تحذيرات طول الواجهة ({overflow:N0} فيض حرج)"
+                : $"تحذيرات طول الواجهة ({mild:N0} تنبيه خفيف)";
+            QaFixLengthBotButton.IsEnabled = lengthTotal > 0 && work == null;
+            SetQaDetailsExpanded(report.Level is QaReadinessLevel.WarningsOnly or QaReadinessLevel.Blocked);
         }
 
         if (EditorChipLength != null)
@@ -139,6 +160,86 @@ public partial class MainWindow
             EditorChipLength.Visibility = hasLength ? Visibility.Visible : Visibility.Collapsed;
             EditorChipLength.Content = hasLength ? $"تحذيرات الطول ({report.LengthWarnings.Count:N0})" : "تحذيرات الطول";
         }
+        UpdateLengthAuditBanner();
+    }
+
+    private void UpdateLengthAuditBanner(string? currentFilter = null)
+    {
+        if (LengthAuditBanner == null) return;
+        string filter = currentFilter ?? ReviewStatus;
+        if (filter != "length" || lastQaReport is not { LengthWarnings.Count: > 0 } report)
+        {
+            LengthAuditBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        int total = report.LengthWarnings.Count;
+        int overflow = report.OverflowUnitIds.Count;
+        int mild = Math.Max(0, total - overflow);
+        LengthAuditBannerTitle.Text = $"تحذيرات طول الواجهة: {total:N0} سطر";
+        LengthAuditBannerDetail.Text = overflow > 0 && mild > 0
+            ? $"{overflow:N0} فيض حرج (تتجاوز الحد بوضوح) · {mild:N0} تنبيه خفيف. اختصار الفيض الحرج فقط أوفر للتوكنز."
+            : overflow > 0 ? $"{overflow:N0} سطر بفيض حرج يتجاوز حد الأحرف المقترح."
+            : $"{mild:N0} تنبيه خفيف قريب من حد الأحرف المقترح.";
+        EditorShortenOverflowBtn.Content = $"اختصار الفيض الحرج فقط بالبوت ({overflow:N0})";
+        EditorShortenOverflowBtn.Visibility = overflow > 0 && overflow < total ? Visibility.Visible : Visibility.Collapsed;
+        EditorShortenAllLengthBtn.IsEnabled = work == null;
+        EditorShortenOverflowBtn.IsEnabled = work == null;
+        LengthAuditBanner.Visibility = Visibility.Visible;
+    }
+
+    private async void ExitLengthFilterClick(object sender, RoutedEventArgs e)
+    {
+        offset = 0;
+        ReviewFilter.SelectedValue = "";
+        await RefreshRows();
+    }
+
+    private async void ShortenLengthWarningsWithBotClick(object sender, RoutedEventArgs e)
+    {
+        if (work != null || lastQaReport is not { LengthWarnings.Count: > 0 } report || !SaveEdits()) return;
+        var overflowIds = report.LengthOverflowUnitIds ?? [];
+        IReadOnlyList<string> targetIds;
+        if (overflowIds.Count > 0 && overflowIds.Count < report.LengthWarnings.Count)
+        {
+            var choice = MessageBox.Show(this,
+                "اختر نطاق الاختصار بالبوت:\n\n" +
+                $"• نعم: اختصار حالات الفيض الحرج فقط ({overflowIds.Count:N0} سطر — موصى به وأوفر للتوكنز)\n" +
+                $"• لا: اختصار جميع تحذيرات الطول ({report.LengthWarnings.Count:N0} سطر)\n" +
+                "• إلغاء: إلغاء",
+                "اختصار بالبوت", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            if (choice == MessageBoxResult.Cancel) return;
+            targetIds = choice == MessageBoxResult.Yes ? overflowIds : report.LengthWarnings.UnitIds;
+        }
+        else
+        {
+            var confirm = MessageBox.Show(this,
+                $"سيختصر البوت {report.LengthWarnings.Count:N0} سطراً طويلاً وفق حد الأحرف المقترح، ولن يمسّ الأسطر السليمة. متابعة؟",
+                "اختصار بالبوت", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (confirm != MessageBoxResult.Yes) return;
+            targetIds = report.LengthWarnings.UnitIds;
+        }
+        await StartTargetedLengthShorteningAsync(targetIds);
+    }
+
+    private async void ShortenLengthOverflowOnlyClick(object sender, RoutedEventArgs e)
+    {
+        if (work != null || lastQaReport is not { LengthWarnings.Count: > 0 } report || !SaveEdits()) return;
+        var overflowIds = report.LengthOverflowUnitIds ?? [];
+        if (overflowIds.Count == 0) return;
+        await StartTargetedLengthShorteningAsync(overflowIds);
+    }
+
+    private async void ShortenAllLengthWarningsClick(object sender, RoutedEventArgs e)
+    {
+        if (work != null || lastQaReport is not { LengthWarnings.Count: > 0 } report || !SaveEdits()) return;
+        await StartTargetedLengthShorteningAsync(report.LengthWarnings.UnitIds);
+    }
+
+    private void QaGateToggleClick(object sender, RoutedEventArgs e)
+    {
+        if (QaGateDetailsPanel == null) return;
+        SetQaDetailsExpanded(QaGateDetailsPanel.Visibility != Visibility.Visible);
     }
 
     private async void QaGateRescanClick(object sender, RoutedEventArgs e)

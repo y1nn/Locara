@@ -441,7 +441,7 @@ public static class SmartQaEvaluator
     private static readonly SearchValues<char> NarrativePunctuation =
         SearchValues.Create(['?', '!', '؟', ',', '،', '"', '“', '”', '…', ';', '\n', '\r']);
 
-    public static bool NeedsReview(TeamRow row, string draft, IReadOnlyDictionary<string, string>? matchedTerms)
+    public static bool NeedsReview(TeamRow row, string draft, IReadOnlyDictionary<string, string>? matchedTerms, string engine = "")
     {
         string src = (row.Source ?? "").Trim();
         string tgt = (draft ?? "").Trim();
@@ -477,6 +477,10 @@ public static class SmartQaEvaluator
                     return true;
             }
         }
+
+        var lengthEval = UiLengthGuard.Evaluate(src, tgt, row.Context, locator: null, engine);
+        if (lengthEval.Severity == UiLengthSeverity.Overflow)
+            return true;
 
         return false;
     }

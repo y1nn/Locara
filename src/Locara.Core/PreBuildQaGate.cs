@@ -27,7 +27,8 @@ public sealed record PreBuildQaReport(
     int LengthOverflowCount,
     GlossaryAuditReport GlossaryAudit,
     IReadOnlyList<string> BlockingScanErrors,
-    int ExcludedCategoryUnits = 0)
+    int ExcludedCategoryUnits = 0,
+    IReadOnlyList<string>? LengthOverflowUnitIds = null)
 {
     public bool HasBlockers => Level == QaReadinessLevel.Blocked;
 
@@ -36,6 +37,8 @@ public sealed record PreBuildQaReport(
         || UntranslatedUnits.Count > 0
         || LengthWarnings.Count > 0
         || DraftUnits > 0;
+
+    public IReadOnlyList<string> OverflowUnitIds => LengthOverflowUnitIds ?? [];
 
     public string Summary => BuildSummary();
 
@@ -238,7 +241,8 @@ public static class PreBuildQaGate
             LengthOverflowCount: lengthOverflowCount,
             GlossaryAudit: glossaryAudit,
             BlockingScanErrors: blockingScanErrors,
-            ExcludedCategoryUnits: excludedCategoryUnits);
+            ExcludedCategoryUnits: excludedCategoryUnits,
+            LengthOverflowUnitIds: lengthOverflowIds);
     }
 
     private static string FormatDiagnostic(Diagnostic diagnostic)

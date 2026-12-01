@@ -9,8 +9,8 @@ public sealed record TeamSettings(string Style = "", string Supervisor = "", str
     string SupervisorModel = "", string TranslatorModel = "", string ReviewerModel = "", int Workers = 0,
     int BatchSize = 0, bool FastMode = false, bool ReviewDrafts = false,
     string SupervisorProfile = "", string TranslatorProfile = "", string ReviewerProfile = "",
-    Dictionary<int, AgentTarget>? WorkerTargets = null, bool SmartReview = false, bool IncludeApproved = false);
-public sealed record TeamRow(string Id, long Revision, string Source, string Context, string ExistingTarget = "");
+    Dictionary<int, AgentTarget>? WorkerTargets = null, bool SmartReview = false, bool IncludeApproved = false, bool ShortenLength = false);
+public sealed record TeamRow(string Id, long Revision, string Source, string Context, string ExistingTarget = "", int MaxTargetChars = 0);
 public sealed record TeamBatch(int Id, string Section, TeamRow[] Rows);
 public sealed record TeamPlan(string Id, string Scope, string Package, string Engine, string Connection, TeamSettings Settings,
     Dictionary<string, string> Prompts, Dictionary<string, string> Glossary, TeamBatch[] Batches, int Workers)
@@ -207,9 +207,12 @@ public sealed class TranslationTeam(ProjectStore store)
         "translator" => Make(
             "أنت بوت مترجم ألعاب مشهدي متسلسل إلى العربية. حافظ على ترابط الحوار مع الأسطر السابقة (previousLines) وسجل المحادثة، والتزم ببطاقة العالم والمعجم المرفق. " +
             TranslationContract +
+            " عند وجود حقل maxChars للسطر (عنصر واجهة قصير)، صُغ ترجمة عربية موجزة لا تتجاوز maxChars حرفاً ظاهراً قدر الإمكان دون الإخلال بالمعنى أو الرموز." +
             " يمكنك إعادة كائن JSON مسطّح {\"id\":\"الترجمة\"} أو {\"translations\":{\"id\":\"الترجمة\"},\"newTerms\":{\"English Term\":\"المصطلح الموحد\"}} عند توحيد مصطلح أو اسم علم جديد.",
             settings.Translator),
-        "reviewer" => Make("أنت بوت المدقق السياقي لتعريب الألعاب. راجع اتساق الضمائر والمصطلحات مع السياق المحيط وبطاقة العالم. " + ReviewContract, settings.Reviewer),
+        "reviewer" => Make(settings.ShortenLength
+            ? "أنت بوت اختصار نصوص واجهات الألعاب إلى العربية. مهمتك تقليص الترجمة الحالية (draft) لتناسب مساحة الأزرار والعناوين بحيث لا تتجاوز maxChars من الأحرف الظاهرة إن أمكن، مع الحفاظ التام على المعنى والرموز المحمية (protectedTokens) ومصطلحات المعجم. إذا أمكن اختصار السطر فأعد ok=false مع suggestion يحتوي الترجمة العربية المختصرة الجاهزة. إذا كان السطر بالفعل أقصر صياغة عربية ممكنة (مثل اسم علم لا يُختصر) فأعد ok=true واترك suggestion فارغاً. " + ReviewContract
+            : "أنت بوت المدقق السياقي لتعريب الألعاب. راجع اتساق الضمائر والمصطلحات مع السياق المحيط وبطاقة العالم. " + ReviewContract, settings.Reviewer),
         _ => throw new ArgumentOutOfRangeException(nameof(role))
     };
 
@@ -240,6 +243,7 @@ public sealed class TranslationTeam(ProjectStore store)
             System.Globalization.CompareOptions.NumericOrdering);
         const int maxBatchCharacters = 8000;
         var batchList = new List<TeamBatch>();
+        string engine = store.Get("scanned_engine");
         foreach (var section in sections)
         {
             var currentChunk = new List<TeamRow>(chunkSize);
@@ -252,8 +256,11 @@ public sealed class TranslationTeam(ProjectStore store)
                     currentChunk.Clear();
                     currentChars = 0;
                 }
+                var lenEval = UiLengthGuard.Evaluate(row.Source, row.Target, row.Context, row.Locator, engine);
                 currentChunk.Add(new TeamRow(row.Id, row.Revision, row.Source, row.Context,
-                    settings.ReviewDrafts ? row.Target : ""));
+                    settings.ReviewDrafts ? row.Target : "",
+                    MaxTargetChars: lenEval.Severity != UiLengthSeverity.NotApplicable && lenEval.RecommendedMaxLength > 0
+                        ? lenEval.RecommendedMaxLength : 0));
                 currentChars += row.Source.Length;
             }
             if (currentChunk.Count > 0)
@@ -441,7 +448,7 @@ public sealed class TranslationTeam(ProjectStore store)
         var rvRoute = ResolveRoute(plan.Settings, options, profileMap, 0, "reviewer");
         int customWorkers = plan.Settings.WorkerTargets?.Count(kv => kv.Key >= 1 && kv.Key <= concurrency
             && kv.Value != null && (!string.IsNullOrWhiteSpace(kv.Value.Profile) || !string.IsNullOrWhiteSpace(kv.Value.Model))) ?? 0;
-        string modeLabel = plan.Settings.ReviewDrafts ? "review-drafts" : fastMode ? "fast" : smartReview ? "smart-bots" : "team";
+        string modeLabel = plan.Settings.ShortenLength ? "shorten-ui" : plan.Settings.ReviewDrafts ? "review-drafts" : fastMode ? "fast" : smartReview ? "smart-bots" : "team";
         WriteLog(logPath, $"=== START run={plan.Id} mode={modeLabel} workers={concurrency} batches={plan.Batches.Length} primary={options.Model} translator={FormatRoute(trRoute)} reviewer={FormatRoute(rvRoute)} customWorkers={customWorkers} ===");
 
         var liveGlossary = new LiveGlossary(plan.Glossary, store.BotGlossary());
@@ -967,7 +974,7 @@ public sealed class TranslationTeam(ProjectStore store)
                 }
                 if (work.Stage == "review")
                 {
-                    int maxCorrections = reviewDrafts ? 1 : 2;
+                    int maxCorrections = plan.Settings.ShortenLength ? 0 : (reviewDrafts ? 1 : 2);
                     bool revise = work.Corrections < maxCorrections && (work.Reviews?.Values.Any(item => !item.Ok) == true);
                     work = work with { Stage = revise ? "correct" : "apply", Corrections = work.Corrections + (revise ? 1 : 0) };
                     WriteWork(worker, plan.Id, batch.Id, work, syncNotes: false);
@@ -1034,6 +1041,10 @@ public sealed class TranslationTeam(ProjectStore store)
                 {
                     id = realToWire[row.Id],
                     source = translate ? masked[row.Id].Text : row.Source,
+                    maxChars = row.MaxTargetChars > 0 ? row.MaxTargetChars : (int?)null,
+                    currentChars = !translate && plan.Settings.ShortenLength
+                        ? UiLengthGuard.CountVisibleGlyphChars(UiLengthGuard.CleanVisibleText(work.Drafts?.GetValueOrDefault(row.Id) ?? "", plan.Engine))
+                        : (int?)null,
                     context = row.Context.Length > 0 ? row.Context : null,
                     protectedTokens = translate ? null : Tokens.Find(row.Source, plan.Engine) is { Count: > 0 } pt ? pt : null,
                     draft = work.Drafts?.GetValueOrDefault(row.Id),
@@ -1154,7 +1165,7 @@ public sealed class TranslationTeam(ProjectStore store)
                             if (allReviews.TryGetValue(row.Id, out var prev) && prev.Ok) continue;
                             if (!drafts.TryGetValue(row.Id, out string? draftText)) continue;
                             string issue = LocalIssue(plan, row, draftText);
-                            if (issue.Length == 0 && !SmartQaEvaluator.NeedsReview(row, draftText, currentGlossary))
+                            if (issue.Length == 0 && !SmartQaEvaluator.NeedsReview(row, draftText, currentGlossary, plan.Engine))
                                 allReviews[row.Id] = new Review(true, "", "");
                         }
                         work = work with { Drafts = drafts, Reviews = allReviews, Stage = "review" };
@@ -1179,6 +1190,22 @@ public sealed class TranslationTeam(ProjectStore store)
                         var verdict = entry.Value;
                         string draft = drafts.GetValueOrDefault(row.Id) ?? "";
                         string suggestion = Tokens.Restore(verdict.Suggestion ?? "", masked[row.Id].Map).Trim();
+                        if (plan.Settings.ShortenLength)
+                        {
+                            // Shorten-only safety guard: never corrupt or re-queue the original translation.
+                            if (!verdict.Ok && suggestion.Length > 0 && LocalIssue(plan, row, suggestion).Length == 0)
+                            {
+                                int oldLen = UiLengthGuard.CountVisibleGlyphChars(UiLengthGuard.CleanVisibleText(draft, plan.Engine));
+                                int newLen = UiLengthGuard.CountVisibleGlyphChars(UiLengthGuard.CleanVisibleText(suggestion, plan.Engine));
+                                if (newLen > 0 && newLen < oldLen)
+                                {
+                                    drafts[row.Id] = suggestion;
+                                    autoFixed++;
+                                }
+                            }
+                            allReviews[row.Id] = new Review(true, "", "");
+                            continue;
+                        }
                         if (!verdict.Ok && suggestion.Length > 0 && LocalIssue(plan, row, suggestion).Length == 0)
                         {
                             drafts[row.Id] = suggestion;
@@ -1222,7 +1249,7 @@ public sealed class TranslationTeam(ProjectStore store)
                             allReviews[realId] = new Review(false, "لم يُعد المراجع قراراً لهذا السطر.", "");
                     }
 
-                    int maxCorrections = reviewDrafts ? 1 : 2;
+                    int maxCorrections = plan.Settings.ShortenLength ? 0 : (reviewDrafts ? 1 : 2);
                     bool revise = work.Corrections < maxCorrections && batch.Rows.Any(r =>
                         work.Skipped?.Contains(r.Id) != true && allReviews.TryGetValue(r.Id, out var rv) && !rv.Ok);
                     work = work with
@@ -1378,10 +1405,16 @@ public sealed class TranslationTeam(ProjectStore store)
                     notes.Add(new(row.Id, row.Source, target, verdict.Suggestion ?? "", "تغيّر السطر أثناء عمل الفريق."));
                 else if (!verdict.Ok)
                     notes.Add(new(row.Id, row.Source, target, verdict.Suggestion ?? "", verdict.Reason ?? ""));
+                else if (plan.Settings.ShortenLength && string.Equals(target, current.Target, StringComparison.Ordinal))
+                {
+                    // Shorten-only mode: unchanged lines are left untouched (never re-saved or downgraded).
+                    if (!string.IsNullOrWhiteSpace(row.Source) && !string.IsNullOrWhiteSpace(target))
+                        completedContext.Add(new ContextLine(row.Source, target));
+                }
                 else
                 {
                     current.Target = target;
-                    worker.Save(current, approveReviewed, pendingOnly: !reviewDrafts);
+                    worker.Save(current, approveReviewed, pendingOnly: plan.Settings.ShortenLength ? false : !reviewDrafts);
                     saved[row.Id] = current.Revision;
                     newlySaved++;
                     if (!string.IsNullOrWhiteSpace(row.Source) && !string.IsNullOrWhiteSpace(target))
