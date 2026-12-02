@@ -33,8 +33,8 @@ if(args.Length==0||args[0] is "help" or "--help")
         export-xunity <project-folder> <output-folder> [--final]
         install <project-folder> <output-folder> <game-copy-folder>
         restore <project-folder> <installation-receipt-folder>
-        estimate <project-folder>
-        translate <project-folder> <gemini|anthropic|deepseek|openai-compatible|azure> <model> [base-url]
+        estimate <project-folder> [--all-categories]
+        translate <project-folder> <gemini|anthropic|deepseek|openai-compatible|azure> <model> [base-url] [--all-categories]
         acknowledge <project-folder>
         glossary <project-folder> <source-term> <target-term>
         Use LOCARA_API_KEY, LOCARA_ZIP_PASSWORD and LOCARA_REGION for session credentials.
@@ -160,10 +160,33 @@ try
         case "restore":
             if(args.Length!=3)throw new ArgumentException("Installation receipt directory required.");
             Console.WriteLine($"Restored {PackageInstaller.Restore(args[2],stop.Token)} files.");break;
-        case "estimate":var e=new TranslationRunner(project).Estimate();Console.WriteLine($"{e.Units} units / {e.Characters} source characters. Provider pricing depends on model and token usage.");break;
+        case "estimate":
+        {
+            bool includeExcluded = args.Skip(2).Contains("--all-categories", StringComparer.Ordinal);
+            if (args.Skip(2).Any(a => a != "--all-categories"))
+                throw new ArgumentException("estimate <project-folder> [--all-categories]");
+            var e = new TranslationRunner(project).Estimate(includeExcluded);
+            Console.WriteLine($"{e.Units} units / {e.Characters} source characters. Provider pricing depends on model and token usage.");
+            break;
+        }
         case "translate":
-            if(args.Length<4)throw new ArgumentException("Provider and model required.");
-            await new TranslationRunner(project).Run(new(args[2],args[3],Environment.GetEnvironmentVariable("LOCARA_API_KEY")??"",args.ElementAtOrDefault(4),Environment.GetEnvironmentVariable("LOCARA_REGION"),MaxCharacters:int.Parse(Environment.GetEnvironmentVariable("LOCARA_MAX_CHARACTERS")??"50000"),MaxRequests:int.Parse(Environment.GetEnvironmentVariable("LOCARA_MAX_REQUESTS")??"100")),new Progress<TranslationProgress>(p=>Console.WriteLine($"{p.Completed}/{p.Total} {p.Message}")),stop.Token);break;
+        {
+            bool includeExcluded = args.Skip(2).Contains("--all-categories", StringComparer.Ordinal);
+            if (args.Skip(2).Any(a => a.StartsWith("--", StringComparison.Ordinal) && a != "--all-categories"))
+                throw new ArgumentException("translate <project-folder> <provider> <model> [base-url] [--all-categories]");
+            string[] positional = args.Skip(2).Where(a => a != "--all-categories").ToArray();
+            if (positional.Length < 2 || positional.Length > 3)
+                throw new ArgumentException("Provider and model required.");
+            await new TranslationRunner(project).Run(
+                new(positional[0], positional[1], Environment.GetEnvironmentVariable("LOCARA_API_KEY") ?? "",
+                    positional.ElementAtOrDefault(2), Environment.GetEnvironmentVariable("LOCARA_REGION"),
+                    MaxCharacters: int.Parse(Environment.GetEnvironmentVariable("LOCARA_MAX_CHARACTERS") ?? "50000"),
+                    MaxRequests: int.Parse(Environment.GetEnvironmentVariable("LOCARA_MAX_REQUESTS") ?? "100")),
+                new Progress<TranslationProgress>(p => Console.WriteLine($"{p.Completed}/{p.Total} {p.Message}")),
+                stop.Token,
+                includeExcludedCategories: includeExcluded);
+            break;
+        }
         case "acknowledge":new TranslationRunner(project).AcknowledgeAttempts();Console.WriteLine("Unresolved attempts acknowledged. Pending units can be requested again.");break;
         case "glossary":
             if (args.Length != 4) throw new ArgumentException("Source term and target term required.");

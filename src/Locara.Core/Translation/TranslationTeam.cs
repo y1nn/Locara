@@ -1,0 +1,648 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Locara.Core;
+
+public sealed record AgentTarget(string Profile = "", string Model = "");
+public sealed record TeamSettings(string Style = "", string Supervisor = "", string Translator = "", string Reviewer = "",
+    string SupervisorModel = "", string TranslatorModel = "", string ReviewerModel = "", int Workers = 0,
+    int BatchSize = 0, bool FastMode = false, bool ReviewDrafts = false,
+    string SupervisorProfile = "", string TranslatorProfile = "", string ReviewerProfile = "",
+    Dictionary<int, AgentTarget>? WorkerTargets = null, bool SmartReview = false, bool IncludeApproved = false, bool ShortenLength = false);
+public sealed record TeamRow(string Id, long Revision, string Source, string Context, string ExistingTarget = "", int MaxTargetChars = 0)
+{
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal long? DraftRevision { get; init; }
+}
+public sealed record TeamBatch(int Id, string Section, TeamRow[] Rows);
+public sealed record TeamPlan(string Id, string Scope, string Package, string Engine, string Connection, TeamSettings Settings,
+    Dictionary<string, string> Prompts, Dictionary<string, string> Glossary, TeamBatch[] Batches, int Workers)
+{
+    public bool UseSupervisor => !Settings.FastMode && !Settings.ReviewDrafts
+        && ((Workers > 1 && Batches.Select(batch => batch.Section).Distinct(StringComparer.Ordinal).Skip(1).Any())
+            || Batches.Sum(batch => batch.Rows.Length) >= 12);
+}
+public sealed record TeamRequest(string Role, string Model, string Instructions, string Data,
+    int WorkerId = 0, string Profile = "", IReadOnlyList<ChatTurn>? History = null)
+{
+    public int InputCharacters => Instructions.Length + Data.Length + (History?.Sum(t => t.Content.Length) ?? 0);
+}
+public sealed record TeamNote(string Id, string Source, string Draft, string Suggestion, string Issue);
+public sealed record AgentActivity(int WorkerId, string Role, string Stage, string Section,
+    int BatchId, int RowCount, string Detail, TokenUsage? DeltaTokens = null,
+    string Model = "", string Profile = "", string? SampleSource = null, string? SampleTarget = null);
+public sealed record TeamProgress(int Completed, int Total, int Unknown, int Saved, TranslationUsage Usage,
+    string Section = "", string PauseReason = "", AgentActivity? Activity = null);
+
+public sealed record ArabicPromptPreset(
+    string Id,
+    string Name,
+    string Description,
+    string Style,
+    string Supervisor,
+    string Translator,
+    string Reviewer);
+
+public static class ArabicPromptPresets
+{
+    public static IReadOnlyList<ArabicPromptPreset> All { get; } =
+    [
+        new(
+            "balanced",
+            "متوازن قياسي (موصى به للألعاب المتنوعة)",
+            "فصحى معاصرة سلسة؛ موجزة للأزرار والقوائم وطبيعية للحوارات والوصف.",
+            "فصحى معاصرة طبيعية وسلسة؛ صياغة موجزة ومباشرة لعناصر الواجهة والأزرار، وحوارات حيوية خالية من الحرفية والركاكة.",
+            "وحّد المصطلحات المتكررة بين الأقسام وميّز بوضوح بين أقسام الواجهات القصيرة وأقسام الحوارات والسرد.",
+            "ترجم الأزرار والعناوين بإيجاز يناسب مساحة الواجهة، وانقل الحوارات بأسلوب عربي طبيعي مع الحفاظ التام على جميع المتغيرات والوسوم.",
+            "تحقق من سلامة الرموز وسلاسة الصياغة العربية ومطابقة مصطلحات المعجم دون إطالة تفسد تخطيط الواجهة."),
+        new(
+            "story-rpg",
+            "قصصي وسينمائي (RPG والمغامرات السردية)",
+            "لغة أدبية معبّرة تحافظ على بصمة الشخصيات ونبرة المشاهد العاطفية.",
+            "فصحى سردية غنية ومعبّرة تليق بالألعاب القصصية وتقمّص الأدوار؛ راعِ اختلاف نبرة كل شخصية ومكانتها وانفعالها في المشهد.",
+            "استخرج أسماء الأماكن والفصائل والألقاب المتكررة وعمّم صيغتها العربية الموحّدة على المترجمين مع توضيح نبرة كل فصل.",
+            "انقل روح الحوار والإيقاع الدرامي بالعربية الفصحى الطبيعية، وتجنّب التراكيب المترجمة حرفياً من الإنجليزية.",
+            "دقّق في اتساق الضمائر والتذكير والتأنيث وألقاب الشخصيات وجودة السبك الأدبي وسلامة الوسوم."),
+        new(
+            "action-ui",
+            "حركي ومقتضب للواجهات (أكشن / بقاء / بطاقات)",
+            "عبارات قصيرة وحاسمة تناسب البطاقات الضيقة وشاشات القتال السريعة.",
+            "فصحى رشيقة شديدة الإيجاز والوضوح؛ أولوية قصوى لقِصر العبارات في البطاقات والتنبيهات وتأثيرات المهارات.",
+            "وجّه الفريق لتوحيد أفعال التأثيرات القتالية (مثل: يلحق ضرراً، يمنح درعاً، يقلل المهلة) بصيغة ثابتة ومختصرة.",
+            "اكتب أوصاف البطاقات والمهارات بأقصر صياغة عربية دقيقة ومفهومة فوراً أثناء اللعب السريع مع صون الأرقام والإشارات.",
+            "ارفض أي ترجمة مطوّلة تفيض خارج الأزرار أو البطاقات واقترح بديلاً مكافئاً أكثر إيجازاً ودقة."),
+        new(
+            "scifi-sim",
+            "خيال علمي وتقني (Sci-Fi / محاكاة وإدارة)",
+            "مصطلحات علمية وهندسية دقيقة ومتسقة لأنظمة المركبات والمستعمرات.",
+            "فصحى علمية وتقنية حديثة وواضحة؛ دقة عالية في تعريب المصطلحات الهندسية والفيزيائية ووحدات القياس وسجلات الأنظمة.",
+            "اضبط مسرداً موحّداً للموارد والعناصر الكيميائية والوحدات الهندسية وأنظمة التحكم عبر كافة ملفات اللعبة.",
+            "استخدم مصطلحات علمية عربية معتمدة ومفهومة، وحافظ على دقة النسب المئوية والوحدات والرموز البرمجية.",
+            "تحقق من الدقة العلمية وعدم الخلط بين المصطلحات التقنية المتقاربة وسلامة وسوم التنسيق والروابط."),
+        new(
+            "fantasy-lore",
+            "فانتازيا ملحمية وتاريخية (عصور وسطى وأساطير)",
+            "عربية رصينة فخمة تلائم الممالك والمخطوطات والقدرات السحرية.",
+            "فصحى تراثية رصينة وفخمة دون غرابة معجمية؛ تمنح العالم الأسطوري والمخطوطات والمهارات هيبتها الأصيلة.",
+            "وحّد أسماء الرتب القتالية والمدارس السحرية والمخلوقات الأسطورية والأسلحة بنسق عربي أصيل ومتسق.",
+            "صُغ الأوصاف والأساطير والمراسيم بلغة عربية جزلة واضحة المعنى، واجعل أسماء العناصر والمهارات مميزة وجذابة.",
+            "راجع فخامة الأسلوب وسلامة الإعراب والتراكيب وخلوّ النص من المفردات العصرية الدخيلة على عالم الفانتازيا."),
+        new(
+            "indie-light",
+            "خفيف وكوميدي (Indie / منصات وألعاب مرحة)",
+            "عربية عفوية خفيفة الظل تنقل الدعابات والتورية بروح عربية طبيعية.",
+            "فصحى خفيفة وعفوية قريبة من اللاعب؛ انقل الطرافة والتلاعب اللفظي ببدائل عربية ذكية ومبهجة بدلاً من الترجمة الحرفية الجافة.",
+            "نبّه المترجمين إلى المواضع الفكاهية والإشارات الساخرة لضمان نقل روح الدعابة باتساق في جميع الحوارات.",
+            "ابتكر صياغات عربية مرِحة وطبيعية تحافظ على خفة ظل النص الأصلي ومعناه دون الإخلال بالرموز أو طول السطر.",
+            "تأكد من أن النكات والتعليقات المرحة تبدو طبيعية ومضحكة بالعربية وليست ترجمة حرفية غامضة.")
+    ];
+
+    public static ArabicPromptPreset? Find(string? id) =>
+        string.IsNullOrWhiteSpace(id)
+            ? null
+            : All.FirstOrDefault(p => p.Id.Equals(id.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    public static TeamSettings ApplyTo(TeamSettings current, string presetId)
+    {
+        var preset = Find(presetId) ?? throw new ArgumentException($"قالب التوجيهات غير معروف: {presetId}", nameof(presetId));
+        return current with
+        {
+            Style = preset.Style,
+            Supervisor = preset.Supervisor,
+            Translator = preset.Translator,
+            Reviewer = preset.Reviewer
+        };
+    }
+}
+
+internal sealed class RouteCooldownGate
+{
+    private readonly ConcurrentDictionary<string, DateTimeOffset> deadlines = new(StringComparer.Ordinal);
+
+    public void RecordCooldown(string routeKey, TimeSpan delay)
+    {
+        var deadline = DateTimeOffset.UtcNow + delay;
+        deadlines.AddOrUpdate(routeKey, deadline, (_, current) => current > deadline ? current : deadline);
+    }
+
+    public async Task WaitIfNeededAsync(string routeKey, CancellationToken cancellation)
+    {
+        while (true)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (!deadlines.TryGetValue(routeKey, out var deadline)) return;
+            var remaining = deadline - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero) return;
+            await Task.Delay(remaining, cancellation);
+        }
+    }
+}
+
+public sealed partial class TranslationTeam(ProjectStore store)
+{
+    private const int MaxWorkers = 16;
+    private static readonly object LogLock = new();
+
+    public string LogPath => Path.Combine(store.DirectoryPath, "team-live.log");
+
+    private static void WriteLog(string logPath, string message)
+    {
+        try
+        {
+            string line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}{Environment.NewLine}";
+            lock (LogLock) File.AppendAllText(logPath, line, System.Text.Encoding.UTF8);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private sealed class RunTelemetry
+    {
+        public int Completed;
+        public int Saved;
+        public int Requests;
+        public int Characters;
+        public long InputTokens;
+        public long OutputTokens;
+        public long TotalTokens;
+        public volatile bool BudgetStopped;
+
+        public RunTelemetry(TeamProgress initial)
+        {
+            Completed = initial.Completed;
+            Saved = initial.Saved;
+            Requests = initial.Usage.Requests;
+            Characters = initial.Usage.Characters;
+            InputTokens = initial.Usage.InputTokens;
+            OutputTokens = initial.Usage.OutputTokens;
+            TotalTokens = initial.Usage.TotalTokens;
+        }
+
+        public TeamProgress Snapshot(int total, string section, AgentActivity? activity = null) =>
+            new(Volatile.Read(ref Completed), total, 0, Volatile.Read(ref Saved),
+                new TranslationUsage(Volatile.Read(ref Characters), Volatile.Read(ref Requests),
+                    Volatile.Read(ref InputTokens), Volatile.Read(ref OutputTokens), Volatile.Read(ref TotalTokens)),
+                Section: section, Activity: activity);
+    }
+
+    public static string PromptPreview(string role, TeamSettings settings) => MakeInstructions(role, settings);
+
+    public TeamPlan Capture(IEnumerable<Unit> selection, ProviderOptions options, TeamSettings settings,
+        IReadOnlyDictionary<string, ProviderOptions>? profiles = null)
+    {
+        RequireScan(store);
+        var profileMap = NormalizeProfiles(profiles);
+        ValidateSettings(options, settings, profileMap);
+        var filtered = settings.ReviewDrafts
+            ? selection.Where(row => (row.Status is "translated" or "imported" || (settings.IncludeApproved && row.Status == "approved"))
+                && !string.IsNullOrWhiteSpace(row.Target))
+            : selection.Where(row => row.Status == "pending");
+        var sections = filtered.DistinctBy(row => row.Id)
+            .GroupBy(SectionName)
+            .ToArray();
+        int chunkSize = Math.Clamp(settings.BatchSize > 0 ? settings.BatchSize : options.BatchSize, 1, 80);
+        int nextId = 0;
+        var locatorOrder = StringComparer.Create(System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.CompareOptions.NumericOrdering);
+        const int maxBatchCharacters = 8000;
+        var batchList = new List<TeamBatch>();
+        string engine = store.Get("scanned_engine");
+        foreach (var section in sections)
+        {
+            var currentChunk = new List<TeamRow>(chunkSize);
+            int currentChars = 0;
+            foreach (var row in section.OrderBy(row => row.Locator, locatorOrder))
+            {
+                if (currentChunk.Count > 0 && (currentChunk.Count >= chunkSize || currentChars + row.Source.Length > maxBatchCharacters))
+                {
+                    batchList.Add(new TeamBatch(++nextId, section.Key, currentChunk.ToArray()));
+                    currentChunk.Clear();
+                    currentChars = 0;
+                }
+                var lenEval = UiLengthGuard.Evaluate(row.Source, row.Target, row.Context, row.Locator, engine);
+                currentChunk.Add(new TeamRow(row.Id, row.Revision, row.Source, row.Context,
+                    settings.ReviewDrafts ? row.Target : "",
+                    MaxTargetChars: lenEval.Severity != UiLengthSeverity.NotApplicable && lenEval.RecommendedMaxLength > 0
+                        ? lenEval.RecommendedMaxLength : 0));
+                currentChars += row.Source.Length;
+            }
+            if (currentChunk.Count > 0)
+                batchList.Add(new TeamBatch(++nextId, section.Key, currentChunk.ToArray()));
+        }
+        var batches = batchList.ToArray();
+        if (batches.Length == 0)
+            throw new InvalidOperationException(settings.ReviewDrafts
+                ? "لا توجد مسودات للمراجعة في النطاق المحدد."
+                : "لا توجد نصوص معلّقة في نطاق الفريق.");
+        int workers = settings.Workers == 0
+            ? ((sections.Length > 1 || batches.Length >= 4) && options.MaxRequests > batches.Length * 2L ? Math.Min(4, batches.Length) : 1)
+            : settings.Workers;
+        var prompts = new[] { "supervisor", "translator", "reviewer" }.ToDictionary(role => role, role => MakeInstructions(role, settings));
+        return new(Guid.NewGuid().ToString("N"), store.Get("source_scope"), store.Get("scanned_package"), store.Get("scanned_engine"),
+            TranslationRunner.Connection(options), settings, prompts, store.Glossary(), batches, Math.Min(workers, batches.Length));
+    }
+
+    private static string SectionName(Unit row)
+    {
+        if (StarTruckerCatalog.IsMenuContext(row.Context)) return StarTruckerCatalog.MenuContext;
+        var segments = row.Locator.Split('/', 3);
+        return segments.Length == 3 && segments[0].Length == 0 ? row.Path + " · " + segments[1] : row.Path;
+    }
+
+    private sealed record ResolvedRoute(string ProfileName, ProviderOptions Options, string Model)
+    {
+        public string CooldownKey =>
+            $"{Options.Provider.ToLowerInvariant()}\n{ApiProvider.ResolveEndpoint(Options with { Model = Model }).AbsoluteUri}\n{Model}";
+    }
+
+    private static Dictionary<string, ProviderOptions>? NormalizeProfiles(IReadOnlyDictionary<string, ProviderOptions>? profiles)
+    {
+        if (profiles == null || profiles.Count == 0) return null;
+        var map = new Dictionary<string, ProviderOptions>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in profiles)
+        {
+            string key = entry.Key.Trim();
+            if (key.Length > 0) map[key] = entry.Value;
+        }
+        return map.Count > 0 ? map : null;
+    }
+
+    public static (string Profile, string Model) ResolveAssignment(TeamSettings settings, ProviderOptions primary,
+        IReadOnlyDictionary<string, ProviderOptions>? profiles, int workerId, string role)
+    {
+        var route = ResolveRoute(settings, primary, NormalizeProfiles(profiles), workerId, role, strict: false);
+        return (route.ProfileName, route.Model);
+    }
+
+    private static ResolvedRoute ResolveRoute(TeamSettings settings, ProviderOptions primary,
+        IReadOnlyDictionary<string, ProviderOptions>? profiles, int workerId, string role, bool strict = true)
+    {
+        string roleProfile = (role switch
+        {
+            "supervisor" => settings.SupervisorProfile,
+            "reviewer" => settings.ReviewerProfile,
+            _ => settings.TranslatorProfile
+        } ?? "").Trim();
+        string roleModel = (role switch
+        {
+            "supervisor" => settings.SupervisorModel,
+            "reviewer" => settings.ReviewerModel,
+            _ => settings.TranslatorModel
+        } ?? "").Trim();
+
+        string chosenProfile = roleProfile;
+        string chosenModel = roleModel;
+        bool workerChangedProfile = false;
+
+        if (workerId > 0 && settings.WorkerTargets != null
+            && settings.WorkerTargets.TryGetValue(workerId, out var workerTarget) && workerTarget != null)
+        {
+            string wProfile = (workerTarget.Profile ?? "").Trim();
+            string wModel = (workerTarget.Model ?? "").Trim();
+            if (wProfile.Length > 0)
+            {
+                chosenProfile = wProfile;
+                workerChangedProfile = true;
+                chosenModel = wModel;
+            }
+            else if (wModel.Length > 0)
+            {
+                chosenModel = wModel;
+            }
+        }
+
+        ProviderOptions targetOptions = primary;
+        if (chosenProfile.Length > 0)
+        {
+            if (profiles != null && profiles.TryGetValue(chosenProfile, out var found))
+                targetOptions = found;
+            else if (strict)
+                throw new InvalidOperationException($"ملف الاتصال «{chosenProfile}» غير موجود أو محذوف. اختر اتصالاً محفوظاً أو الافتراضي.");
+        }
+
+        string effectiveModel = chosenModel.Length > 0
+            ? chosenModel
+            : (workerChangedProfile || chosenProfile.Length > 0) && !string.IsNullOrWhiteSpace(targetOptions.Model)
+                ? targetOptions.Model
+                : primary.Model;
+        return new ResolvedRoute(chosenProfile, targetOptions, effectiveModel);
+    }
+
+    private static void ValidateSettings(ProviderOptions options, TeamSettings settings,
+        IReadOnlyDictionary<string, ProviderOptions>? profiles = null)
+    {
+        if (options.Provider.Equals("azure", StringComparison.OrdinalIgnoreCase))
+            throw new NotSupportedException("اختر مزوّداً يدعم تعليمات النظام لتشغيل الفريق.");
+        if (settings.Workers is < 0 or > MaxWorkers || settings.BatchSize is < 0 or > 80
+            || options.MaxCharacters <= 0 || options.MaxRequests <= 0 || options.BatchSize <= 0)
+            throw new ArgumentException($"حدّد عدداً صالحاً للعاملين (1–{MaxWorkers}) وحجم دفعة وميزانية موجبة.");
+
+        void ValidateRoute(ResolvedRoute route)
+        {
+            if (route.Options.Provider.Equals("azure", StringComparison.OrdinalIgnoreCase))
+                throw new NotSupportedException($"ملف الاتصال «{(route.ProfileName.Length > 0 ? route.ProfileName : route.Options.Provider)}» يستخدم Azure الذي لا يدعم تعليمات النظام للفريق.");
+            ApiProvider.ResolveEndpoint(route.Options with { Model = route.Model });
+        }
+
+        ApiProvider.ResolveEndpoint(options);
+        foreach (string role in new[] { "supervisor", "translator", "reviewer" })
+            ValidateRoute(ResolveRoute(settings, options, profiles, 0, role));
+
+        if (settings.WorkerTargets != null)
+        {
+            foreach (var entry in settings.WorkerTargets)
+            {
+                if (entry.Key is < 1 or > MaxWorkers || entry.Value == null) continue;
+                if (string.IsNullOrWhiteSpace(entry.Value.Profile) && string.IsNullOrWhiteSpace(entry.Value.Model)) continue;
+                ValidateRoute(ResolveRoute(settings, options, profiles, entry.Key, "translator"));
+                ValidateRoute(ResolveRoute(settings, options, profiles, entry.Key, "reviewer"));
+            }
+        }
+    }
+
+    public string WorldBrief(TeamPlan plan) => ReadSupervisor(store, plan.Id).WorldBrief ?? "";
+
+    public async Task<TeamProgress> Run(TeamPlan plan, ProviderOptions options, IProgress<TeamProgress>? progress,
+        CancellationToken cancellation = default, Func<TeamRequest, CancellationToken, Task<string>>? send = null,
+        bool approveReviewed = false, int? overrideWorkers = null, bool? overrideFastMode = null,
+        IReadOnlyDictionary<string, ProviderOptions>? profiles = null, TeamSettings? overrideSettings = null)
+    {
+        using var requestLock = new TranslationRunner(store).LockRequests();
+        var profileMap = NormalizeProfiles(profiles);
+        var effectiveSettings = overrideSettings == null
+            ? plan.Settings
+            : plan.Settings with
+            {
+                SupervisorProfile = (overrideSettings.SupervisorProfile ?? "").Trim(),
+                TranslatorProfile = (overrideSettings.TranslatorProfile ?? "").Trim(),
+                ReviewerProfile = (overrideSettings.ReviewerProfile ?? "").Trim(),
+                SupervisorModel = (overrideSettings.SupervisorModel ?? "").Trim(),
+                TranslatorModel = (overrideSettings.TranslatorModel ?? "").Trim(),
+                ReviewerModel = (overrideSettings.ReviewerModel ?? "").Trim(),
+                WorkerTargets = overrideSettings.WorkerTargets,
+                Workers = overrideSettings.Workers > 0 ? overrideSettings.Workers : plan.Settings.Workers,
+                FastMode = !plan.Settings.ReviewDrafts && overrideSettings.FastMode,
+                SmartReview = !plan.Settings.ReviewDrafts && !overrideSettings.FastMode && overrideSettings.SmartReview
+            };
+        ValidateSettings(options, effectiveSettings, profileMap);
+        RequireScope(store, plan);
+        string activeConnection = TranslationRunner.Connection(options);
+        if (overrideSettings == null && profileMap == null && plan.Connection != activeConnection)
+            throw new InvalidOperationException("استخدم اتصال المزوّد والنموذج المحفوظَين مع تشغيل الفريق.");
+        cancellation.ThrowIfCancellationRequested();
+        new TranslationRunner(store).RecoverAttempts();
+        plan = PrepareRun(plan, cancellation, overrideSettings != null ? effectiveSettings : null,
+            overrideSettings != null || profileMap != null ? activeConnection : null);
+        if (approveReviewed) ApproveReady(plan);
+
+        bool fastMode = overrideFastMode ?? plan.Settings.FastMode;
+        bool smartReview = !fastMode && !plan.Settings.ReviewDrafts && plan.Settings.SmartReview;
+        int concurrency = Math.Clamp(overrideWorkers ?? plan.Workers, 1, Math.Max(1, Math.Min(MaxWorkers, plan.Batches.Length)));
+
+        Func<TeamRequest, CancellationToken, Task<StructuredResponse>> sendStructured = send != null
+            ? async (request, token) => new StructuredResponse(await send(request, token), new TokenUsage())
+            : (request, token) =>
+            {
+                var route = ResolveRoute(plan.Settings, options, profileMap, request.WorkerId, request.Role);
+                return new ApiProvider(route.Options with { Model = request.Model }, plan.Engine)
+                    .RequestChatWithUsage(request.Instructions, request.History, request.Data, token);
+            };
+
+        var cooldowns = new RouteCooldownGate();
+        var telemetry = new RunTelemetry(Summary(plan));
+        string logPath = LogPath;
+        var supRoute = ResolveRoute(plan.Settings, options, profileMap, 0, "supervisor");
+        var trRoute = ResolveRoute(plan.Settings, options, profileMap, 0, "translator");
+        var rvRoute = ResolveRoute(plan.Settings, options, profileMap, 0, "reviewer");
+        int customWorkers = plan.Settings.WorkerTargets?.Count(kv => kv.Key >= 1 && kv.Key <= concurrency
+            && kv.Value != null && (!string.IsNullOrWhiteSpace(kv.Value.Profile) || !string.IsNullOrWhiteSpace(kv.Value.Model))) ?? 0;
+        string modeLabel = plan.Settings.ShortenLength ? "shorten-ui" : plan.Settings.ReviewDrafts ? "review-drafts" : fastMode ? "fast" : smartReview ? "smart-bots" : "team";
+        WriteLog(logPath, $"=== START run={plan.Id} mode={modeLabel} workers={concurrency} batches={plan.Batches.Length} primary={options.Model} translator={FormatRoute(trRoute)} reviewer={FormatRoute(rvRoute)} customWorkers={customWorkers} ===");
+
+        var liveGlossary = new LiveGlossary(plan.Glossary, store.BotGlossary());
+        var existingSupervisor = ReadSupervisor(store, plan.Id);
+        string worldBrief = existingSupervisor.WorldBrief ?? "";
+
+        Dictionary<string, Assignment> assignments = existingSupervisor.Sections ?? new(StringComparer.Ordinal);
+        if (!fastMode && plan.UseSupervisor)
+        {
+            progress?.Report(telemetry.Snapshot(plan.Batches.Length, "بوت الكشّاف",
+                new AgentActivity(0, "بوت الكشّاف", "تحليل العالم", "", 0, plan.Batches.Length, "يستخرج مسرد الشخصيات والمصطلحات ويبني هوية اللعبة…",
+                    Model: supRoute.Model, Profile: supRoute.ProfileName)));
+            SupervisorState? plannedState;
+            for (int retry = 0; ; retry++)
+            {
+                try { plannedState = await PlanSections(plan, options, sendStructured, supRoute, cooldowns, telemetry, liveGlossary, cancellation); break; }
+                catch (Exception error) when (retry < 2 && !cancellation.IsCancellationRequested && TranslationRunner.CanRetry(error))
+                {
+                    var delay = RetryDelay(error, TimeSpan.FromSeconds(retry + 1), cooldowns, supRoute.CooldownKey);
+                    await Task.Delay(delay, cancellation);
+                }
+                catch (Exception error) when (error is JsonException or InvalidDataException)
+                {
+                    var fallbackSections = plan.Batches.Select(batch => batch.Section).Distinct()
+                        .Select((section, index) => (section, worker: index % concurrency + 1))
+                        .ToDictionary(item => item.section, item => new Assignment(item.worker, ""));
+                    plannedState = new SupervisorState(Sections: fallbackSections);
+                    WriteSupervisor(store, plan.Id, plannedState);
+                    break;
+                }
+            }
+            if (plannedState?.Sections == null)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                return Summary(plan);
+            }
+            assignments = plannedState.Sections;
+            worldBrief = plannedState.WorldBrief ?? "";
+            int learnedCount = plannedState.AutoGlossary?.Count ?? 0;
+            string scoutDone = learnedCount > 0
+                ? $"جهّز هوية اللعبة ووحد {learnedCount} مصطلحاً عبر {assignments.Count} أقسام"
+                : $"جهّز تعليمات {assignments.Count} أقسام";
+            progress?.Report(telemetry.Snapshot(plan.Batches.Length, "",
+                new AgentActivity(0, "بوت الكشّاف", "انتهى", "", 0, assignments.Count, scoutDone,
+                    Model: supRoute.Model, Profile: supRoute.ProfileName)));
+        }
+
+        // Build contiguous scene lanes so each Translator Bot processes consecutive batches of a scene in order.
+        var preferredWorkers = assignments.Count > 0
+            ? assignments.ToDictionary(kv => kv.Key, kv => kv.Value.Worker, StringComparer.Ordinal)
+            : null;
+        var allLanes = SceneLaneBuilder.BuildLanes(plan.Batches, concurrency, fastMode, preferredWorkers);
+        var workerAssignedLanes = Enumerable.Range(1, concurrency)
+            .ToDictionary(w => w, _ => new ConcurrentQueue<SceneLane>());
+        foreach (var lane in allLanes)
+        {
+            int targetWorker = Math.Clamp(lane.PreferredWorker, 1, concurrency);
+            workerAssignedLanes[targetWorker].Enqueue(lane);
+        }
+
+        bool TryDequeueNextLane(int workerId, out SceneLane? nextLane)
+        {
+            if (workerAssignedLanes[workerId].TryDequeue(out nextLane))
+                return true;
+            // Only steal an entire unstarted contiguous lane if this worker finished all its own lanes
+            foreach (var kv in workerAssignedLanes)
+            {
+                if (kv.Key != workerId && kv.Value.TryDequeue(out nextLane))
+                    return true;
+            }
+            nextLane = null;
+            return false;
+        }
+
+        var batchById = plan.Batches.ToDictionary(b => b.Id);
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        Exception? fatalError = null;
+        var workerTasks = Enumerable.Range(1, concurrency).Select(workerId => Task.Run(async () =>
+        {
+            using var worker = new ProjectStore(store.DirectoryPath);
+            var defaultRoute = ResolveRoute(plan.Settings, options, profileMap, workerId,
+                plan.Settings.ReviewDrafts ? "reviewer" : "translator");
+            try
+            {
+                while (!telemetry.BudgetStopped && TryDequeueNextLane(workerId, out var lane) && lane != null)
+                {
+                    var laneSession = new SceneSessionState(maxTurns: 2, maxHistoryChars: 2400, maxContextLines: 6);
+                    for (int bIdx = 0; bIdx < lane.Batches.Length && !telemetry.BudgetStopped; bIdx++)
+                    {
+                        var batch = lane.Batches[bIdx];
+                        runCts.Token.ThrowIfCancellationRequested();
+                        if (ReadBatchStage(worker, plan.Id, batch.Id) == "complete")
+                        {
+                            var savedTail = ReadBatchContextTail(worker, plan.Id, batch.Id, batch);
+                            if (savedTail.Count > 0)
+                                laneSession.SeedContextTail(laneSession.GetContextTail().Concat(savedTail));
+                            continue;
+                        }
+
+                        // Cross-lane resume continuity: if this lane starts mid-section and preceding batch is already complete, seed its tail!
+                        if (laneSession.GetContextTail().Count == 0
+                            && batchById.TryGetValue(batch.Id - 1, out var prevSecBatch)
+                            && prevSecBatch.Section == batch.Section
+                            && ReadBatchStage(worker, plan.Id, prevSecBatch.Id) == "complete")
+                        {
+                            var crossLaneTail = ReadBatchContextTail(worker, plan.Id, prevSecBatch.Id, prevSecBatch);
+                            if (crossLaneTail.Count > 0)
+                                laneSession.SeedContextTail(crossLaneTail);
+                        }
+
+                        var upcomingLines = bIdx + 1 < lane.Batches.Length
+                            ? lane.Batches[bIdx + 1].Rows
+                                .Where(r => !string.IsNullOrWhiteSpace(r.Source))
+                                .Take(3)
+                                .Select(r => r.Source)
+                                .ToList()
+                            : null;
+
+                        string guidance = assignments.GetValueOrDefault(batch.Section)?.Guidance ?? "";
+                        bool completed = await ProcessBatch(worker, workerId, plan, batch, guidance, worldBrief,
+                            laneSession, upcomingLines, liveGlossary, smartReview, options, profileMap,
+                            sendStructured, cooldowns, approveReviewed, fastMode, telemetry, progress, logPath, runCts.Token);
+                        if (!completed)
+                        {
+                            telemetry.BudgetStopped = true;
+                            break;
+                        }
+                    }
+                }
+                progress?.Report(telemetry.Snapshot(plan.Batches.Length, "",
+                    new AgentActivity(workerId, $"وكيل #{workerId}", "انتهى", "", 0, 0,
+                        telemetry.BudgetStopped ? "توقّف عند الحد المحدد" : "أنهى جميع المسارات المتاحة",
+                        Model: defaultRoute.Model, Profile: defaultRoute.ProfileName)));
+            }
+            catch (OperationCanceledException) when (runCts.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                Interlocked.CompareExchange(ref fatalError, error, null);
+                runCts.Cancel();
+                throw;
+            }
+        }, runCts.Token)).ToArray();
+
+        try
+        {
+            await Task.WhenAll(workerTasks);
+        }
+        catch when (!cancellation.IsCancellationRequested && fatalError != null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(fatalError).Throw();
+        }
+        var result = Summary(plan);
+        WriteLog(logPath, $"=== END run={plan.Id} completed={result.Completed}/{result.Total} saved={result.Saved} requests={result.Usage.Requests} tokens={result.Usage.TotalTokens} (in={result.Usage.InputTokens} out={result.Usage.OutputTokens}) ===");
+        progress?.Report(result);
+        return result;
+    }
+
+    private static string FormatRoute(ResolvedRoute route) =>
+        route.ProfileName.Length > 0 ? $"{route.ProfileName}/{route.Model}" : route.Model;
+
+    public TeamProgress Summary(TeamPlan plan) => ReadSummary(store, plan);
+
+    private async Task<SupervisorState?> PlanSections(TeamPlan plan, ProviderOptions options,
+        Func<TeamRequest, CancellationToken, Task<StructuredResponse>> send, ResolvedRoute route,
+        RouteCooldownGate cooldowns, RunTelemetry telemetry,
+        LiveGlossary liveGlossary, CancellationToken cancellation)
+    {
+        var state = ReadSupervisor(store, plan.Id);
+        if (state.InFlight || state.Sections != null) return state;
+        var sections = plan.Batches.GroupBy(batch => batch.Section)
+            .Select((group, index) => new
+            {
+                id = "section-" + index,
+                name = group.Key,
+                rows = group.Sum(batch => batch.Rows.Length),
+                sample = string.Join(" | ", group.SelectMany(b => b.Rows).Take(3)
+                    .Select(r => r.Source[..Math.Min(r.Source.Length, 120)]))
+            }).ToArray();
+        var minedTerms = GameTermMiner.ExtractRecurringTerms(plan.Batches, plan.Glossary, maxTerms: 40);
+        int workerCount = Math.Max(1, Math.Min(plan.Workers, sections.Length));
+        var request = Request(plan, route, 0, "supervisor", new
+        {
+            sections,
+            workers = Enumerable.Range(1, workerCount),
+            glossary = plan.Glossary,
+            minedTerms = minedTerms.Count > 0
+                ? minedTerms.Select(t => new { term = t.Term, hits = t.Count, speaker = t.IsSpeaker ? (bool?)true : null, sample = t.Sample })
+                : null
+        });
+        string routeKey = route.CooldownKey;
+        await cooldowns.WaitIfNeededAsync(routeKey, cancellation);
+        if (!ReserveSupervisor(store, plan, options, request, telemetry)) return null;
+        try
+        {
+            await cooldowns.WaitIfNeededAsync(routeKey, cancellation);
+            var structured = await send(request, cancellation);
+            RecordTokens(store, plan.Id, structured.Tokens, telemetry);
+            store.RecordUsage(route.Options.Provider, route.Model, structured.Tokens, request.InputCharacters, 1);
+
+            var (parsedSections, worldBrief, discoveredTerms) = ParseSupervisorResponse(
+                structured.Content,
+                sections.Select(s => (s.id, s.name)).ToArray(),
+                workerCount);
+
+            var acceptedBotTerms = liveGlossary.TryAddBotTerms(discoveredTerms);
+            if (acceptedBotTerms.Count > 0)
+                store.SaveBotTerms(acceptedBotTerms, "lore-bot");
+
+            var completedState = new SupervisorState(
+                InFlight: false,
+                Sections: parsedSections,
+                Error: "",
+                WorldBrief: worldBrief,
+                AutoGlossary: acceptedBotTerms.Count > 0 ? acceptedBotTerms : null);
+            WriteSupervisor(store, plan.Id, completedState);
+            return completedState;
+        }
+        catch (Exception error) when (RequestFailure(error))
+        {
+            cancellation.ThrowIfCancellationRequested();
+            WriteSupervisor(store, plan.Id, state with { InFlight = false, Error = error.Message });
+            throw;
+        }
+    }
+}

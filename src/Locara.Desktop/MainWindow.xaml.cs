@@ -17,6 +17,7 @@ public partial class MainWindow:Window
     private int lastEditorTotalCount;
     private string currentScanVersion = "";
     private EditorCategoryCacheEntry? editorCategoryCache;
+    private int editorCategoryCacheGeneration;
     private bool recoveringTrial;
     private bool openingProject;
     private int editorRequest;
@@ -254,17 +255,21 @@ public partial class MainWindow:Window
     private sealed record EditorCategoryCacheEntry(
         EditorCategoryCacheKey Key,
         string Engine,
-        List<Unit> AllRows);
+        List<string> MatchedIds);
 
     private sealed record EditorPageData(
         List<Unit> Rows,
         int TotalCount,
         string Engine,
         string ScanVersion,
-        List<Unit>? CachedCategoryRows = null,
+        List<string>? CachedCategoryIds = null,
         EditorCategoryCacheKey? CategoryCacheKey = null);
 
-    private void InvalidateEditorCategoryCache() => editorCategoryCache = null;
+    private void InvalidateEditorCategoryCache()
+    {
+        editorCategoryCacheGeneration++;
+        editorCategoryCache = null;
+    }
 
     private static bool IsUnitIdSetFilter(string filter) => ProjectStore.IsUnitIdSetFilter(filter);
 
@@ -282,6 +287,15 @@ public partial class MainWindow:Window
         return Identity.Hash(Encoding.UTF8.GetBytes(string.Join('\n', sorted)));
     }
 
+    private static List<string> SlicePageIds(List<string> matchedIds, int pageOffset, int limit)
+    {
+        int safeOffset = Math.Max(0, pageOffset);
+        if (safeOffset >= matchedIds.Count || limit <= 0)
+            return [];
+        int count = Math.Min(limit, matchedIds.Count - safeOffset);
+        return matchedIds.GetRange(safeOffset, count);
+    }
+
     private static EditorPageData ReadEditorPage(ProjectStore project, EditorView view,
         IReadOnlySet<string>? filterUnitIds = null, ContentCategory categoryFilter = ContentCategory.All,
         string idsKey = "")
@@ -297,26 +311,11 @@ public partial class MainWindow:Window
             return new(page.Rows, page.TotalCount, engine, scanVersion);
         }
 
-        var allMatched = project.FilteredUnits(view.Search, view.Filter, filterUnitIds, categoryFilter, engine, offset: 0, limit: -1);
-        var slice = allMatched.Skip(safeOffset).Take(100).ToList();
+        var matchedIds = project.FilteredUnitIds(view.Search, view.Filter, filterUnitIds, categoryFilter, engine);
+        var pageIds = SlicePageIds(matchedIds, safeOffset, limit: 100);
+        var rows = pageIds.Count == 0 ? [] : project.UnitsByExactIds(pageIds);
         var cacheKey = new EditorCategoryCacheKey(project.DirectoryPath, scanVersion, view.Search, view.Filter, categoryFilter, idsKey);
-        return new(slice, allMatched.Count, engine, scanVersion, allMatched, cacheKey);
-    }
-
-    private async void PersistEditorViewIfLatestAsync(string path, EditorView view, int request)
-    {
-        await editorReads.WaitAsync();
-        try
-        {
-            if (request != editorRequest || projectPath != path) return;
-            await Task.Run(() =>
-            {
-                using var project = new ProjectStore(path, commandTimeout: 2);
-                new ProjectSettings(project).SetEditorViewRaw(JsonSerializer.Serialize(view));
-            });
-        }
-        catch { }
-        finally { editorReads.Release(); }
+        return new(rows, matchedIds.Count, engine, scanVersion, matchedIds, cacheKey);
     }
 
     private async Task RefreshRows(bool rememberView = false, bool useCategoryCache = false)
@@ -328,22 +327,17 @@ public partial class MainWindow:Window
         HashSet<string>? filterUnitIds = CaptureEditorUnitIdFilter(view.Filter);
         string idsKey = BuildUnitIdFilterKey(filterUnitIds);
 
+        EditorCategoryCacheEntry? cacheHit = null;
         if (useCategoryCache && categoryFilter != ContentCategory.All && editorCategoryCache is { } cached)
         {
             var expectedKey = new EditorCategoryCacheKey(path, currentScanVersion, view.Search, view.Filter, categoryFilter, idsKey);
             if (cached.Key == expectedKey)
-            {
-                int cachedRequest = ++editorRequest;
-                var slice = cached.AllRows.Skip(Math.Max(0, view.Offset)).Take(100).ToList();
-                var cachedPage = new EditorPageData(slice, cached.AllRows.Count, cached.Engine, cached.Key.ScanVersion);
-                ApplyEditorPage(cachedPage, view.Offset);
-                if (rememberView && !IsUnitIdSetFilter(view.Filter))
-                    PersistEditorViewIfLatestAsync(path, view, cachedRequest);
-                return;
-            }
+                cacheHit = cached;
         }
 
-        InvalidateEditorCategoryCache();
+        if (cacheHit == null)
+            InvalidateEditorCategoryCache();
+        int cacheGen = editorCategoryCacheGeneration;
         int request = ++editorRequest;
         Rows.IsEnabled = false;
         if (EditorPrevBtn != null) EditorPrevBtn.IsEnabled = false;
@@ -353,20 +347,43 @@ public partial class MainWindow:Window
         try
         {
             if (request != editorRequest) return;
-            var page = await Task.Run(() =>
+            EditorPageData page;
+            if (cacheHit != null)
             {
-                using var project = new ProjectStore(path);
-                var data = ReadEditorPage(project, view, filterUnitIds, categoryFilter, idsKey);
-                if (rememberView && !IsUnitIdSetFilter(view.Filter))
-                    new ProjectSettings(project).SetEditorViewRaw(JsonSerializer.Serialize(view));
-                return data;
-            });
+                var pageIds = SlicePageIds(cacheHit.MatchedIds, view.Offset, limit: 100);
+                int totalCount = cacheHit.MatchedIds.Count;
+                string cachedEngine = cacheHit.Engine;
+                string cachedScanVersion = cacheHit.Key.ScanVersion;
+                var rows = await Task.Run(() =>
+                {
+                    using var project = new ProjectStore(path);
+                    var hydrated = pageIds.Count == 0 ? [] : project.UnitsByExactIds(pageIds);
+                    if (rememberView && !IsUnitIdSetFilter(view.Filter))
+                        new ProjectSettings(project).SetEditorViewRaw(JsonSerializer.Serialize(view));
+                    return hydrated;
+                });
+                page = new EditorPageData(rows, totalCount, cachedEngine, cachedScanVersion);
+            }
+            else
+            {
+                page = await Task.Run(() =>
+                {
+                    using var project = new ProjectStore(path);
+                    var data = ReadEditorPage(project, view, filterUnitIds, categoryFilter, idsKey);
+                    if (rememberView && !IsUnitIdSetFilter(view.Filter))
+                        new ProjectSettings(project).SetEditorViewRaw(JsonSerializer.Serialize(view));
+                    return data;
+                });
+            }
             if (request == editorRequest)
             {
-                if (page.CachedCategoryRows != null && page.CategoryCacheKey != null)
-                    editorCategoryCache = new EditorCategoryCacheEntry(page.CategoryCacheKey, page.Engine, page.CachedCategoryRows);
-                else
-                    editorCategoryCache = null;
+                if (cacheHit == null)
+                {
+                    if (cacheGen == editorCategoryCacheGeneration && page.CachedCategoryIds != null && page.CategoryCacheKey != null)
+                        editorCategoryCache = new EditorCategoryCacheEntry(page.CategoryCacheKey, page.Engine, page.CachedCategoryIds);
+                    else
+                        editorCategoryCache = null;
+                }
                 ApplyEditorPage(page, view.Offset);
             }
         }

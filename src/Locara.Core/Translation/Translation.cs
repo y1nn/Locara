@@ -120,6 +120,12 @@ public interface ITranslationProvider
     Task<Dictionary<string,string>> Translate(IReadOnlyList<Unit> units,IReadOnlyDictionary<string,string> glossary,CancellationToken cancellation);
 }
 
+public sealed class ProviderHttpException(string message, System.Net.HttpStatusCode statusCode, TimeSpan? retryAfter = null)
+    : HttpRequestException(message, null, statusCode)
+{
+    public TimeSpan? RetryAfter { get; } = retryAfter;
+}
+
 public sealed partial class ApiProvider : ITranslationProvider
 {
     private static readonly HttpClient Client=new(new HttpClientHandler { AllowAutoRedirect = false }){Timeout=TimeSpan.FromSeconds(180)};
@@ -923,6 +929,15 @@ public sealed partial class ApiProvider : ITranslationProvider
         }
     }
 
+    internal static TimeSpan? ParseRetryAfter(System.Net.Http.Headers.RetryConditionHeaderValue? header, DateTimeOffset now)
+    {
+        TimeSpan? delay = header?.Delta ?? (header?.Date is { } date ? date - now : null);
+        if (delay is not { } value) return null;
+        if (value <= TimeSpan.Zero) return TimeSpan.Zero;
+        var maximum = TimeSpan.FromSeconds(120);
+        return value > maximum ? maximum : value;
+    }
+
     private async Task<JsonDocument> Send(object body, CancellationToken cancellation)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint) { Content = JsonContent.Create(body) };
@@ -930,11 +945,12 @@ public sealed partial class ApiProvider : ITranslationProvider
         using var response=await SendRequest(request, options, cancellation);
         if (!response.IsSuccessStatusCode)
         {
+            var retryAfter = ParseRetryAfter(response.Headers.RetryAfter, DateTimeOffset.UtcNow);
             string detail = await ReadErrorDetail(response, cancellation);
-            throw new HttpRequestException(
+            throw new ProviderHttpException(
                 "Provider returned HTTP " + (int)response.StatusCode + ". Inspect quota, credentials and model. Retry this batch explicitly."
                 + (detail.Length > 0 ? " (" + detail + ")" : ""),
-                null, response.StatusCode);
+                response.StatusCode, retryAfter);
         }
         return JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellation));
     }
@@ -965,9 +981,71 @@ public sealed class TranslationRunner(ProjectStore store)
             Get("scan_version"), Get("engine"), Get("scanned_engine"));
     }
 
-    public (int Units, int Characters) Estimate() => store.Query(
-        "SELECT COUNT(*),COALESCE(SUM(length(source)),0) FROM units WHERE active=1 AND status='pending'",
-        row => (row.GetInt32(0), row.GetInt32(1)))[0];
+    public static List<Unit> FilterUnitsByProjectCategories(ProjectStore store, IEnumerable<Unit> units,
+        bool includeExcludedCategories = false)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(units);
+        if (includeExcludedCategories)
+            return [.. units];
+
+        var settings = new ProjectSettings(store);
+        ContentCategory selectedCategories = settings.SelectedContentCategories;
+        if (selectedCategories == ContentCategory.All)
+            return [.. units];
+        if (selectedCategories == ContentCategory.None)
+            return [];
+
+        return ContentCategoryClassifier.Filter(units, selectedCategories, settings.ScannedEngine);
+    }
+
+    public List<Unit> ResolveProjectPendingUnits(bool includeExcludedCategories = false, int limit = -1)
+    {
+        if (limit == 0)
+            return [];
+
+        var settings = new ProjectSettings(store);
+        ContentCategory selectedCategories = settings.SelectedContentCategories;
+        if (includeExcludedCategories || selectedCategories == ContentCategory.All)
+        {
+            return store.Query("""
+                SELECT id,path,locator,source,target,context,status,warning,revision,imported
+                FROM units WHERE active=1 AND status='pending' ORDER BY path,locator LIMIT $n
+                """, ProjectStore.ReadUnit, ("$n", limit < 0 ? -1 : limit));
+        }
+
+        if (selectedCategories == ContentCategory.None)
+            return [];
+
+        var pending = store.Query("""
+            SELECT id,path,locator,source,target,context,status,warning,revision,imported
+            FROM units WHERE active=1 AND status='pending' ORDER BY path,locator
+            """, ProjectStore.ReadUnit);
+        var filtered = ContentCategoryClassifier.Filter(pending, selectedCategories, settings.ScannedEngine);
+        if (limit >= 0 && filtered.Count > limit)
+            return filtered.GetRange(0, limit);
+        return filtered;
+    }
+
+    public (int Units, int Characters) Estimate() => Estimate(includeExcludedCategories: false);
+
+    public (int Units, int Characters) Estimate(bool includeExcludedCategories)
+    {
+        var settings = new ProjectSettings(store);
+        ContentCategory selectedCategories = settings.SelectedContentCategories;
+        if (includeExcludedCategories || selectedCategories == ContentCategory.All)
+        {
+            return store.Query(
+                "SELECT COUNT(*),COALESCE(SUM(length(source)),0) FROM units WHERE active=1 AND status='pending'",
+                row => (row.GetInt32(0), row.GetInt32(1)))[0];
+        }
+
+        if (selectedCategories == ContentCategory.None)
+            return (0, 0);
+
+        var pending = ResolveProjectPendingUnits(includeExcludedCategories: false);
+        return (pending.Count, pending.Sum(unit => unit.Source.Length));
+    }
 
     private string JobSetting => "translation-job:" + store.Get("source_scope");
     public TranslationJob? LastJob => store.Get(JobSetting) is { Length: > 0 } saved
@@ -1007,11 +1085,8 @@ public sealed class TranslationRunner(ProjectStore store)
     public TranslationUsage Usage(TranslationJob job) => store.Get("translation-usage:" + job.Id) is { Length: > 0 } saved
         ? JsonSerializer.Deserialize<TranslationUsage>(saved)! : new(0, 0);
 
-    private List<Unit> Pending(string? selection, int limit) => selection == null
-        ? store.Query("""
-            SELECT id,path,locator,source,target,context,status,warning,revision,imported
-            FROM units WHERE active=1 AND status='pending' ORDER BY path,locator LIMIT $n
-            """, ProjectStore.ReadUnit, ("$n", limit))
+    private List<Unit> Pending(string? selection, int limit, bool includeExcludedCategories = false) => selection == null
+        ? ResolveProjectPendingUnits(includeExcludedCategories, limit)
         : store.Query("""
             SELECT units.id,units.path,locator,source,target,context,status,warning,revision,imported
             FROM json_each($selection) AS selected CROSS JOIN units
@@ -1048,7 +1123,8 @@ public sealed class TranslationRunner(ProjectStore store)
     }
 
     public async Task Run(ProviderOptions options, IProgress<TranslationProgress>? progress = null,
-        CancellationToken cancellation = default, ITranslationProvider? provider = null, TranslationJob? job = null)
+        CancellationToken cancellation = default, ITranslationProvider? provider = null, TranslationJob? job = null,
+        bool includeExcludedCategories = false)
     {
         if (options.BatchSize < 1 || options.MaxRequests < 1 || options.MaxCharacters < 1 || options.MaxUnits is <= 0)
             throw new ArgumentException("Positive batch and budget limits required.");
@@ -1065,7 +1141,7 @@ public sealed class TranslationRunner(ProjectStore store)
         int done = 0, characters = 0, requests = 0;
         var sessionTokens = new TokenUsage();
         string? selection = job == null ? null : JsonSerializer.Serialize(job.Rows);
-        int total = Math.Min(job == null ? Estimate().Units : Estimate(job).Units, options.MaxUnits ?? int.MaxValue);
+        int total = Math.Min(job == null ? Estimate(includeExcludedCategories).Units : Estimate(job).Units, options.MaxUnits ?? int.MaxValue);
         bool registerJob = job != null;
         while (true)
         {
@@ -1090,7 +1166,7 @@ public sealed class TranslationRunner(ProjectStore store)
                     if (registerJob) store.Set(JobSetting, JsonSerializer.Serialize(job));
                 }
 
-                batch = Pending(selection, remaining);
+                batch = Pending(selection, remaining, includeExcludedCategories);
                 int selected = batch.Count;
                 if (selected > 0) ReuseApprovedTranslations(batch);
                 reused = selected - batch.Count;
@@ -1137,7 +1213,10 @@ public sealed class TranslationRunner(ProjectStore store)
                 failures++;
                 RecoverAttempts();
                 progress?.Report(new(done, total, "إعادة محاولة الدفعة", sessionTokens));
-                await Task.Delay(TimeSpan.FromSeconds(failures), cancellation);
+                var delay = TimeSpan.FromSeconds(failures);
+                if (error is ProviderHttpException { RetryAfter: { } retryAfter } && retryAfter > delay)
+                    delay = retryAfter;
+                await Task.Delay(delay, cancellation);
                 continue;
             }
             TokenUsage batchTokens = new();

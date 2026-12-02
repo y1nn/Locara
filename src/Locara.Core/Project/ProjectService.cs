@@ -1,5 +1,12 @@
 namespace Locara.Core;
 
+public sealed record ScanErrorClassification(
+    IReadOnlyList<Diagnostic> Blocking, IReadOnlyList<Diagnostic> SkippedNonBlocking);
+
+public sealed record TargetLanguageSlotResolution(
+    TargetLanguageSlot EffectiveSlot, string SavedSlot, bool SavedSlotUnavailable,
+    IReadOnlyList<TargetLanguageSlot> AvailableSlots);
+
 public sealed partial class ProjectService(ProjectStore store)
 {
     private readonly ProjectSettings settings = new(store);
@@ -238,6 +245,41 @@ public sealed partial class ProjectService(ProjectStore store)
         }
 
         using var index = Open(source, password, cancellation);
+        return DiscoverTargetLanguageSlots(source, index, cancellation);
+    }
+
+    public static TargetLanguageSlotResolution ResolveTargetLanguageSlot(
+        IReadOnlyList<TargetLanguageSlot> availableSlots, string savedSlot)
+    {
+        string saved = savedSlot.Trim();
+        if (saved.Length == 0)
+            return new(TargetLanguageSlot.DefaultOriginal, saved, false, availableSlots);
+
+        var matched = availableSlots.FirstOrDefault(slot =>
+                !slot.IsDefault && string.Equals(slot.LocaleCode, saved, StringComparison.OrdinalIgnoreCase))
+            ?? availableSlots.FirstOrDefault(slot =>
+                !slot.IsDefault && TargetLanguageSlotService.LocalesMatch(slot.LocaleCode, saved));
+        return new(matched ?? TargetLanguageSlot.DefaultOriginal, saved, matched == null, availableSlots);
+    }
+
+    public TargetLanguageSlotResolution ResolveTargetLanguageSlot(
+        string? password = null, CancellationToken cancellation = default) =>
+        ResolveTargetLanguageSlot(DiscoverTargetLanguageSlots(password, cancellation), settings.TargetLanguageSlot);
+
+    private TargetLanguageSlotResolution ResolveTargetLanguageSlot(
+        Source source, ResourceIndex index, CancellationToken cancellation)
+    {
+        string savedSlot = settings.TargetLanguageSlot;
+        // Default delivery does not require probing secondary slots in build inputs.
+        IReadOnlyList<TargetLanguageSlot> slots = savedSlot.Length == 0
+            ? [TargetLanguageSlot.DefaultOriginal]
+            : DiscoverTargetLanguageSlots(source, index, cancellation);
+        return ResolveTargetLanguageSlot(slots, savedSlot);
+    }
+
+    private IReadOnlyList<TargetLanguageSlot> DiscoverTargetLanguageSlots(
+        Source source, ResourceIndex index, CancellationToken cancellation)
+    {
         var allIndexPaths = index.Entries.Select(e => e.Path).ToList();
         var profile = Engines.Resolve(settings.Engine, allIndexPaths, source.Path);
 
@@ -384,26 +426,37 @@ public sealed partial class ProjectService(ProjectStore store)
         return TargetLanguageSlotService.WithDefaultSlot(discovered);
     }
 
-    public bool HasBlockingScanErrors()
+    public bool HasBlockingScanErrors() => ClassifyScanErrors().Blocking.Count > 0;
+
+    public ScanErrorClassification ClassifyScanErrors() => ClassifyScanErrors(store);
+
+    public static ScanErrorClassification ClassifyScanErrors(ProjectStore store)
     {
+        var settings = new ProjectSettings(store);
         var errors = settings.ReadScanErrors();
-        if (errors.Count == 0) return false;
-        string sourceRoot = settings.ScannedSource;
+        if (errors.Count == 0) return new([], []);
+
         string scannedPackage = settings.ScannedPackage;
         if (scannedPackage.Length > 0 && scannedPackage != LooseFiles)
-            return true;
-        bool hasActiveUnits = store.Query("SELECT EXISTS(SELECT 1 FROM units WHERE active=1)", r => r.GetBoolean(0)).Single();
-        if (!hasActiveUnits) return true;
+            return new(errors, []);
+
         var activeFilePaths = store.Query("SELECT DISTINCT path FROM units WHERE active=1", r => r.GetString(0))
             .ToHashSet(StringComparer.Ordinal);
+        if (activeFilePaths.Count == 0) return new(errors, []);
+
+        string sourceRoot = settings.ScannedSource;
+        List<Diagnostic> blocking = [];
+        List<Diagnostic> skipped = [];
         foreach (var err in errors)
         {
             if (string.IsNullOrWhiteSpace(err.Path)
                 || string.Equals(err.Path, sourceRoot, StringComparison.OrdinalIgnoreCase)
                 || activeFilePaths.Contains(err.Path))
-                return true;
+                blocking.Add(err);
+            else
+                skipped.Add(err);
         }
-        return false;
+        return new(blocking, skipped);
     }
 
     public SourceCapability Capabilities(string? password = null, CancellationToken cancellation = default)
@@ -593,6 +646,7 @@ public sealed partial class ProjectService(ProjectStore store)
             if (settings.SelectedPackageRaw != selection) settings.SelectedPackageRaw = selection;
             if (previous != selection)
             {
+                settings.TargetLanguageSlot = "";
                 settings.ScannedSource = "";
                 settings.TouchScanVersion();
                 store.Execute("UPDATE files SET active=0 WHERE active=1; UPDATE units SET active=0,revision=revision+1 WHERE active IN (1,2)");

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
 namespace Locara.Core;
@@ -94,6 +95,7 @@ public sealed class ProjectStore : IDisposable
     private const string V3Schema = """
         CREATE INDEX IF NOT EXISTS units_order ON units(active,status,path,locator);
         CREATE INDEX IF NOT EXISTS units_memory ON units(active,status,source,context);
+        CREATE INDEX IF NOT EXISTS units_path ON units(path);
         CREATE VIRTUAL TABLE IF NOT EXISTS units_fts USING fts5(
             source, target, path, context,
             content='units', content_rowid='rowid',
@@ -200,8 +202,15 @@ public sealed class ProjectStore : IDisposable
             connection.Open();
             Execute($"PRAGMA busy_timeout={Math.Min(commandTimeout, 15) * 1000}; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
             if (SchemaVersion() != 6) Upgrade();
+            EnsureRuntimeIndexes();
         }
         catch { connection.Dispose(); throw; }
+    }
+
+    private void EnsureRuntimeIndexes()
+    {
+        if (Query("SELECT 1 FROM sqlite_master WHERE type='index' AND name='units_path'", r => r.GetInt32(0)).Count == 0)
+            Execute("CREATE INDEX IF NOT EXISTS units_path ON units(path);");
     }
 
     private int SchemaVersion() => Query("PRAGMA user_version", r => r.GetInt32(0)).Single();
@@ -395,7 +404,10 @@ public sealed class ProjectStore : IDisposable
                     Execute("UPDATE sources SET path=$p WHERE path=$old", ("$p", source), ("$old", old));
                 }
                 else
+                {
                     Execute("INSERT OR IGNORE INTO sources(path,scope) VALUES($p,$scope)", ("$p", source), ("$scope", Guid.NewGuid().ToString("N")));
+                    Set(ProjectSettings.TargetLanguageSlotKey, "");
+                }
                 Set("source_scope", Query("SELECT scope FROM sources WHERE path=$p", r => r.GetString(0), ("$p", source)).Single());
                 Set("source", source);
                 if (workflowOrigin != null) Set("renpy-origin-for:" + source, workflowOrigin);
@@ -473,13 +485,187 @@ public sealed class ProjectStore : IDisposable
     }
     public List<Unit> UnitsByIds(IEnumerable<string> ids, string search = "", int offset = 0, int limit = 100)
     {
+        if (ids == null || limit == 0) return [];
         var idSet = ids as IReadOnlySet<string> ?? ids.ToHashSet(StringComparer.Ordinal);
         if (idSet.Count == 0) return [];
-        IEnumerable<Unit> matched = Units(search, offset: 0, limit: -1)
-            .Where(u => idSet.Contains(u.Id));
-        if (offset > 0) matched = matched.Skip(offset);
-        if (limit >= 0) matched = matched.Take(limit);
-        return matched.ToList();
+        string effectiveSearch = search ?? "";
+        int safeOffset = Math.Max(0, offset);
+        string idsJson = JsonSerializer.Serialize(idSet);
+
+        if (string.IsNullOrEmpty(effectiveSearch))
+            return Query("""
+                SELECT u.id,u.path,u.locator,u.source,u.target,u.context,u.status,u.warning,u.revision,u.imported
+                FROM json_each($ids) AS selected
+                CROSS JOIN units AS u ON u.id = selected.value
+                WHERE u.active=1
+                ORDER BY u.path,u.locator LIMIT $n OFFSET $o
+                """, ReadUnit, ("$ids", idsJson), ("$n", limit), ("$o", safeOffset));
+
+        if (effectiveSearch.EnumerateRunes().Skip(2).Any())
+        {
+            string fts = "\"" + effectiveSearch.Replace("\"", "\"\"") + "\"";
+            return Query("""
+                SELECT u.id,u.path,u.locator,u.source,u.target,u.context,u.status,u.warning,u.revision,u.imported
+                FROM json_each($ids) AS selected
+                CROSS JOIN units AS u ON u.id = selected.value
+                WHERE u.active=1 AND (u.id=$id OR u.rowid IN (SELECT rowid FROM units_fts WHERE units_fts MATCH $fts))
+                ORDER BY u.path,u.locator LIMIT $n OFFSET $o
+                """, ReadUnit, ("$ids", idsJson), ("$id", effectiveSearch), ("$fts", fts), ("$n", limit), ("$o", safeOffset));
+        }
+
+        return Query("""
+            SELECT u.id,u.path,u.locator,u.source,u.target,u.context,u.status,u.warning,u.revision,u.imported
+            FROM json_each($ids) AS selected
+            CROSS JOIN units AS u ON u.id = selected.value
+            WHERE u.active=1 AND (u.source LIKE $s OR u.target LIKE $s OR u.path LIKE $s OR u.context LIKE $s OR u.id=$id)
+            ORDER BY u.path,u.locator LIMIT $n OFFSET $o
+            """, ReadUnit, ("$ids", idsJson), ("$id", effectiveSearch), ("$s", "%" + effectiveSearch + "%"), ("$n", limit), ("$o", safeOffset));
+    }
+
+    public int CountUnitsByIds(IReadOnlySet<string> idSet, string search = "")
+    {
+        if (idSet == null || idSet.Count == 0) return 0;
+        string effectiveSearch = search ?? "";
+        string idsJson = JsonSerializer.Serialize(idSet);
+
+        if (string.IsNullOrEmpty(effectiveSearch))
+            return Query("""
+                SELECT COUNT(*)
+                FROM json_each($ids) AS selected
+                CROSS JOIN units AS u ON u.id = selected.value
+                WHERE u.active=1
+                """, r => r.GetInt32(0), ("$ids", idsJson)).Single();
+
+        if (effectiveSearch.EnumerateRunes().Skip(2).Any())
+        {
+            string fts = "\"" + effectiveSearch.Replace("\"", "\"\"") + "\"";
+            return Query("""
+                SELECT COUNT(*)
+                FROM json_each($ids) AS selected
+                CROSS JOIN units AS u ON u.id = selected.value
+                WHERE u.active=1 AND (u.id=$id OR u.rowid IN (SELECT rowid FROM units_fts WHERE units_fts MATCH $fts))
+                """, r => r.GetInt32(0), ("$ids", idsJson), ("$id", effectiveSearch), ("$fts", fts)).Single();
+        }
+
+        return Query("""
+            SELECT COUNT(*)
+            FROM json_each($ids) AS selected
+            CROSS JOIN units AS u ON u.id = selected.value
+            WHERE u.active=1 AND (u.source LIKE $s OR u.target LIKE $s OR u.path LIKE $s OR u.context LIKE $s OR u.id=$id)
+            """, r => r.GetInt32(0), ("$ids", idsJson), ("$id", effectiveSearch), ("$s", "%" + effectiveSearch + "%")).Single();
+    }
+
+    public List<Unit> UnitsByExactIds(IReadOnlyList<string> ids)
+    {
+        if (ids == null || ids.Count == 0) return [];
+        List<string> orderedUnique;
+        if (ids.Count == 1)
+        {
+            orderedUnique = [ids[0]];
+        }
+        else
+        {
+            orderedUnique = new List<string>(ids.Count);
+            var seen = new HashSet<string>(ids.Count, StringComparer.Ordinal);
+            for (int i = 0; i < ids.Count; i++)
+            {
+                if (seen.Add(ids[i]))
+                    orderedUnique.Add(ids[i]);
+            }
+        }
+        string idsJson = JsonSerializer.Serialize(orderedUnique);
+        return Query("""
+            SELECT u.id,u.path,u.locator,u.source,u.target,u.context,u.status,u.warning,u.revision,u.imported
+            FROM json_each($ids) AS selected
+            CROSS JOIN units AS u ON u.id = selected.value
+            WHERE u.active=1
+            ORDER BY selected.key
+            """, ReadUnit, ("$ids", idsJson));
+    }
+
+    public List<string> FilteredUnitIds(
+        string search = "",
+        string statusFilter = "",
+        IReadOnlySet<string>? filterUnitIds = null,
+        ContentCategory categoryFilter = ContentCategory.All,
+        string engine = "")
+    {
+        string effectiveSearch = search ?? "";
+        string effectiveFilter = statusFilter ?? "";
+        ContentCategory effectiveCategory = categoryFilter & ContentCategory.All;
+        if (effectiveCategory == ContentCategory.None)
+            return [];
+
+        bool useIdSet = IsUnitIdSetFilter(effectiveFilter);
+        if (useIdSet && (filterUnitIds == null || filterUnitIds.Count == 0))
+            return [];
+
+        bool filterByCategory = effectiveCategory != ContentCategory.All;
+        string selectCols = filterByCategory
+            ? "SELECT u.id,u.path,u.locator,u.context,u.source"
+            : "SELECT u.id";
+        string fromAndBaseWhere = useIdSet
+            ? """
+              FROM json_each($ids) AS selected
+              CROSS JOIN units AS u ON u.id = selected.value
+              WHERE u.active=1
+              """
+            : """
+              FROM units AS u
+              WHERE u.active=1
+              AND ($status='' OR u.status=$status OR ($status='issues' AND (u.status='conflict' OR u.warning<>''))
+                   OR ($status='review' AND u.status IN ('translated','imported') AND u.warning=''))
+              """;
+
+        using var cmd = connection.CreateCommand();
+        if (useIdSet)
+            cmd.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(filterUnitIds!));
+        else
+            cmd.Parameters.AddWithValue("$status", effectiveFilter);
+
+        string searchClause;
+        if (string.IsNullOrEmpty(effectiveSearch))
+        {
+            searchClause = "";
+        }
+        else if (effectiveSearch.EnumerateRunes().Skip(2).Any())
+        {
+            searchClause = " AND (u.id=$id OR u.rowid IN (SELECT rowid FROM units_fts WHERE units_fts MATCH $fts))";
+            cmd.Parameters.AddWithValue("$id", effectiveSearch);
+            cmd.Parameters.AddWithValue("$fts", "\"" + effectiveSearch.Replace("\"", "\"\"") + "\"");
+        }
+        else
+        {
+            searchClause = " AND (u.source LIKE $s OR u.target LIKE $s OR u.path LIKE $s OR u.context LIKE $s OR u.id=$id)";
+            cmd.Parameters.AddWithValue("$id", effectiveSearch);
+            cmd.Parameters.AddWithValue("$s", "%" + effectiveSearch + "%");
+        }
+
+        cmd.CommandText = $"{selectCols}\n{fromAndBaseWhere}{searchClause}\nORDER BY u.path,u.locator";
+
+        using var reader = cmd.ExecuteReader();
+        var result = new List<string>();
+        if (filterByCategory)
+        {
+            while (reader.Read())
+            {
+                ContentCategory category = ContentCategoryClassifier.Classify(
+                    path: reader.GetString(1),
+                    locator: reader.GetString(2),
+                    context: reader.GetString(3),
+                    source: reader.GetString(4),
+                    engine: engine);
+                if ((category & effectiveCategory) != ContentCategory.None)
+                    result.Add(reader.GetString(0));
+            }
+        }
+        else
+        {
+            while (reader.Read())
+                result.Add(reader.GetString(0));
+        }
+
+        return result;
     }
 
     public static bool IsUnitIdSetFilter(string? statusFilter) => statusFilter is "glossary" or "length";
@@ -523,20 +709,26 @@ public sealed class ProjectStore : IDisposable
         int limit = -1)
     {
         string effectiveFilter = statusFilter ?? "";
-        if (categoryFilter == ContentCategory.All)
+        ContentCategory effectiveCategory = categoryFilter & ContentCategory.All;
+        if (effectiveCategory == ContentCategory.None || limit == 0)
+            return [];
+
+        if (effectiveCategory == ContentCategory.All)
         {
             return IsUnitIdSetFilter(effectiveFilter)
                 ? UnitsByIds(filterUnitIds ?? (IReadOnlySet<string>)new HashSet<string>(), search, offset, limit)
                 : Units(search, offset, limit, status: effectiveFilter);
         }
 
-        var allRows = IsUnitIdSetFilter(effectiveFilter)
-            ? UnitsByIds(filterUnitIds ?? (IReadOnlySet<string>)new HashSet<string>(), search, offset: 0, limit: -1)
-            : Units(search, offset: 0, limit: -1, status: effectiveFilter);
-        IEnumerable<Unit> filtered = ContentCategoryClassifier.Filter(allRows, categoryFilter, engine);
-        if (offset > 0) filtered = filtered.Skip(offset);
-        if (limit >= 0) filtered = filtered.Take(limit);
-        return filtered.ToList();
+        var matchedIds = FilteredUnitIds(search, effectiveFilter, filterUnitIds, effectiveCategory, engine);
+        int safeOffset = Math.Max(0, offset);
+        if (matchedIds.Count == 0 || safeOffset >= matchedIds.Count)
+            return [];
+        int count = limit < 0 ? matchedIds.Count - safeOffset : Math.Min(limit, matchedIds.Count - safeOffset);
+        var pageIds = safeOffset == 0 && count == matchedIds.Count
+            ? matchedIds
+            : matchedIds.GetRange(safeOffset, count);
+        return UnitsByExactIds(pageIds);
     }
 
     public Locara.Core.FilteredUnitsPage FilteredUnitsPage(
@@ -551,36 +743,41 @@ public sealed class ProjectStore : IDisposable
         string effectiveSearch = search ?? "";
         string effectiveFilter = statusFilter ?? "";
         int safeOffset = Math.Max(0, offset);
+        ContentCategory effectiveCategory = categoryFilter & ContentCategory.All;
 
-        if (categoryFilter == ContentCategory.All && !IsUnitIdSetFilter(effectiveFilter))
+        if (effectiveCategory == ContentCategory.None)
+            return new([], 0);
+
+        if (effectiveCategory == ContentCategory.All)
         {
-            int totalCount = CountUnits(effectiveSearch, effectiveFilter);
-            var rows = totalCount == 0
+            if (IsUnitIdSetFilter(effectiveFilter))
+            {
+                if (filterUnitIds == null || filterUnitIds.Count == 0)
+                    return new([], 0);
+                int totalCount = CountUnitsByIds(filterUnitIds, effectiveSearch);
+                var rows = totalCount == 0 || safeOffset >= totalCount || limit == 0
+                    ? []
+                    : UnitsByIds(filterUnitIds, effectiveSearch, safeOffset, limit);
+                return new(rows, totalCount);
+            }
+
+            int totalAll = CountUnits(effectiveSearch, effectiveFilter);
+            var allRows = totalAll == 0 || safeOffset >= totalAll || limit == 0
                 ? []
                 : Units(effectiveSearch, safeOffset, limit, status: effectiveFilter);
-            return new(rows, totalCount);
+            return new(allRows, totalAll);
         }
 
-        List<Unit> matched;
-        if (IsUnitIdSetFilter(effectiveFilter))
-        {
-            if (filterUnitIds == null || filterUnitIds.Count == 0)
-                return new([], 0);
-            matched = UnitsByIds(filterUnitIds, effectiveSearch, offset: 0, limit: -1);
-            if (categoryFilter != ContentCategory.All)
-                matched = ContentCategoryClassifier.Filter(matched, categoryFilter, engine);
-        }
-        else
-        {
-            var allRows = Units(effectiveSearch, offset: 0, limit: -1, status: effectiveFilter);
-            matched = ContentCategoryClassifier.Filter(allRows, categoryFilter, engine);
-        }
+        var matchedIds = FilteredUnitIds(effectiveSearch, effectiveFilter, filterUnitIds, effectiveCategory, engine);
+        int total = matchedIds.Count;
+        if (total == 0 || safeOffset >= total || limit == 0)
+            return new([], total);
 
-        int total = matched.Count;
-        IEnumerable<Unit> slice = matched;
-        if (safeOffset > 0) slice = slice.Skip(safeOffset);
-        if (limit >= 0) slice = slice.Take(limit);
-        return new(slice.ToList(), total);
+        int count = limit < 0 ? total - safeOffset : Math.Min(limit, total - safeOffset);
+        var pageIds = safeOffset == 0 && count == total
+            ? matchedIds
+            : matchedIds.GetRange(safeOffset, count);
+        return new(UnitsByExactIds(pageIds), total);
     }
 
     internal List<Unit> ApplyPendingTranslations(IReadOnlyList<(Unit Unit, string Target)> matches, bool approve)

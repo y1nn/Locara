@@ -215,6 +215,91 @@ public sealed class LivePreviewTests
         Assert.DoesNotContain(Pdf, multi.RawEngineOutput);
     }
 
+    [Fact]
+    public void FormatPreShapedLongLatinParagraphKeepsLineSequenceConsistentWithMetrics()
+    {
+        const string english = "Press the confirm button to save all configuration changes and return to the main menu before starting the long journey across space.";
+
+        foreach (int width in ArabicPreviewFormatter.SupportedBoxWidths)
+        {
+            var result = ArabicPreviewFormatter.Format(english, boxWidthChars: width, mode: ArabicPreviewMode.PreShaped);
+
+            Assert.False(result.HasArabic);
+            Assert.True(result.LineCount > 1);
+            Assert.Equal(result.LineCount, result.RawEngineOutput.Split('\n').Length);
+            Assert.Equal(result.Lines, result.RawEngineOutput.Split('\n'));
+            Assert.Equal(result.RawEngineOutput, result.DisplayText);
+            Assert.InRange(result.MaxVisibleLineLength, 1, width);
+            Assert.False(result.ExceedsBoxWidth);
+
+            foreach (string text in new[] { result.RawEngineOutput, result.DisplayText })
+            {
+                Assert.DoesNotContain(Lrm, text);
+                Assert.DoesNotContain(Lro, text);
+                Assert.DoesNotContain(Pdf, text);
+            }
+        }
+    }
+
+    [Fact]
+    public void FormatPreShapedMixedEnglishAndArabicParagraphsWrapConsistently()
+    {
+        const string english = "Press the confirm button to save all configuration changes and return to the main menu.";
+        const string arabic = "\u0645\u0631\u062D\u0628\u0627 \u0628\u0643 \u0641\u064A \u0645\u062D\u0637\u0629 \u0627\u0644\u062A\u062D\u0643\u0645 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629\u060C \u064A\u0631\u062C\u0649 \u0645\u0631\u0627\u062C\u0639\u0629 \u0623\u0646\u0638\u0645\u0629 \u0627\u0644\u0637\u0627\u0642\u0629 \u0642\u0628\u0644 \u0628\u062F\u0621 \u0627\u0644\u0631\u062D\u0644\u0629.";
+        const string mixed = english + "\n" + arabic;
+        const int width = 30;
+
+        var result = ArabicPreviewFormatter.Format(mixed, boxWidthChars: width, mode: ArabicPreviewMode.PreShaped);
+        var englishOnly = ArabicPreviewFormatter.Format(english, boxWidthChars: width, mode: ArabicPreviewMode.PreShaped);
+        var arabicOnly = ArabicPreviewFormatter.Format(arabic, boxWidthChars: width, mode: ArabicPreviewMode.PreShaped);
+
+        Assert.True(result.HasArabic);
+        Assert.True(englishOnly.LineCount > 1);
+        Assert.True(arabicOnly.LineCount > 1);
+        Assert.Equal(englishOnly.LineCount + arabicOnly.LineCount, result.LineCount);
+
+        string[] rawLines = result.RawEngineOutput.Split('\n');
+        string[] displayLines = result.DisplayText.Split('\n');
+        Assert.Equal(result.LineCount, rawLines.Length);
+        Assert.Equal(result.LineCount, displayLines.Length);
+
+        // English lines stay wrapped exactly as computed and are never shaped or isolated.
+        for (int i = 0; i < englishOnly.LineCount; i++)
+        {
+            Assert.Equal(result.Lines[i], rawLines[i]);
+            Assert.Equal(rawLines[i], displayLines[i]);
+            Assert.DoesNotContain(rawLines[i], IsArabicRangeChar);
+            Assert.True(UiLengthGuard.CountVisibleGlyphChars(rawLines[i]) <= width);
+        }
+
+        Assert.Equal(english, string.Join(' ', rawLines.Take(englishOnly.LineCount)));
+
+        // Arabic lines are shaped to Presentation Forms with no directional marks in RawEngineOutput,
+        // while DisplayText isolates Arabic clusters with LRM.
+        string[] arabicRaw = rawLines.Skip(englishOnly.LineCount).ToArray();
+        string[] arabicDisplay = displayLines.Skip(englishOnly.LineCount).ToArray();
+        Assert.True(ContainsPresentationFormB(string.Join('\n', arabicRaw)));
+        foreach (string line in arabicRaw)
+        {
+            Assert.DoesNotContain(Lrm, line);
+            Assert.DoesNotContain(Lro, line);
+            Assert.DoesNotContain(Pdf, line);
+        }
+
+        foreach (string line in arabicDisplay)
+        {
+            Assert.Contains(Lrm, line);
+            Assert.DoesNotContain(Lro, line);
+            Assert.DoesNotContain(Pdf, line);
+        }
+
+        Assert.Equal(result.RawEngineOutput, result.DisplayText.Replace(Lrm.ToString(), "", StringComparison.Ordinal));
+        Assert.DoesNotContain(Lrm, result.RawEngineOutput);
+        Assert.DoesNotContain(Lro, result.RawEngineOutput);
+        Assert.DoesNotContain(Pdf, result.RawEngineOutput);
+        Assert.Equal(arabicOnly.RawEngineOutput, string.Join('\n', arabicRaw));
+    }
+
     private static bool IsArabicRangeChar(char ch) =>
         ch is (>= '\u0600' and <= '\u06FF')
             or (>= '\u0750' and <= '\u077F')

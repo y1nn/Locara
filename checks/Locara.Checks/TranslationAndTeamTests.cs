@@ -461,7 +461,7 @@ public sealed class TranslationAndTeamTests
         Assert.Equal("ابدأ", anthropicResult["u1"]);
         Assert.Equal(new TokenUsage(90, 30, 120), anthropicProvider!.LastTokens);
 
-        var error = await Assert.ThrowsAsync<HttpRequestException>(() =>
+        var error = await Assert.ThrowsAnyAsync<HttpRequestException>(() =>
             TestHelpers.CallLoopback(429, """{"error":{"message":"Quota exceeded for model"}}""", url =>
                 new ApiProvider(new("openai-compatible", "fixture", "k", url)).Translate([probeUnit], new Dictionary<string, string>(), default)));
         Assert.Contains("Quota exceeded for model", error.Message, StringComparison.Ordinal);

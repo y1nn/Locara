@@ -20,8 +20,9 @@ public partial class MainWindow
     {
         if (TargetLanguageSlotBorder == null || TargetLanguageSlotSelector == null) return;
         currentTargetLanguageSlots = slots is { Count: > 0 } ? slots : [TargetLanguageSlot.DefaultOriginal];
+        var resolution = ProjectService.ResolveTargetLanguageSlot(currentTargetLanguageSlots, savedSlot);
 
-        if (currentTargetLanguageSlots.Count <= 1)
+        if (currentTargetLanguageSlots.Count <= 1 && !resolution.SavedSlotUnavailable)
         {
             TargetLanguageSlotBorder.Visibility = Visibility.Collapsed;
             return;
@@ -29,24 +30,19 @@ public partial class MainWindow
 
         TargetLanguageSlotBorder.Visibility = Visibility.Visible;
         updatingTargetLanguageSlot = true;
-        TargetLanguageSlot? selected = null;
         try
         {
             TargetLanguageSlotSelector.ItemsSource = currentTargetLanguageSlots;
-            string saved = (savedSlot ?? "").Trim();
-            if (saved.Length > 0)
-            {
-                selected = currentTargetLanguageSlots.FirstOrDefault(s =>
-                        !s.IsDefault && string.Equals(s.LocaleCode, saved, StringComparison.OrdinalIgnoreCase))
-                    ?? currentTargetLanguageSlots.FirstOrDefault(s =>
-                        !s.IsDefault && TargetLanguageSlotService.LocalesMatch(s.LocaleCode, saved));
-            }
-            selected ??= currentTargetLanguageSlots[0];
-            TargetLanguageSlotSelector.SelectedItem = selected;
+            // Leave the default entry selectable so it can clear an unavailable saved preference.
+            TargetLanguageSlotSelector.SelectedItem = resolution.SavedSlotUnavailable ? null : resolution.EffectiveSlot;
         }
         finally { updatingTargetLanguageSlot = false; }
 
-        UpdateTargetLanguageSlotHint(selected);
+        if (resolution.SavedSlotUnavailable && TargetLanguageSlotHint != null)
+            TargetLanguageSlotHint.Text =
+                $"فتحة اللغة المحفوظة «{resolution.SavedSlot}» غير متاحة في المصدر أو الحزمة الحالية. يستخدم البناء اللغة الإنجليزية الأصلية (الوضع الافتراضي) حتى تختار فتحة متاحة أو تختار الوضع الافتراضي لإعادة الضبط.";
+        else
+            UpdateTargetLanguageSlotHint(resolution.EffectiveSlot);
     }
 
     private void UpdateTargetLanguageSlotHint(TargetLanguageSlot? slot)
@@ -78,7 +74,7 @@ public partial class MainWindow
         {
             using var project = new ProjectStore(projectPath);
             new ProjectSettings(project).TargetLanguageSlot = slot.LocaleCode;
-            UpdateTargetLanguageSlotHint(slot);
+            PopulateTargetLanguageSlotSelector(currentTargetLanguageSlots, slot.LocaleCode);
             Status.Text = slot.IsDefault
                 ? "سيستبدل البناء ملفات اللغة الإنجليزية الأصلية (الوضع الافتراضي)."
                 : $"سيُحقن التعريب في فتحة لغة «{slot.DisplayLabel}» مع إبقاء الإنجليزية الأصلية سليمة.";

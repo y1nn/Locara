@@ -4,6 +4,17 @@ namespace Locara.Core;
 
 public sealed partial class ProjectService
 {
+    /// <summary>
+    /// Marks <c>files.hash</c> rows whose resource was lazily skipped (secondary locale / auxiliary data) without
+    /// extraction. The prefix guarantees the stored value can never equal a real content hash, so the next scan
+    /// that makes the file eligible always extracts it even if its bytes are unchanged.
+    /// </summary>
+    private const string LazySkippedHashPrefix = "lazy:";
+
+    /// <summary>Resolves the physical disk path of a resource entry for folder sources and standalone single-file sources.</summary>
+    internal static string ResolveDiskPath(string sourcePath, string entryPath) =>
+        Directory.Exists(sourcePath) ? Path.Combine(sourcePath, entryPath) : sourcePath;
+
     public ScanResult Scan(string? password = null, CancellationToken cancellation = default)
     {
         string source = settings.Source;
@@ -85,6 +96,7 @@ public sealed partial class ProjectService
 
                 LocalizationProviderRegistry.TryGetByName(format.Name, out var provider);
                 bool streamedAccess = provider?.Metadata.UsesStreamedFileAccess == true && !input.IsArchive;
+                string diskPath = ResolveDiskPath(input.Path, resource.Path);
                 string hash;
                 byte[]? bytes = null;
                 if (streamedAccess)
@@ -96,10 +108,11 @@ public sealed partial class ProjectService
                     bytes = resource.Read(cancellation);
                     hash = Identity.Hash(bytes);
                 }
+                if (format is UnrealStringTableFormat && !input.IsArchive)
+                    hash = UnrealStringTableFormat.ComputePairFingerprint(diskPath, hash, cancellation);
                 var oldFile = previous.GetValueOrDefault(path);
                 if (!sameSource || oldFile.Hash != hash || oldFile.Format != format.Name)
                 {
-                    string diskPath = Directory.Exists(input.Path) ? Path.Combine(input.Path, resource.Path) : input.Path;
                     IReadOnlyList<TextSlot> slots = streamedAccess && provider != null
                         ? provider.ExtractFromDisk(diskPath, input.UnrealAesKey, d => advisories.Add(d), cancellation)
                         : Formats.Extract(profile, resource.Path, bytes!, format, settings.GetExtractionRule(path), rpgDataAtRoot,
@@ -128,6 +141,7 @@ public sealed partial class ProjectService
         foreach (var item in primaryCandidates)
             ProcessCandidate(item.Resource, item.Format, item.Path, allowLazyAuxiliary: false);
 
+        var classifications = new Dictionary<string, FileClassification>(StringComparer.Ordinal);
         bool earlyHasDedicatedLoc = false;
         if (auxiliaryCandidates.Count > 0)
         {
@@ -144,6 +158,7 @@ public sealed partial class ProjectService
                     || (change.Format is not UnityBundleFormat && earlyHasPrimaryPathLocale && LocaleClassifier.ExtractPathLocale(change.Path) is { } loc && !LocaleClassifier.IsEnglishLocaleCode(loc));
                 if (isSec) continue;
                 var q = TextQualityClassifier.ClassifyFile(change.Path, change.Slots.Select(s => (s.Locator, s.Source)).ToArray(), change.Format.Name);
+                classifications[change.Path] = q;
                 if (q.Verdict == FileQualityVerdict.Translatable || change.Format is UnityI2Format or StarTruckerCatalog)
                     pass1DedicatedHuman += q.HumanCount;
                 if (pass1DedicatedHuman >= DedicatedLocalizationMinHumanUnits) break;
@@ -193,6 +208,51 @@ public sealed partial class ProjectService
         cancellation.ThrowIfCancellationRequested();
         fileSelection = settings.LoadFileSelection(input.Package);
         var fileSelectionModes = settings.LoadFileSelectionModes(input.Package);
+
+        // Compute file & slot text-quality classifications outside the SQLite writer lock so large scans
+        // do not block concurrent readers/writers during CPU-intensive classification.
+        bool hasEnglishBundle = changes.Any(c => LocaleClassifier.IsEnglishLocaleCode(c.BundleLocale))
+            || seen.Any(p => p.EndsWith(".bundle", StringComparison.OrdinalIgnoreCase)
+                && (p.Contains("(en)", StringComparison.OrdinalIgnoreCase)
+                    || p.Contains("english", StringComparison.OrdinalIgnoreCase)));
+        bool hasPrimaryPathLocale = seen.Any(p => LocaleClassifier.IsPrimaryLocaleSource(p));
+
+        var changedPaths = new HashSet<string>(changes.Count, StringComparer.Ordinal);
+        int changedDedicatedHumanUnits = 0;
+        var humanOnlyTechnicalByPath = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var change in changes)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            changedPaths.Add(change.Path);
+            if (!classifications.TryGetValue(change.Path, out var quality))
+            {
+                quality = TextQualityClassifier.ClassifyFile(
+                    change.Path,
+                    change.Slots.Select(s => (s.Locator, s.Source)).ToArray(),
+                    change.Format.Name);
+                classifications[change.Path] = quality;
+            }
+            if (LocaleClassifier.IsDedicatedLocalizationResource(change.Path, change.Format.Name))
+            {
+                bool isSecondary = (change.Format is UnityBundleFormat && hasEnglishBundle && change.BundleLocale != null && !LocaleClassifier.IsEnglishLocaleCode(change.BundleLocale))
+                    || (change.Format is not UnityBundleFormat && hasPrimaryPathLocale && LocaleClassifier.ExtractPathLocale(change.Path) is { } loc && !LocaleClassifier.IsEnglishLocaleCode(loc));
+                if (!isSecondary && (quality.Verdict == FileQualityVerdict.Translatable || change.Format is UnityI2Format or StarTruckerCatalog))
+                    changedDedicatedHumanUnits += quality.HumanCount;
+            }
+            if (fileSelectionModes.TryGetValue(change.Path, out string? preMode)
+                && string.Equals(preMode, "human", StringComparison.OrdinalIgnoreCase))
+            {
+                var technicalLocators = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var slot in change.Slots)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    if (TextQualityClassifier.ClassifyEntry(slot.Locator, slot.Source, change.Format.Name) == StringQuality.Technical)
+                        technicalLocators.Add(slot.Locator);
+                }
+                humanOnlyTechnicalByPath[change.Path] = technicalLocators;
+            }
+        }
+
         store.Execute("BEGIN IMMEDIATE");
         try
         {
@@ -205,31 +265,7 @@ public sealed partial class ProjectService
                 store.Execute("UPDATE files SET active=0 WHERE path=$p; UPDATE units SET active=0 WHERE path=$p", ("$p", path));
             }
 
-            bool hasEnglishBundle = changes.Any(c => LocaleClassifier.IsEnglishLocaleCode(c.BundleLocale))
-                || seen.Any(p => p.EndsWith(".bundle", StringComparison.OrdinalIgnoreCase)
-                    && (p.Contains("(en)", StringComparison.OrdinalIgnoreCase)
-                        || p.Contains("english", StringComparison.OrdinalIgnoreCase)));
-            bool hasPrimaryPathLocale = seen.Any(p => LocaleClassifier.IsPrimaryLocaleSource(p));
-
-            var classifications = new Dictionary<string, FileClassification>(changes.Count, StringComparer.Ordinal);
-            foreach (var change in changes)
-                classifications[change.Path] = TextQualityClassifier.ClassifyFile(
-                    change.Path,
-                    change.Slots.Select(s => (s.Locator, s.Source)).ToArray(),
-                    change.Format.Name);
-
-            int primaryDedicatedHumanUnits = 0;
-            var changedPaths = new HashSet<string>(changes.Select(c => c.Path), StringComparer.Ordinal);
-            foreach (var change in changes)
-            {
-                if (!LocaleClassifier.IsDedicatedLocalizationResource(change.Path, change.Format.Name)) continue;
-                bool isSecondary = (change.Format is UnityBundleFormat && hasEnglishBundle && change.BundleLocale != null && !LocaleClassifier.IsEnglishLocaleCode(change.BundleLocale))
-                    || (change.Format is not UnityBundleFormat && hasPrimaryPathLocale && LocaleClassifier.ExtractPathLocale(change.Path) is { } loc && !LocaleClassifier.IsEnglishLocaleCode(loc));
-                if (isSecondary) continue;
-                var q = classifications[change.Path];
-                if (q.Verdict == FileQualityVerdict.Translatable || change.Format is UnityI2Format or StarTruckerCatalog)
-                    primaryDedicatedHumanUnits += q.HumanCount;
-            }
+            int primaryDedicatedHumanUnits = changedDedicatedHumanUnits;
             if (primaryDedicatedHumanUnits < DedicatedLocalizationMinHumanUnits)
             {
                 foreach (var (prevPath, prevInfo) in previous)
@@ -256,7 +292,7 @@ public sealed partial class ProjectService
                 store.Execute("""
                     INSERT INTO files(path,hash,format,snapshot) VALUES($p,$h,$f,X'')
                     ON CONFLICT(path) DO UPDATE SET hash=$h,format=$f,snapshot=X'',active=1
-                    """, ("$p", lazy.Path), ("$h", lazy.Hash), ("$f", lazy.FormatName));
+                    """, ("$p", lazy.Path), ("$h", LazySkippedHashPrefix + lazy.Hash), ("$f", lazy.FormatName));
                 advisories.Add(new(lazy.Path,
                     $"ملف لغة أخرى ({lazy.Locale}) — استُبعد تلقائياً للاكتفاء باللغة الإنجليزية وتوفير رصيدك؛ يمكنك تفعيله من تبويب «الملفات»."));
             }
@@ -268,7 +304,7 @@ public sealed partial class ProjectService
                 store.Execute("""
                     INSERT INTO files(path,hash,format,snapshot) VALUES($p,$h,$f,X'')
                     ON CONFLICT(path) DO UPDATE SET hash=$h,format=$f,snapshot=X'',active=1
-                    """, ("$p", lazyAux.Path), ("$h", lazyAux.Hash), ("$f", lazyAux.FormatName));
+                    """, ("$p", lazyAux.Path), ("$h", LazySkippedHashPrefix + lazyAux.Hash), ("$f", lazyAux.FormatName));
             }
             if (lazySkippedAuxiliary.Count > 0)
             {
@@ -355,6 +391,9 @@ public sealed partial class ProjectService
                 bool humanOnly = included
                     && fileSelectionModes.TryGetValue(change.Path, out string? mode)
                     && string.Equals(mode, "human", StringComparison.OrdinalIgnoreCase);
+                HashSet<string>? technicalLocators = humanOnly
+                    ? humanOnlyTechnicalByPath.GetValueOrDefault(change.Path)
+                    : null;
                 string unitScope = scope.Length == 0 ? change.Path : scope + "\n" + change.Path;
                 var matched = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var slot in change.Slots)
@@ -376,7 +415,8 @@ public sealed partial class ProjectService
                         ? 2
                         : (!humanOnly
                             || (oldUnit != null && (oldUnit.Target.Length > 0 || oldUnit.Status != "pending"))
-                            || TextQualityClassifier.ClassifyEntry(slot.Locator, slot.Source, change.Format.Name) != StringQuality.Technical)
+                            || technicalLocators == null
+                            || !technicalLocators.Contains(slot.Locator))
                             ? 1
                             : 2;
                     StoreSlot(id, change.Path, slot, oldUnit, profile.Name, ambiguous, slotActive);
@@ -661,8 +701,8 @@ public sealed partial class ProjectService
                 if (included)
                 {
                     bool wasLazySkipped = store.Query(
-                        "SELECT EXISTS(SELECT 1 FROM files WHERE path=$p AND active=1) AND NOT EXISTS(SELECT 1 FROM units WHERE path=$p AND active IN (1, 2))",
-                        r => r.GetBoolean(0), ("$p", path)).Single();
+                        "SELECT EXISTS(SELECT 1 FROM files WHERE path=$p AND active=1 AND hash LIKE $lazy || '%') OR (EXISTS(SELECT 1 FROM files WHERE path=$p AND active=1) AND NOT EXISTS(SELECT 1 FROM units WHERE path=$p AND active IN (1, 2)))",
+                        r => r.GetBoolean(0), ("$p", path), ("$lazy", LazySkippedHashPrefix)).Single();
                     if (wasLazySkipped)
                     {
                         store.Execute("UPDATE files SET hash='' WHERE path=$p", ("$p", path));

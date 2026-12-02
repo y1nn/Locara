@@ -607,7 +607,6 @@ public partial class MainWindow
         var settings = ReadInlineTeamSettings(reviewDrafts);
         var profiles = BuildProviderProfiles(options);
         string search = Search.Text, filter = ReviewStatus;
-        ContentCategory selectedCats = ReadSelectedContentCategories();
         ContentCategory editorCategory = ReadEditorCategoryFilter();
         HashSet<string>? editorFilterIds = CaptureEditorUnitIdFilter(filter);
 
@@ -621,15 +620,13 @@ public partial class MainWindow
                 var projSettings = new ProjectSettings(project);
                 projSettings.UseSharedMemoryPrefill = persistSharedPrefill;
                 string engine = projSettings.ScannedEngine;
+                var runner = new TranslationRunner(project);
                 var team = new TranslationTeam(project);
                 List<Unit> rows = reviewDrafts
-                    ? project.Units(limit: -1, status: "review")
+                    ? TranslationRunner.FilterUnitsByProjectCategories(project, project.Units(limit: -1, status: "review"))
                     : editorScope
                         ? project.FilteredUnits(search, filter, editorFilterIds, editorCategory, engine, offset: 0, limit: -1)
-                        : project.Units(limit: -1, status: "pending");
-
-                if (!editorScope && selectedCats != ContentCategory.All)
-                    rows = ContentCategoryClassifier.Filter(rows, selectedCats, engine);
+                        : runner.ResolveProjectPendingUnits();
 
                 SharedMemoryPrefillResult? prefill = null;
                 if (useSharedPrefill && rows.Any(r => r.Status == "pending"))
@@ -640,9 +637,7 @@ public partial class MainWindow
                     {
                         rows = editorScope
                             ? project.FilteredUnits(search, filter, editorFilterIds, editorCategory, engine, offset: 0, limit: -1)
-                            : project.Units(limit: -1, status: "pending");
-                        if (!editorScope && selectedCats != ContentCategory.All)
-                            rows = ContentCategoryClassifier.Filter(rows, selectedCats, engine);
+                            : runner.ResolveProjectPendingUnits();
                     }
                 }
 
