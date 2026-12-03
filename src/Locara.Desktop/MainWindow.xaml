@@ -595,7 +595,8 @@
           <WrapPanel>
            <Button x:Name="ResumeTeamPrimary" Content="استأنف الجلسة المحفوظة" Click="ResumeTeamQuick" Style="{StaticResource PrimaryButtonStyle}" Visibility="Collapsed"/>
            <Button x:Name="StartTranslationPrimary" Content="تشغيل البوتات الآن" Click="StartUnifiedTranslation" Style="{StaticResource PrimaryButtonStyle}"/>
-           <Button Content="تجربة 3 نصوص" Click="TranslateSample"/>
+           <Button Content="تجربة 3 نصوص" Click="PreviewBotSampleClick"/>
+           <Button x:Name="ScoutLoreButton" Content="استكشاف العالم والمصطلحات" Click="ScoutLoreOnlyClick" ToolTip="تحليل سريع بطلب واحد لبناء بطاقة العالم واكتشاف المصطلحات قبل بدء الترجمة"/>
            <Button x:Name="ApproveTeamDraftsButton" Content="اعتماد المسودات السليمة" Click="ApproveAllDrafts" Visibility="Collapsed"/>
            <Button Content="مراجعة الملفات المشمولة" Click="GoFiles" Style="{StaticResource GhostButtonStyle}"/>
           </WrapPanel>
@@ -842,8 +843,23 @@
          <StackPanel x:Name="BotLoreSubPanel" Visibility="Collapsed">
           <Border Style="{StaticResource SubtleCardBorderStyle}" Margin="0,0,0,10">
            <StackPanel>
-            <TextBlock Text="بطاقة عالم اللعبة والشخصيات (من بوت الكشّاف)" FontWeight="Bold" FontSize="13.5" Foreground="{DynamicResource AccentIndicator}" Margin="0,0,0,4"/>
-            <TextBlock x:Name="WorldBriefText" Text="تُبنى بطاقة عالم اللعبة تلقائياً عند بدء تشغيل البوتات لتوحيد النبرة وأسماء الشخصيات عبر كل المشاهد." FontSize="12.5" Foreground="{DynamicResource TextPrimary}" TextWrapping="Wrap"/>
+            <Grid Margin="0,0,0,6">
+             <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+             </Grid.ColumnDefinitions>
+             <TextBlock Grid.Column="0" Text="بطاقة عالم اللعبة والشخصيات (توجّه جميع البوتات)" FontWeight="Bold" FontSize="13.5" Foreground="{DynamicResource AccentIndicator}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+             <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+              <ComboBox x:Name="PlayerAddressSelector" SelectedIndex="0" SelectedValuePath="Tag" SelectionChanged="PlayerAddressChanged" MinWidth="225" Padding="8,4" FontSize="12" Margin="0,0,6,0" ToolTip="أسلوب مخاطبة اللاعب الافتراضي عند غياب قرينة جنس في النص الإنجليزي">
+               <ComboBoxItem Content="مخاطبة اللاعب: مذكر افتراضي (أنتَ)" Tag="masculine"/>
+               <ComboBoxItem Content="مخاطبة اللاعب: مؤنث (أنتِ)" Tag="feminine"/>
+               <ComboBoxItem Content="مخاطبة اللاعب: محايد / جمع" Tag="neutral"/>
+              </ComboBox>
+              <Button x:Name="SaveWorldBriefBtn" Content="حفظ البطاقة" Click="SaveWorldBriefClick" Padding="10,4" FontSize="12" Margin="0"/>
+             </WrapPanel>
+            </Grid>
+            <TextBox x:Name="WorldBriefText" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="62" MaxHeight="130" VerticalScrollBarVisibility="Auto" FontSize="12.5" TextChanged="WorldBriefTextChanged"/>
+            <TextBlock x:Name="WorldBriefEmptyHint" Text="تُبنى بطاقة عالم اللعبة تلقائياً عند الاستكشاف أو بدء البوتات، ويمكنك كتابتها أو تعديلها يدوياً هنا لتوحيد النبرة وأسماء الشخصيات." FontSize="11.5" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
            </StackPanel>
           </Border>
 
@@ -870,9 +886,9 @@
                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                  <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0">
                   <WrapPanel>
-                   <TextBlock Text="{Binding Source}" FlowDirection="LeftToRight" FontWeight="SemiBold" Margin="0,0,8,0"/>
-                   <TextBlock Text="←" Foreground="{DynamicResource TextMuted}" Margin="0,0,8,0"/>
-                   <TextBlock Text="{Binding Target}" FontWeight="SemiBold" Foreground="{DynamicResource AccentIndicator}" Margin="0,0,8,0"/>
+                   <TextBlock Text="{Binding Source}" FlowDirection="LeftToRight" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                   <TextBlock Text="←" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                   <TextBox Text="{Binding Target, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanMutate}" MinWidth="115" Padding="6,2" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
                    <TextBlock Text="{Binding OriginLabel}" FontSize="10.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
                   </WrapPanel>
                  </StackPanel>
@@ -948,8 +964,19 @@
        <RowDefinition Height="*"/>
       </Grid.RowDefinitions>
 
-      <!-- Top Action Strips (Drafts + Glossary Consistency Audit) -->
+      <!-- Top Action Strips (Read-Only Run Banner + Drafts + Glossary Consistency + Length + Bot Notes) -->
       <StackPanel Grid.Row="0">
+       <Border x:Name="EditorReadOnlyRunBanner" Background="{DynamicResource AccentSoft}" BorderBrush="{DynamicResource AccentIndicator}" BorderThickness="1" CornerRadius="9" Padding="14,9" Margin="0,0,0,10" Visibility="Collapsed">
+        <Grid>
+         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+         <TextBlock Grid.Column="0" Text="وضع القراءة والمعاينة الحية نشط أثناء عمل البوتات — يمكنك تصفّح الصفوف وفحص المعاينة والسياق بحرية." FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"/>
+         <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+          <Button Content="تحديث الصفوف ↻" Click="RefreshEditorWhileRunningClick" Padding="10,4" FontSize="12"/>
+          <Button Content="العودة لغرفة البوتات" Click="GoTranslation" Style="{StaticResource GhostButtonStyle}" Padding="10,4" FontSize="12" Margin="0"/>
+         </WrapPanel>
+        </Grid>
+       </Border>
+
        <Border x:Name="DraftsActionPanel" Background="{DynamicResource WarningBg}" BorderBrush="{DynamicResource WarningFg}" BorderThickness="1" CornerRadius="9" Padding="14,10" Margin="0,0,0,10" Visibility="Collapsed">
         <Grid>
          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -993,6 +1020,21 @@
          </WrapPanel>
         </Grid>
        </Border>
+
+       <Border x:Name="BotNotesAuditBanner" Background="{DynamicResource WarningBg}" BorderBrush="{DynamicResource WarningFg}" BorderThickness="1" CornerRadius="9" Padding="14,10" Margin="0,0,0,10" Visibility="Collapsed">
+        <Grid>
+         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+          <TextBlock x:Name="BotNotesAuditBannerTitle" FontWeight="Bold" Foreground="{DynamicResource WarningFg}" TextWrapping="Wrap"/>
+          <TextBlock x:Name="BotNotesAuditBannerDetail" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+         </StackPanel>
+         <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+          <Button x:Name="EditorApplyBotNotesBtn" Content="تطبيق مقترحات المدقق السليمة" Click="ApplyValidBotNoteSuggestionsClick" Visibility="Collapsed"/>
+          <Button x:Name="EditorRetryBotNotesBtn" Content="إعادة محاولة الملاحظات فقط بالبوت" Click="RetryBotNotesWithAiClick"/>
+          <Button Content="إنهاء الفلتر" Click="ExitBotNotesFilterClick" Style="{StaticResource GhostButtonStyle}" Margin="0"/>
+         </WrapPanel>
+        </Grid>
+       </Border>
       </StackPanel>
 
       <!-- Clean Search, Status Chips & Toolbar -->
@@ -1014,6 +1056,7 @@
           <ComboBoxItem Content="التعارضات" Tag="conflict"/>
           <ComboBoxItem Content="مخالفات المعجم" Tag="glossary"/>
            <ComboBoxItem Content="تحذيرات الطول" Tag="length"/>
+           <ComboBoxItem Content="ملاحظات المدقق" Tag="bot-notes"/>
          </ComboBox>
 
          <RadioButton x:Name="EditorChipAll" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Padding="9,4" Margin="0,2,4,2" FontSize="12" Tag="" IsChecked="True" Click="EditorFilterChipClick" Content="الكل"/>
@@ -1023,6 +1066,7 @@
          <RadioButton x:Name="EditorChipApproved" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Padding="9,4" Margin="0,2,4,2" FontSize="12" Tag="approved" Click="EditorFilterChipClick" Content="معتمدة"/>
          <RadioButton x:Name="EditorChipGlossary" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Padding="9,4" Margin="0,2,4,2" FontSize="12" Tag="glossary" Click="EditorFilterChipClick" Content="مخالفات المعجم" Visibility="Collapsed"/>
          <RadioButton x:Name="EditorChipLength" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Padding="9,4" Margin="0,2,4,2" FontSize="12" Tag="length" Click="EditorFilterChipClick" Content="تحذيرات الطول" Visibility="Collapsed"/>
+         <RadioButton x:Name="EditorChipBotNotes" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Padding="9,4" Margin="0,2,4,2" FontSize="12" Tag="bot-notes" Click="EditorFilterChipClick" Content="ملاحظات المدقق" Visibility="Collapsed"/>
          <ComboBox x:Name="EditorCategoryFilter" Width="138" SelectedIndex="0" SelectedValuePath="Tag" SelectionChanged="ChangeEditorCategoryFilter" Padding="8,4" FontSize="12" Margin="0,2,4,2" AutomationProperties.Name="فلتر فئة النص" ToolTip="تصفية السطور حسب فئة المحتوى">
           <ComboBoxItem Content="كل الفئات" Tag="all"/>
           <ComboBoxItem Content="القصة والحوارات" Tag="dialogue"/>
@@ -1039,7 +1083,7 @@
          <Button x:Name="EditorPrevBtn" Content="◀ السابق" Click="Previous" IsEnabled="False" Padding="8,4" FontSize="11.5" Margin="0,0,4,0"/>
          <Button x:Name="EditorNextBtn" Content="التالي ▶" Click="Next" IsEnabled="False" Padding="8,4" FontSize="11.5" Margin="0,0,4,0"/>
          <Button x:Name="EditorTrial" Content="جرّب اللعبة" Click="TryGame" Visibility="Collapsed" Padding="8,4" FontSize="11.5" Margin="0,0,4,0"/>
-         <Menu VerticalAlignment="Center">
+         <Menu x:Name="EditorToolsMenu" VerticalAlignment="Center">
           <MenuItem Header="أدوات المحرّر ▾" Padding="8,5" FontSize="12">
            <MenuItem Header="فحص اتّساق المعجم اليدوي" Click="RunGlossaryAuditClick"/>
            <MenuItem Header="ترجمة الصفوف المحددة" Click="TranslateSelected"/>
@@ -1193,7 +1237,7 @@
           </Border>
 
           <!-- Primary & Quick Translation Actions -->
-          <WrapPanel Margin="0,8,0,10">
+          <WrapPanel x:Name="InspectorEditActionsPanel" Margin="0,8,0,10">
            <Button Content="اعتماد السطر ✓" Click="ApproveAndAdvanceClick" Style="{StaticResource PrimaryButtonStyle}" Padding="13,7" Margin="0,0,6,4"/>
            <Button Content="إعادة ترجمة بالبوت" Click="Retranslate" Padding="10,7" Margin="0,0,6,4"/>
            <Button Content="ذاكرة الترجمة" Click="SuggestMemory" Padding="10,7" Margin="0,0,0,4"/>
@@ -1271,7 +1315,7 @@
            </ItemsControl>
 
            <!-- Inline Quick Glossary Pin -->
-           <Border Style="{StaticResource SubtleCardBorderStyle}" Margin="0,8,0,0" Padding="11,9">
+           <Border x:Name="InspectorQuickGlossaryCard" Style="{StaticResource SubtleCardBorderStyle}" Margin="0,8,0,0" Padding="11,9">
             <StackPanel>
              <TextBlock Text="تثبيت مصطلح سريع في المعجم" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,6"/>
              <Grid>

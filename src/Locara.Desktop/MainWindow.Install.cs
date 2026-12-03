@@ -1,6 +1,6 @@
 using System.IO;
 using System.Windows;
-using System.Windows.Media;
+using System.Windows.Controls;
 using Locara.Core;
 
 namespace Locara.Desktop;
@@ -17,6 +17,7 @@ public partial class MainWindow
         int request = ++directInstallRefreshRequest;
         if (projectPath == null)
         {
+            if (NavPackages != null) NavPackages.Tag = "";
             DirectInstallStatusTitle.Text = "الحالة: لا يوجد مشروع مفتوح";
             DirectInstallStatusDetail.Text = "";
             DirectRestoreButton.Visibility = Visibility.Collapsed;
@@ -33,13 +34,14 @@ public partial class MainWindow
         RefreshQaGate();
         var result = await Task.Run(() =>
         {
+            InPlaceInstallInspection? inspection = null;
             try
             {
                 using var project = new ProjectStore(path);
                 var projSettings = new ProjectSettings(project);
                 string destination = "";
                 try { destination = PackageInstaller.ResolveInstallDestination(project); } catch { }
-                var state = PackageInstaller.GetInPlaceStatus(project);
+                inspection = PackageInstaller.InspectInPlaceStatus(project);
                 string engine = projSettings.ScannedEngine;
                 var svc = new ProjectService(project);
                 var (hasActivePot, siblingPos) = svc.GetGettextPoStatus();
@@ -52,16 +54,17 @@ public partial class MainWindow
                     : null;
                 bool includeRtlPlugin = projSettings.IncludeClassicUnityRtlPlugin;
                 bool gameMakerShape = projSettings.GameMakerShapeArabic;
-                return (Destination: destination, State: state, Engine: engine, HasActivePot: hasActivePot, SiblingPos: siblingPos, SavedPoTarget: savedPoTarget, LanguageSlots: languageSlots, SavedLanguageSlot: savedLanguageSlot, RtlPlugin: rtlInspection, IncludeRtlPlugin: includeRtlPlugin, GameMakerShape: gameMakerShape, Error: (string?)null);
+                return (Destination: destination, Inspection: (InPlaceInstallInspection?)inspection, Engine: engine, HasActivePot: hasActivePot, SiblingPos: siblingPos, SavedPoTarget: savedPoTarget, LanguageSlots: languageSlots, SavedLanguageSlot: savedLanguageSlot, RtlPlugin: rtlInspection, IncludeRtlPlugin: includeRtlPlugin, GameMakerShape: gameMakerShape, Error: (string?)null);
             }
             catch (Exception error)
             {
-                return (Destination: "", State: (InPlaceInstallState?)null, Engine: "", HasActivePot: false, SiblingPos: new List<string>(), SavedPoTarget: "", LanguageSlots: (IReadOnlyList<TargetLanguageSlot>)[TargetLanguageSlot.DefaultOriginal], SavedLanguageSlot: "", RtlPlugin: (UnityRtlPluginInspection?)null, IncludeRtlPlugin: false, GameMakerShape: false, Error: (string?)error.Message);
+                return (Destination: "", Inspection: inspection, Engine: "", HasActivePot: false, SiblingPos: new List<string>(), SavedPoTarget: "", LanguageSlots: (IReadOnlyList<TargetLanguageSlot>)[TargetLanguageSlot.DefaultOriginal], SavedLanguageSlot: "", RtlPlugin: (UnityRtlPluginInspection?)null, IncludeRtlPlugin: false, GameMakerShape: false, Error: (string?)error.Message);
             }
         });
 
         if (!IsLoaded || request != directInstallRefreshRequest || projectPath != path) return;
-        var (destination, state, engine, hasActivePot, siblingPos, savedPoTarget, languageSlots, savedLanguageSlot, rtlPlugin, includeRtlPlugin, gameMakerShape, error) = result;
+        var (destination, inspection, engine, hasActivePot, siblingPos, savedPoTarget, languageSlots, savedLanguageSlot, rtlPlugin, includeRtlPlugin, gameMakerShape, error) = result;
+        var state = inspection?.State;
         bool showUnityTmp = engine.Equals("unity", StringComparison.OrdinalIgnoreCase);
         ApplyGameMakerSettingsUi(engine, gameMakerShape);
         UnityTmpSettingsBorder.Visibility = showUnityTmp ? Visibility.Visible : Visibility.Collapsed;
@@ -70,16 +73,22 @@ public partial class MainWindow
         PopulateGettextPoTargetSelector(hasActivePot, siblingPos, savedPoTarget);
         if (NavPackages != null)
         {
-            NavPackages.Tag = state != null && !state.ModifiedExternally ? "مثبّت ✓"
-                : state is { ModifiedExternally: true } ? "تحديث !" : "";
+            NavPackages.Tag = inspection?.Health switch
+            {
+                InPlaceInstallHealth.RecoveryRequired => "استعادة !",
+                InPlaceInstallHealth.ModifiedExternally => "تحديث !",
+                InPlaceInstallHealth.Installed => "مثبّت ✓",
+                _ => ""
+            };
         }
-        if (error != null)
+        bool needsRecovery = inspection?.Health == InPlaceInstallHealth.RecoveryRequired;
+        if (needsRecovery || error != null)
         {
-            DirectInstallStatusBorder.Background = ResBrush("WarningBg");
-            DirectInstallStatusBorder.BorderBrush = ResBrush("WarningFg");
-            DirectInstallStatusTitle.Foreground = ResBrush("WarningFg");
-            DirectInstallStatusTitle.Text = "تعذّر فحص حالة التثبيت";
-            DirectInstallStatusDetail.Text = error;
+            DirectInstallStatusBorder.SetResourceReference(Border.BackgroundProperty, "WarningBg");
+            DirectInstallStatusBorder.SetResourceReference(Border.BorderBrushProperty, "WarningFg");
+            DirectInstallStatusTitle.SetResourceReference(TextBlock.ForegroundProperty, "WarningFg");
+            DirectInstallStatusTitle.Text = needsRecovery ? "يلزم استعادة سجل التثبيت" : "تعذّر فحص حالة التثبيت";
+            DirectInstallStatusDetail.Text = needsRecovery ? inspection!.Diagnostic : error;
             DirectRestoreButton.Visibility = Visibility.Collapsed;
             AcceptGameUpdateButton.Visibility = Visibility.Collapsed;
             return;
@@ -87,9 +96,9 @@ public partial class MainWindow
 
         if (state == null)
         {
-            DirectInstallStatusBorder.Background = ResBrush("BgElevated");
-            DirectInstallStatusBorder.BorderBrush = ResBrush("BorderSubtle");
-            DirectInstallStatusTitle.Foreground = ResBrush("TextPrimary");
+            DirectInstallStatusBorder.SetResourceReference(Border.BackgroundProperty, "BgElevated");
+            DirectInstallStatusBorder.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
+            DirectInstallStatusTitle.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
             DirectInstallStatusTitle.Text = "الحالة: اللعبة على ملفاتها الأصلية";
             string engineLabel = string.IsNullOrWhiteSpace(engine) ? "" : $" · المحرك: {engine}";
             DirectInstallStatusDetail.Text = string.IsNullOrWhiteSpace(destination)
@@ -101,9 +110,9 @@ public partial class MainWindow
         }
         else if (state.ModifiedExternally)
         {
-            DirectInstallStatusBorder.Background = ResBrush("WarningBg");
-            DirectInstallStatusBorder.BorderBrush = ResBrush("WarningFg");
-            DirectInstallStatusTitle.Foreground = ResBrush("WarningFg");
+            DirectInstallStatusBorder.SetResourceReference(Border.BackgroundProperty, "WarningBg");
+            DirectInstallStatusBorder.SetResourceReference(Border.BorderBrushProperty, "WarningFg");
+            DirectInstallStatusTitle.SetResourceReference(TextBlock.ForegroundProperty, "WarningFg");
             DirectInstallStatusTitle.Text = $"تنبيه: تغيّرت {state.ModifiedCount} ملفات داخل اللعبة خارجياً (تحديث رسمي للعبة)";
             DirectInstallStatusDetail.Text =
                 $"المسار: {state.Destination}\n" +
@@ -114,9 +123,9 @@ public partial class MainWindow
         }
         else
         {
-            DirectInstallStatusBorder.Background = ResBrush("SuccessBg");
-            DirectInstallStatusBorder.BorderBrush = ResBrush("SuccessFg");
-            DirectInstallStatusTitle.Foreground = ResBrush("SuccessFg");
+            DirectInstallStatusBorder.SetResourceReference(Border.BackgroundProperty, "SuccessBg");
+            DirectInstallStatusBorder.SetResourceReference(Border.BorderBrushProperty, "SuccessFg");
+            DirectInstallStatusTitle.SetResourceReference(TextBlock.ForegroundProperty, "SuccessFg");
             DirectInstallStatusTitle.Text = $"الحالة: التعريب مثبّت دائماً داخل اللعبة ({state.Files} ملفات)";
             string summaryLine = string.IsNullOrWhiteSpace(state.Summary) ? "" : $"\n{state.Summary}";
             string localTime = state.InstalledAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
@@ -178,7 +187,7 @@ public partial class MainWindow
             UnityRtlPluginStatus.BepInExMissing or UnityRtlPluginStatus.ModifiedExternally => "WarningFg",
             _ => "TextMuted"
         };
-        UnityRtlPluginStatusBadge.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, badgeKey);
+        UnityRtlPluginStatusBadge.SetResourceReference(TextBlock.ForegroundProperty, badgeKey);
         UnityRtlPluginDetailText.Text = inspection.Guidance;
 
         bool canInstall = !string.IsNullOrWhiteSpace(destination)
@@ -316,13 +325,13 @@ public partial class MainWindow
     {
         if (projectPath == null) return true;
         string path = projectPath;
-        InPlaceInstallState? state;
+        InPlaceInstallInspection inspection;
         try
         {
-            state = await Task.Run(() =>
+            inspection = await Task.Run(() =>
             {
                 using var project = new ProjectStore(path);
-                return PackageInstaller.GetInPlaceStatus(project);
+                return PackageInstaller.InspectInPlaceStatus(project);
             });
         }
         catch (Exception error)
@@ -331,6 +340,12 @@ public partial class MainWindow
             return false;
         }
         if (!IsLoaded || projectPath != path) return false;
+        if (inspection.Health == InPlaceInstallHealth.RecoveryRequired)
+        {
+            MessageBox.Show(this, inspection.Diagnostic, "يلزم استعادة سجل التثبيت", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+        var state = inspection.State;
         if (state == null) return true;
         if (state.ModifiedExternally)
         {
@@ -364,7 +379,7 @@ public partial class MainWindow
             return await Task.Run(() =>
             {
                 using var project = new ProjectStore(path);
-                return PackageInstaller.GetInPlaceStatus(project) == null;
+                return PackageInstaller.InspectInPlaceStatus(project).Health is InPlaceInstallHealth.Absent or InPlaceInstallHealth.VerifiedRestored;
             });
         }
         catch (Exception error)
@@ -380,7 +395,7 @@ public partial class MainWindow
         string path = projectPath, password = ZipPassword.Password;
         if (!TrySyncSourceAdvancedSettings(path)) return;
 
-        (string Destination, string? Running, InPlaceInstallState? Existing, string Engine, string FontName, UnityArabicDisplayOptions UnityDisplay, string TargetLanguageSlot, PreBuildQaReport? Qa) precheck;
+        (string Destination, string? Running, InPlaceInstallInspection Existing, string Engine, string FontName, UnityArabicDisplayOptions UnityDisplay, string TargetLanguageSlot, PreBuildQaReport? Qa) precheck;
         try
         {
             precheck = await Task.Run(() =>
@@ -389,7 +404,7 @@ public partial class MainWindow
                 var projSettings = new ProjectSettings(project);
                 string destination = PackageInstaller.ResolveInstallDestination(project);
                 string? running = PackageInstaller.FindRunningExecutableIn(destination);
-                var existing = PackageInstaller.GetInPlaceStatus(project);
+                var existing = PackageInstaller.InspectInPlaceStatus(project);
                 string engine = projSettings.ScannedEngine;
                 var font = projSettings.ResolveDisplayFont(CustomFontsDir);
                 var unityDisplay = projSettings.ResolveUnityDisplayOptions();
@@ -418,7 +433,13 @@ public partial class MainWindow
                 "أغلق اللعبة أولاً", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        if (precheck.Existing is { ModifiedExternally: true })
+        if (precheck.Existing.Health == InPlaceInstallHealth.RecoveryRequired)
+        {
+            MessageBox.Show(this, precheck.Existing.Diagnostic, "يلزم استعادة سجل التثبيت", MessageBoxButton.OK, MessageBoxImage.Warning);
+            RefreshDirectInstallStatus();
+            return;
+        }
+        if (precheck.Existing.Health == InPlaceInstallHealth.ModifiedExternally)
         {
             MessageBox.Show(this,
                 "تغيّرت ملفات اللعبة خارجياً بعد التثبيت السابق (مثل تحديث من Steam).\n" +
@@ -429,7 +450,7 @@ public partial class MainWindow
         }
 
         if (precheck.Qa != null) ApplyQaReport(precheck.Qa);
-        bool isUpdate = precheck.Existing != null;
+        bool isUpdate = precheck.Existing.Health == InPlaceInstallHealth.Installed;
         string heading = isUpdate ? "تأكيد تحديث التثبيت الدائم" : "تأكيد التثبيت النهائي داخل اللعبة";
         string actionDesc = isUpdate
             ? "سيستعيد Locara الملفات الأصلية تلقائياً ثم يعيد بناء الحزمة بأحدث ترجماتك وخطك المختار ويثبّتها مباشرة في اللعبة."
@@ -509,9 +530,9 @@ public partial class MainWindow
         });
     }
 
-    private void AcceptExternalGameUpdate(object sender, RoutedEventArgs e)
+    private async void AcceptExternalGameUpdate(object sender, RoutedEventArgs e)
     {
-        if (projectPath == null) return;
+        if (projectPath is not { } path || work != null) return;
         if (MessageBox.Show(this,
                 "سيُحذف سجل التثبيت القديم فقط (دون مساس بترجماتك المحفوظة في قاعدة البيانات) لتتمكن من إعادة فحص ملفات اللعبة المحدّثة وتثبيت الترجمة عليها من جديد.\nهل تريد المتابعة؟",
                 "اعتماد تحديث اللعبة الجديد", MessageBoxButton.YesNo,
@@ -520,8 +541,12 @@ public partial class MainWindow
 
         try
         {
-            using var project = new ProjectStore(projectPath);
-            PackageInstaller.ClearInPlaceRecord(project);
+            await Task.Run(() =>
+            {
+                using var project = new ProjectStore(path);
+                PackageInstaller.ClearInPlaceRecord(project);
+            });
+            if (!IsLoaded || projectPath != path) return;
             BuildLog.Text = "تم اعتماد التحديث الجديد. اذهب إلى تبويب «الملفات» واضغط «إعادة فحص» ثم أعد التثبيت الدائم.";
             Status.Text = "تم اعتماد تحديث اللعبة الجديد — أعد فحص الملفات الآن.";
             RefreshDirectInstallStatus();

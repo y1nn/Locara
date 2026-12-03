@@ -364,6 +364,7 @@ public static partial class AppSelfUpdater
         sb.Append(")\r\n");
         sb.Append("robocopy \"%SRC%\" \"%DST%\" /E /R:3 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul\r\n");
         sb.Append("if errorlevel 8 goto rollback\r\n");
+        sb.Append("if not exist \"%DST%\\%EXE%\" goto rollback\r\n");
         sb.Append("if exist \"%BAK%\" del /F /Q \"%BAK%\" >nul 2>&1\r\n");
         sb.Append("start \"\" /D \"%DST%\" \"%DST%\\%EXE%\"\r\n");
         sb.Append("if exist \"%SRC%\" rmdir /S /Q \"%SRC%\" >nul 2>&1\r\n");
@@ -374,6 +375,7 @@ public static partial class AppSelfUpdater
         sb.Append(":rollback\r\n");
         sb.Append("if exist \"%BAK%\" (\r\n");
         sb.Append("    copy /Y \"%BAK%\" \"%DST%\\%EXE%\" >nul\r\n");
+        sb.Append("    if errorlevel 1 goto end_fail\r\n");
         sb.Append("    del /F /Q \"%BAK%\" >nul 2>&1\r\n");
         sb.Append(")\r\n");
         sb.Append(":end_fail\r\n");

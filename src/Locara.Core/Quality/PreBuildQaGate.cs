@@ -90,9 +90,8 @@ public static class PreBuildQaGate
         var settings = new ProjectSettings(store);
         string engine = settings.ScannedEngine;
         ContentCategory selectedCategories = settings.SelectedContentCategories;
-        var blockingScanErrors = settings.ReadScanErrors()
+        var blockingScanErrors = ProjectService.ClassifyScanErrors(store).Blocking
             .Select(FormatDiagnostic)
-            .Where(text => text.Length > 0)
             .ToList();
 
         var activeUnits = store.Units(limit: -1);
@@ -249,7 +248,7 @@ public static class PreBuildQaGate
     {
         string path = (diagnostic.Path ?? "").Trim();
         string message = (diagnostic.Message ?? "").Trim();
-        if (path.Length == 0) return message;
+        if (path.Length == 0) return message.Length == 0 ? "خطأ فحص بدون تفاصيل." : message;
         if (message.Length == 0) return path;
         return $"{path}: {message}";
     }

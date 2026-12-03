@@ -18,6 +18,11 @@ public record InPlaceInstallState(
     bool ModifiedExternally,
     int ModifiedCount);
 
+public enum InPlaceInstallHealth { Absent, VerifiedRestored, Installed, ModifiedExternally, RecoveryRequired }
+
+public sealed record InPlaceInstallInspection(
+    InPlaceInstallHealth Health, InPlaceInstallState? State, string Diagnostic, string ReceiptDirectory);
+
 public static class PackageInstaller
 {
     private const string ManifestName = "install.json";
@@ -43,17 +48,58 @@ public static class PackageInstaller
         throw new DirectoryNotFoundException("مجلد اللعبة المصدر غير موجود: " + full);
     }
 
-    public static InPlaceInstallState? GetInPlaceStatus(ProjectStore project, CancellationToken cancellation = default)
+    public static InPlaceInstallState? GetInPlaceStatus(ProjectStore project, CancellationToken cancellation = default) =>
+        InspectInPlaceStatus(project, cancellation).State;
+
+    public static InPlaceInstallInspection InspectInPlaceStatus(ProjectStore project, CancellationToken cancellation = default)
     {
+        cancellation.ThrowIfCancellationRequested();
         string liveDir = InPlaceReceiptDirectory(project);
         string receiptPath = Path.Combine(liveDir, ReceiptName);
-        if (!File.Exists(receiptPath)) return null;
+        InPlaceInstallInspection Recovery(string reason) => new(InPlaceInstallHealth.RecoveryRequired, null,
+            $"تعذّر التحقق من سجل التثبيت ({reason}). حُفظت النسخة الاحتياطية للاستعادة في المجلد التالي:\n{liveDir}", liveDir);
 
         InstallReceipt receipt;
-        try { receipt = Read<InstallReceipt>(receiptPath); }
-        catch (Exception error) when (error is IOException or JsonException or InvalidDataException) { return null; }
+        try
+        {
+            Identity.RequireNoLinks(receiptPath);
+            try { receipt = Read<InstallReceipt>(receiptPath); }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+            {
+                if (Directory.Exists(liveDir))
+                {
+                    foreach (string entry in Directory.EnumerateFileSystemEntries(liveDir))
+                    {
+                        Identity.RequireNoLinks(entry);
+                        if (Path.GetFileName(entry) != "original" || !Directory.Exists(entry)
+                            || Directory.EnumerateFileSystemEntries(entry).Any())
+                            return Recovery("السجل مفقود وتوجد ملفات من تثبيت سابق");
+                    }
+                }
+                return new(InPlaceInstallHealth.Absent, null, "", liveDir);
+            }
 
-        int localized = 0, original = 0, external = 0;
+            if (string.IsNullOrWhiteSpace(receipt.Destination) || !Path.IsPathFullyQualified(receipt.Destination)
+                || receipt.Changes is not { Count: > 0 })
+                return Recovery("بيانات السجل غير مكتملة");
+            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var change in receipt.Changes)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (change == null || string.IsNullOrWhiteSpace(change.Path)
+                    || !IsReceiptHash(change.LocalizedHash)
+                    || (change.OriginalHash != "" && !IsReceiptHash(change.OriginalHash))
+                    || !paths.Add(Resolve(receipt.Destination, change.Path)))
+                    return Recovery("بيانات ملفات السجل غير صالحة");
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
+            or InvalidDataException or ArgumentException or NotSupportedException)
+        {
+            return Recovery("السجل تالف أو يتعذّر قراءته");
+        }
+
+        int localized = 0, external = 0;
         foreach (var change in receipt.Changes)
         {
             cancellation.ThrowIfCancellationRequested();
@@ -61,17 +107,15 @@ public static class PackageInstaller
             bool isAdded = change.OriginalHash.Length == 0;
             if (!File.Exists(target))
             {
-                if (isAdded) original++;
-                else external++;
+                if (!isAdded) external++;
                 continue;
             }
             string hash = FileHash(target, cancellation);
             if (hash == change.LocalizedHash) localized++;
-            else if (!isAdded && hash == change.OriginalHash) original++;
-            else external++;
+            else if (hash != change.OriginalHash) external++;
         }
         // If all game files already match OriginalHash (e.g., Steam verified integrity), treat as cleanly restored.
-        if (localized == 0 && external == 0) return null;
+        if (localized == 0 && external == 0) return new(InPlaceInstallHealth.VerifiedRestored, null, "", liveDir);
 
         InPlaceMeta? meta = null;
         string metaPath = Path.Combine(liveDir, MetaName);
@@ -80,7 +124,7 @@ public static class PackageInstaller
             try { meta = Read<InPlaceMeta>(metaPath); }
             catch (Exception error) when (error is IOException or JsonException or InvalidDataException) { }
         }
-        return new InPlaceInstallState(
+        var state = new InPlaceInstallState(
             receipt.Destination,
             liveDir,
             receipt.Changes.Count,
@@ -89,90 +133,194 @@ public static class PackageInstaller
             meta?.Summary ?? "",
             external > 0,
             external);
+        return new(external > 0 ? InPlaceInstallHealth.ModifiedExternally : InPlaceInstallHealth.Installed, state, "", liveDir);
+    }
+
+    private static bool IsReceiptHash(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
+
+    private static FileStream LockInPlace(ProjectStore project)
+    {
+        string path = Resolve(project.DirectoryPath, "live-install.lock");
+        return new(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+    }
+
+    private static InPlaceInstallInspection InspectForInstall(ProjectStore project, CancellationToken cancellation)
+    {
+        var inspection = InspectInPlaceStatus(project, cancellation);
+        if (inspection.Health == InPlaceInstallHealth.RecoveryRequired)
+            throw new InvalidOperationException(inspection.Diagnostic);
+        if (inspection.Health == InPlaceInstallHealth.ModifiedExternally)
+            throw new InvalidOperationException("تغيّرت ملفات اللعبة خارجياً (مثل تحديث رسمي للعبة). اعتمد التحديث وأعد فحص الملفات أولاً.");
+        return inspection;
     }
 
     public static InstallResult InstallInPlace(ProjectStore project, string package,
         string engine = "", string summary = "", CancellationToken cancellation = default)
     {
-        string destination = ResolveInstallDestination(project);
-        RequireGameClosed(destination);
-        var current = GetInPlaceStatus(project, cancellation);
-        if (current != null)
-        {
-            if (current.ModifiedExternally)
-                throw new InvalidOperationException("تغيّرت ملفات اللعبة خارجياً (مثل تحديث رسمي للعبة). اعتمد التحديث وأعد فحص الملفات أولاً.");
+        using var operation = LockInPlace(project);
+        var current = InspectForInstall(project, cancellation);
+        if (current.Health == InPlaceInstallHealth.Installed)
             throw new InvalidOperationException("التعريب مثبّت بالفعل داخل اللعبة. استخدم خيار التحديث أو استعد الملفات الأصلية أولاً.");
-        }
-
-        string liveDir = InPlaceReceiptDirectory(project);
-        if (Directory.Exists(liveDir))
-            Directory.Delete(liveDir, recursive: true);
-
-        var result = InstallVerified(package, destination, cancellation, source: null, journal: null,
-            verifyClosed: () => RequireGameClosed(destination), receiptOverride: liveDir);
-        PublishTrialFile(Path.Combine(liveDir, MetaName), new InPlaceMeta(
-            DateTimeOffset.UtcNow, engine, summary, Path.GetFullPath(package)));
-        return result;
+        return InstallReplacingReceipt(project, current, () => (package, engine, summary), false, cancellation);
     }
 
     public static int RestoreInPlace(ProjectStore project, CancellationToken cancellation = default)
     {
-        string liveDir = InPlaceReceiptDirectory(project);
-        string receiptPath = Path.Combine(liveDir, ReceiptName);
-        if (!File.Exists(receiptPath)) return 0;
-        var receipt = Read<InstallReceipt>(receiptPath);
+        using var operation = LockInPlace(project);
+        var inspection = InspectInPlaceStatus(project, cancellation);
+        if (inspection.Health == InPlaceInstallHealth.RecoveryRequired)
+            throw new InvalidOperationException(inspection.Diagnostic);
+        if (inspection.Health == InPlaceInstallHealth.Absent) return 0;
+        string liveDir = inspection.ReceiptDirectory;
+        var receipt = Read<InstallReceipt>(Path.Combine(liveDir, ReceiptName));
         RequireGameClosed(receipt.Destination);
         int restored = Restore(liveDir, cancellation);
-        if (Directory.Exists(liveDir))
-            Directory.Delete(liveDir, recursive: true);
+        Directory.Delete(liveDir, recursive: true);
         return restored;
     }
 
     public static void ClearInPlaceRecord(ProjectStore project)
     {
-        string liveDir = InPlaceReceiptDirectory(project);
-        if (Directory.Exists(liveDir))
-            Directory.Delete(liveDir, recursive: true);
+        using var operation = LockInPlace(project);
+        var inspection = InspectInPlaceStatus(project);
+        if (inspection.Health == InPlaceInstallHealth.RecoveryRequired)
+            throw new InvalidOperationException(inspection.Diagnostic);
+        if (Directory.Exists(inspection.ReceiptDirectory))
+            Directory.Delete(inspection.ReceiptDirectory, recursive: true);
     }
 
     public static (BuildResult Build, InstallResult Install, bool UpdatedExisting) DeployInPlace(
         ProjectStore project, string outputDirectory, bool final = true, string? password = null,
         CancellationToken cancellation = default)
     {
+        using var operation = LockInPlace(project);
+        var existing = InspectForInstall(project, cancellation);
+        var settings = new ProjectSettings(project);
+        bool foldPlugin = settings.IncludeClassicUnityRtlPlugin
+            && UnityClassicRtlPlugin.Inspect(project, cancellation).Status == UnityRtlPluginStatus.InstalledStandalone;
+        BuildResult? build = null;
+        var install = InstallReplacingReceipt(project, existing, () =>
+        {
+            var service = new ProjectService(project);
+            var plan = service.Preview(final, password, cancellation);
+            if (plan.ChangedFiles.Count == 0)
+                throw new InvalidOperationException("لا توجد ترجمات معتمدة أو تغييرات مؤهلة للتثبيت.");
+            build = service.Build(outputDirectory, final, password, cancellation, plan, overlayOnly: true);
+            project.LastOutput = build.Directory;
+            return (build.Directory, settings.ScannedEngine,
+                plan.Notice.Length > 0 ? plan.Notice : $"{build.Translations} نص مترجم");
+        }, foldPlugin, cancellation);
+        return (build!, install, existing.Health == InPlaceInstallHealth.Installed);
+    }
+
+    private static InstallResult InstallReplacingReceipt(ProjectStore project, InPlaceInstallInspection existing,
+        Func<(string Package, string Engine, string Summary)> prepare, bool foldPlugin, CancellationToken cancellation)
+    {
         string destination = ResolveInstallDestination(project);
         RequireGameClosed(destination);
-        var existing = GetInPlaceStatus(project, cancellation);
-        bool updatedExisting = false;
-        if (existing != null)
+        string liveDir = existing.ReceiptDirectory;
+        string id = Guid.NewGuid().ToString("N");
+        string previous = Resolve(Path.Combine(project.DirectoryPath, "backups"), "live-install-prev-" + id);
+        string next = Resolve(project.DirectoryPath, "live-install-next-" + id);
+        var undo = new Stack<Action>();
+        int files;
+        try
         {
-            if (existing.ModifiedExternally)
-                throw new InvalidOperationException("تغيّرت ملفات اللعبة خارجياً (مثل تحديث رسمي للعبة). اعتمد التحديث وأعد فحص الملفات أولاً.");
-            RestoreInPlace(project, cancellation);
-            updatedExisting = true;
-        }
+            if (existing.Health == InPlaceInstallHealth.Installed)
+                StageInstalledFiles(liveDir, previous, undo, cancellation);
+            if (foldPlugin)
+            {
+                // Keep the exact standalone binaries, config and receipt so even older plugin versions can be reinstated.
+                string pluginDir = UnityClassicRtlPlugin.ReceiptDirectory(project);
+                string pluginSnapshot = Path.Combine(previous, "plugin");
+                StageInstalledFiles(pluginDir, pluginSnapshot, undo, cancellation);
+                string savedPlugin = Path.Combine(pluginSnapshot, "standalone-receipt");
+                Directory.Move(pluginDir, savedPlugin);
+                undo.Push(() => Directory.Move(savedPlugin, pluginDir));
+            }
 
-        // If the user previously installed the standalone RTL plugin and now deploys with IncludeClassicUnityRtlPlugin,
-        // fold the standalone plugin cleanly into the unified in-place receipt so there is no duplicate file conflict.
-        var projSettingsForDeploy = new ProjectSettings(project);
-        if (projSettingsForDeploy.IncludeClassicUnityRtlPlugin
-            && UnityClassicRtlPlugin.Inspect(project, cancellation).Status == UnityRtlPluginStatus.InstalledStandalone)
+            var (package, engine, summary) = prepare();
+            void RestoreNewInstall()
+            {
+                RequireGameClosed(destination);
+                Restore(next);
+            }
+            try
+            {
+                files = InstallVerified(package, destination, cancellation,
+                    verifyClosed: () => RequireGameClosed(destination), receiptOverride: next).Files;
+            }
+            catch (AggregateException)
+            {
+                // Apply could only undo part of the new package. Its receipt covers every change.
+                undo.Push(RestoreNewInstall);
+                throw;
+            }
+            undo.Push(RestoreNewInstall);
+            PublishTrialFile(Path.Combine(next, MetaName), new InPlaceMeta(
+                DateTimeOffset.UtcNow, engine, summary, Path.GetFullPath(package)));
+            cancellation.ThrowIfCancellationRequested();
+            if (Directory.Exists(liveDir))
+            {
+                Directory.CreateDirectory(previous);
+                string oldReceipt = Path.Combine(previous, "old-receipt");
+                Directory.Move(liveDir, oldReceipt);
+                undo.Push(() => Directory.Move(oldReceipt, liveDir));
+            }
+            Directory.Move(next, liveDir);
+        }
+        catch (Exception failure)
         {
-            UnityClassicRtlPlugin.UninstallStandalone(project, cancellation);
+            List<Exception> rollbackErrors = [];
+            foreach (var revert in undo)
+            {
+                try { revert(); }
+                catch (Exception error) { rollbackErrors.Add(error); }
+            }
+            if (rollbackErrors.Count > 0)
+                throw new IOException($"تعذّر إكمال التراجع. احتفظ بنسخ الاستعادة في:\n{previous}\n{next}\n{liveDir}",
+                    new AggregateException([failure, .. rollbackErrors]));
+            TryDeleteStagingDirectory(next);
+            TryDeleteStagingDirectory(previous);
+            throw;
         }
+        TryDeleteStagingDirectory(previous);
+        return new(liveDir, files);
+    }
 
-        var service = new ProjectService(project);
-        var plan = service.Preview(final, password, cancellation);
-        if (plan.ChangedFiles.Count == 0)
-            throw new InvalidOperationException("لا توجد ترجمات معتمدة أو تغييرات مؤهلة للتثبيت.");
+    private static void StageInstalledFiles(string receiptDirectory, string snapshot, Stack<Action> undo,
+        CancellationToken cancellation)
+    {
+        string receiptPath = Resolve(receiptDirectory, ReceiptName);
+        Directory.CreateDirectory(snapshot);
+        File.Copy(receiptPath, Path.Combine(snapshot, ReceiptName));
+        string meta = Resolve(receiptDirectory, MetaName);
+        if (File.Exists(meta)) File.Copy(meta, Path.Combine(snapshot, MetaName));
 
-        var build = service.Build(outputDirectory, final, password, cancellation, plan, overlayOnly: true);
-        project.LastOutput = build.Directory;
-        string engine = new ProjectSettings(project).ScannedEngine;
-        string summary = plan.Notice.Length > 0
-            ? plan.Notice
-            : $"{build.Translations} نص مترجم";
-        var install = InstallInPlace(project, build.Directory, engine, summary, cancellation);
-        return (build, install, updatedExisting);
+        var receipt = Read<InstallReceipt>(Path.Combine(snapshot, ReceiptName));
+        var pending = PrepareRestore(receipt, receiptDirectory, Path.Combine(snapshot, "localized"), cancellation);
+        SnapshotForRestore(pending, cancellation);
+        foreach (var file in pending)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            RequireGameClosed(receipt.Destination);
+            Replace(file.Target, file.Replacement, file.Before, file.After);
+            undo.Push(() =>
+            {
+                RequireGameClosed(receipt.Destination);
+                Replace(file.Target, file.Rollback, file.After, file.Before);
+            });
+        }
+    }
+
+    private static void TryDeleteStagingDirectory(string path)
+    {
+        // The deployment has committed or rolled back. Cleanup cannot change that outcome.
+        try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceWarning($"تعذّر حذف مجلد التثبيت المؤقت {path}: {error.Message}");
+        }
     }
 
     public static string? FindRunningExecutableIn(string gameDirectory)
@@ -327,7 +475,7 @@ public static class PackageInstaller
         PublishTrialFile(Path.Combine(receipt, ReceiptName), new InstallReceipt(copy, manifest.Changes));
 
         verifyClosed?.Invoke();
-        Apply(targets.Select(item => (item.Target, item.Localized, Resolve(backup, item.Change.Path),
+        Apply(targets.Select(item => new FileReplacement(item.Target, item.Localized, Resolve(backup, item.Change.Path),
             item.Change.OriginalHash, item.Change.LocalizedHash)), cancellation, verifyClosed);
         return new(receipt, targets.Count);
     }
@@ -401,53 +549,15 @@ public static class PackageInstaller
     public static int Restore(string receiptDirectory, CancellationToken cancellation = default)
     {
         receiptDirectory = Path.GetFullPath(receiptDirectory);
-        string backup = Path.Combine(receiptDirectory, "original");
         var receipt = Read<InstallReceipt>(Path.Combine(receiptDirectory, ReceiptName));
         if (File.Exists(Path.Combine(receiptDirectory, "trial.lock")))
             throw new InvalidOperationException("استخدم استعادة تجربة Steam داخل Locara.");
         string beforeRestore = Path.Combine(receiptDirectory, "restore-" + Guid.NewGuid().ToString("N"));
-        var pending = new List<(string Target, string Replacement, string Rollback, string Before, string After)>();
-        foreach (var change in receipt.Changes)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            string target = Resolve(receipt.Destination, change.Path);
-            if (change.OriginalHash.Length == 0)
-            {
-                if (!File.Exists(target)) continue;
-                string addedHash = FileHash(target, cancellation);
-                if (addedHash != change.LocalizedHash)
-                    throw new IOException($"تغيّر الملف بعد التثبيت. راجع نسختك الحالية قبل الاستعادة — {target}");
-                pending.Add((target, "", Resolve(beforeRestore, change.Path), change.LocalizedHash, ""));
-                continue;
-            }
-            string hash = FileHash(target, cancellation);
-            if (hash == change.OriginalHash) continue;
-            if (hash != change.LocalizedHash)
-                throw new IOException($"تغيّر الملف بعد التثبيت. راجع نسختك الحالية قبل الاستعادة — {target}");
-            string original = Resolve(backup, change.Path);
-            Verify(original, change.OriginalHash, cancellation);
-            pending.Add((target, original, Resolve(beforeRestore, change.Path), change.LocalizedHash, change.OriginalHash));
-        }
-
+        var pending = PrepareRestore(receipt, receiptDirectory, beforeRestore, cancellation);
         bool rollbackIncomplete = false;
         try
         {
-            foreach (var file in pending)
-            {
-                cancellation.ThrowIfCancellationRequested();
-                Directory.CreateDirectory(Path.GetDirectoryName(file.Rollback)!);
-                try
-                {
-                    using var input = File.OpenRead(file.Target);
-                    using var output = new FileStream(file.Rollback, FileMode.CreateNew, FileAccess.Write);
-                    Containers.Copy(input, output, input.Length, cancellation);
-                }
-                catch (IOException error) when (IsSharingViolation(error))
-                {
-                    throw new IOException("الملف قيد الاستخدام من برنامج آخر أو من اللعبة. أغلق اللعبة وأي نافذة تستخدم الملف ثم أعد المحاولة — " + file.Target, error);
-                }
-                Verify(file.Rollback, file.Before, cancellation);
-            }
+            SnapshotForRestore(pending, cancellation);
             try { Apply(pending, cancellation); }
             catch (AggregateException error)
             {
@@ -463,7 +573,58 @@ public static class PackageInstaller
         }
     }
 
-    private static void Apply(IEnumerable<(string Target, string Replacement, string Rollback, string Before, string After)> files,
+    private sealed record FileReplacement(string Target, string Replacement, string Rollback, string Before, string After);
+
+    private static List<FileReplacement> PrepareRestore(InstallReceipt receipt, string receiptDirectory,
+        string beforeRestore, CancellationToken cancellation)
+    {
+        string backup = Path.Combine(receiptDirectory, "original");
+        var pending = new List<FileReplacement>();
+        foreach (var change in receipt.Changes)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string target = Resolve(receipt.Destination, change.Path);
+            if (change.OriginalHash.Length == 0)
+            {
+                if (!File.Exists(target)) continue;
+                string addedHash = FileHash(target, cancellation);
+                if (addedHash != change.LocalizedHash)
+                    throw new IOException($"تغيّر الملف بعد التثبيت. راجع نسختك الحالية قبل الاستعادة — {target}");
+                pending.Add(new(target, "", Resolve(beforeRestore, change.Path), change.LocalizedHash, ""));
+                continue;
+            }
+            string hash = FileHash(target, cancellation);
+            if (hash == change.OriginalHash) continue;
+            if (hash != change.LocalizedHash)
+                throw new IOException($"تغيّر الملف بعد التثبيت. راجع نسختك الحالية قبل الاستعادة — {target}");
+            string original = Resolve(backup, change.Path);
+            Verify(original, change.OriginalHash, cancellation);
+            pending.Add(new(target, original, Resolve(beforeRestore, change.Path), change.LocalizedHash, change.OriginalHash));
+        }
+        return pending;
+    }
+
+    private static void SnapshotForRestore(IEnumerable<FileReplacement> pending, CancellationToken cancellation)
+    {
+        foreach (var file in pending)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(Path.GetDirectoryName(file.Rollback)!);
+            try
+            {
+                using var input = File.OpenRead(file.Target);
+                using var output = new FileStream(file.Rollback, FileMode.CreateNew, FileAccess.Write);
+                Containers.Copy(input, output, input.Length, cancellation);
+            }
+            catch (IOException error) when (IsSharingViolation(error))
+            {
+                throw new IOException("الملف قيد الاستخدام من برنامج آخر أو من اللعبة. أغلق اللعبة وأي نافذة تستخدم الملف ثم أعد المحاولة — " + file.Target, error);
+            }
+            Verify(file.Rollback, file.Before, cancellation);
+        }
+    }
+
+    private static void Apply(IEnumerable<FileReplacement> files,
         CancellationToken cancellation, Action? verifyClosed = null)
     {
         var completed = new Stack<(string Target, string Rollback, string Expected, string Original)>();
@@ -522,12 +683,11 @@ public static class PackageInstaller
                 throw new IOException("الملف قيد الاستخدام من برنامج آخر أو من اللعبة. أغلق اللعبة وأي نافذة تستخدم الملف ثم أعد المحاولة — " + target, error);
             }
             string? parent = Path.GetDirectoryName(target);
-            if (!string.IsNullOrEmpty(parent)
-                && Path.GetFileName(parent).Equals("~mods", StringComparison.OrdinalIgnoreCase)
-                && Directory.Exists(parent)
-                && !Directory.EnumerateFileSystemEntries(parent).Any())
+            if (string.Equals(Path.GetFileName(parent), "~mods", StringComparison.OrdinalIgnoreCase))
             {
-                try { Directory.Delete(parent); } catch (IOException) { }
+                // Deleting an empty mods directory is optional after the file change has committed.
+                try { Directory.Delete(parent!); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             }
             return;
         }

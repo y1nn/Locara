@@ -65,9 +65,9 @@ public static class ArabicPreviewFormatter
             {
                 logicalLines.Add("");
             }
-            else if (StarTruckerDisplay.HasArabic(paragraph))
+            else if (ArabicTextEngine.HasArabic(paragraph))
             {
-                logicalLines.AddRange(StarTruckerDisplay.WrapArabicParagraph(paragraph, width));
+                logicalLines.AddRange(ArabicTextEngine.WrapArabicParagraph(paragraph, width));
             }
             else
             {
@@ -95,7 +95,9 @@ public static class ArabicPreviewFormatter
         }
         else
         {
-            rawEngineOutput = ArabicTextEngine.WrapAndShape(normalizedText, width)
+            // Derive the shaped output from the exact same wrapped line sequence used for
+            // Lines/LineCount/MaxVisibleLineLength so every metric stays consistent with it.
+            rawEngineOutput = ShapeWrappedLines(logicalLines)
                 .Replace("\u200E", "", StringComparison.Ordinal)
                 .Replace("\u202D", "", StringComparison.Ordinal)
                 .Replace("\u202C", "", StringComparison.Ordinal);
@@ -111,6 +113,22 @@ public static class ArabicPreviewFormatter
             BoxWidthChars: width,
             HasArabic: hasArabic,
             ExceedsBoxWidth: exceedsBoxWidth);
+    }
+
+    private static string ShapeWrappedLines(List<string> logicalLines)
+    {
+        var shaped = new List<string>(logicalLines.Count);
+        foreach (string line in logicalLines)
+        {
+            if (line.Length == 0)
+                shaped.Add("");
+            else if (ArabicTextEngine.HasArabic(line))
+                shaped.Add(ArabicTextEngine.Shape(line, maxVisibleCharsPerLine: 0));
+            else
+                shaped.Add(line);
+        }
+
+        return string.Join('\n', shaped);
     }
 
     private static List<string> WrapNonArabicParagraph(string paragraph, int maxLineChars)

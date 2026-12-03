@@ -119,7 +119,7 @@ public sealed class TranslationAndTeamTests
         using var ws = new TempWorkspace();
         string teamSource = ws.PathOf("team.json");
         string teamProject = ws.PathOf("team-project");
-        File.WriteAllText(teamSource, """{"menu":{"back":"Back"},"dialogue":{"line":"Enter {0}"}}""");
+        File.WriteAllText(teamSource, """{"menu":{"back":"Back","close":"Close"},"dialogue":{"line":"Enter {0}"}}""");
 
         using var store = ProjectStore.Create(teamProject, "Team", teamSource);
         new ProjectService(store).Scan();
@@ -127,7 +127,7 @@ public sealed class TranslationAndTeamTests
         var team = new TranslationTeam(store);
         var options = TestHelpers.ScopedOptions with { MaxRequests = 20 };
         var settings = new TeamSettings(Style: "فصحى معاصرة", SupervisorModel: "supervisor-fixture",
-            TranslatorModel: "translator-fixture", ReviewerModel: "reviewer-fixture", Workers: 2);
+            TranslatorModel: "translator-fixture", ReviewerModel: "reviewer-fixture", Workers: 2, BatchSize: 4);
         var plan = team.Capture(store.Units(), options, settings);
         Assert.Equal(2, plan.Workers);
         Assert.All(plan.Prompts.Values, prompt => Assert.Contains(settings.Style, prompt));
@@ -152,6 +152,7 @@ public sealed class TranslationAndTeamTests
 
             var entries = json.RootElement.GetProperty("entries").EnumerateArray().ToArray();
             string stage = json.RootElement.GetProperty("stage").GetString()!;
+            Assert.DoesNotContain(entries, item => item.GetProperty("source").GetString() == "Back");
             if (stage == "translate")
             {
                 if (Interlocked.Increment(ref translators) == 2) overlap.TrySetResult();
@@ -168,22 +169,24 @@ public sealed class TranslationAndTeamTests
                     entries = entries.Select(item => new
                     {
                         id = item.GetProperty("id").GetString(),
-                        translation = item.GetProperty("source").GetString() == "Back" ? "عودة" : "ادخل __LOCARA_0__"
+                        translation = item.GetProperty("source").GetString() == "Close" ? "قريب" : "ادخل __LOCARA_0__"
                     })
                 });
             }
             if (stage == "correct")
             {
                 Interlocked.Increment(ref corrections);
-                return JsonSerializer.Serialize(entries.ToDictionary(item => item.GetProperty("id").GetString()!, _ => "رجوع"));
+                return JsonSerializer.Serialize(entries.ToDictionary(item => item.GetProperty("id").GetString()!, _ => "إغلاق"));
             }
             return JsonSerializer.Serialize(entries.ToDictionary(item => item.GetProperty("id").GetString()!,
-                _ => new { ok = true, reason = "", suggestion = "" }));
+                item => stage == "review" && item.GetProperty("source").GetString() == "Close"
+                    ? new { ok = false, reason = "هذا زر إغلاق.", suggestion = "" }
+                    : new { ok = true, reason = "", suggestion = "" }));
         }
 
         var outcome = await team.Run(plan, options, null, send: Mock);
         Assert.Equal(2, outcome.Completed);
-        Assert.Equal(1, outcome.Saved);
+        Assert.Equal(2, outcome.Saved);
         Assert.Equal(0, outcome.Unknown);
         Assert.Equal(7, outcome.Usage.Requests);
         Assert.Equal(1, corrections);
@@ -191,7 +194,8 @@ public sealed class TranslationAndTeamTests
         Assert.Equal("رجوع", store.Units().Single(row => row.Source == "Back").Target);
         Assert.Equal("تعديل بشري {0}", store.Units().Single(row => row.Source.StartsWith("Enter", StringComparison.Ordinal)).Target);
         Assert.Contains("تغيّر السطر", team.Notes(plan).Single().Issue);
-        Assert.Equal(1, team.ApproveReady(plan));
+        Assert.Equal("إغلاق", store.Units().Single(row => row.Source == "Close").Target);
+        Assert.Equal(2, team.ApproveReady(plan));
 
         var duplicate = await team.Run(plan, options, null,
             send: (_, _) => throw new InvalidOperationException("Completed team work was sent again."));
@@ -461,7 +465,7 @@ public sealed class TranslationAndTeamTests
         Assert.Equal("ابدأ", anthropicResult["u1"]);
         Assert.Equal(new TokenUsage(90, 30, 120), anthropicProvider!.LastTokens);
 
-        var error = await Assert.ThrowsAsync<HttpRequestException>(() =>
+        var error = await Assert.ThrowsAnyAsync<HttpRequestException>(() =>
             TestHelpers.CallLoopback(429, """{"error":{"message":"Quota exceeded for model"}}""", url =>
                 new ApiProvider(new("openai-compatible", "fixture", "k", url)).Translate([probeUnit], new Dictionary<string, string>(), default)));
         Assert.Contains("Quota exceeded for model", error.Message, StringComparison.Ordinal);

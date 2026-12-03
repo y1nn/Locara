@@ -133,7 +133,11 @@ public sealed class AutonomousBotsTests
                 .RequestChatWithUsage("SYS_ANTH", history, """{"1":"Done"}""", default));
         using (var aDoc = JsonDocument.Parse(anthropicBody))
         {
-            Assert.Equal("SYS_ANTH", aDoc.RootElement.GetProperty("system").GetString());
+            var sysBlocks = aDoc.RootElement.GetProperty("system").EnumerateArray().ToArray();
+            Assert.Single(sysBlocks);
+            Assert.Equal("text", sysBlocks[0].GetProperty("type").GetString());
+            Assert.Equal("SYS_ANTH", sysBlocks[0].GetProperty("text").GetString());
+            Assert.Equal("ephemeral", sysBlocks[0].GetProperty("cache_control").GetProperty("type").GetString());
             var msgs = aDoc.RootElement.GetProperty("messages").EnumerateArray().ToArray();
             Assert.Equal(3, msgs.Length);
             Assert.Equal("assistant", msgs[1].GetProperty("role").GetString());

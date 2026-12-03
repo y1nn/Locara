@@ -113,7 +113,7 @@ public sealed class PreBuildQaGateTests
         unit.Target = "العب";
         store.Save(unit, approve: true);
 
-        new ProjectSettings(store).WriteScanErrors([new Diagnostic("data/broken.json", "ملف تالف")]);
+        new ProjectSettings(store).WriteScanErrors([new Diagnostic("ui.json", "ملف تالف")]);
 
         var report = PreBuildQaGate.Evaluate(store);
 
@@ -121,7 +121,7 @@ public sealed class PreBuildQaGateTests
         Assert.True(report.HasBlockers);
         Assert.Equal(0, report.TokenErrors.Count);
         Assert.Single(report.BlockingScanErrors);
-        Assert.Contains("data/broken.json", report.BlockingScanErrors[0], StringComparison.Ordinal);
+        Assert.Contains("ui.json", report.BlockingScanErrors[0], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -289,7 +289,7 @@ public sealed class PreBuildQaGateTests
         Assert.DoesNotContain("محظور قبل البناء", tokenOnly.Summary, StringComparison.Ordinal);
 
         // 2. Both scan errors and token errors -> mentions both scan blocking and token exclusion
-        new ProjectSettings(store).WriteScanErrors([new Diagnostic("data/bad.json", "ملف تالف")]);
+        new ProjectSettings(store).WriteScanErrors([new Diagnostic("ui.json", "ملف تالف")]);
         var both = PreBuildQaGate.Evaluate(store);
         Assert.Equal(QaReadinessLevel.Blocked, both.Level);
         Assert.Contains("محظور قبل البناء", both.Summary, StringComparison.Ordinal);

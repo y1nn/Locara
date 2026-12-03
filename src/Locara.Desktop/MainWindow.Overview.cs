@@ -29,7 +29,12 @@ public partial class MainWindow
             return;
         }
         SyncNavRailSelection();
-        if (work != null || projectPath == null) return;
+        if (projectPath == null) return;
+        if (work != null)
+        {
+            if (EditorPage.IsSelected) _ = RefreshRows();
+            return;
+        }
         if (FilesPage.IsSelected || TranslationPage.IsSelected || SettingsPage.IsSelected) UpdateOverview();
         if (FilesPage.IsSelected) RefreshScannedFiles();
         if (TranslationPage.IsSelected) RefreshContentCategoriesAsync();
@@ -53,7 +58,8 @@ public partial class MainWindow
 
     private sealed record OverviewData(ProjectInfo Info, string Version, string Engine, bool Scanned, bool Errors,
         IReadOnlyDictionary<string, int> Counts, string? Output, TeamPlan? Plan, TeamProgress? Progress,
-        int NotesCount, string[]? Sections, bool ResumeBatch, List<ModelUsageEntry> Usage);
+        int NotesCount, HashSet<string> BotNoteUnitIds, int BotNoteValidSuggestions,
+        string[]? Sections, bool ResumeBatch, List<ModelUsageEntry> Usage);
 
     private static OverviewData ReadOverview(string path, bool includeSections)
     {
@@ -73,14 +79,17 @@ public partial class MainWindow
         var plan = scanned ? team.Latest : null;
         if (plan != null && (plan.Package != package || plan.Engine != engine)) plan = null;
         var progress = plan == null ? null : team.Summary(plan);
-        int notesCount = plan == null ? 0 : team.Notes(plan).Count;
+        var notes = plan == null ? Array.Empty<TeamNote>() : team.Notes(plan);
+        int notesCount = notes.Count;
+        var botNoteIds = plan == null ? new HashSet<string>(StringComparer.Ordinal) : team.ReadFlaggedNoteUnitIds(plan);
+        int botNoteValidSuggestions = notes.Count(n => !string.IsNullOrWhiteSpace(n.Id) && !string.IsNullOrWhiteSpace(n.Suggestion));
         var sections = !includeSections || plan == null ? null
             : team.Sections(plan).Select(section => $"{section.Section}    {section.Completed} / {section.Total}").ToArray();
         var runner = new TranslationRunner(store);
         bool canResume = scanned && counts["pending"] > 0 && runner.LastJob is { } job && job.Package == package
             && runner.HasPending(job);
         return new(info, version, engine, scanned, errors, counts, Directory.Exists(output) ? output : null,
-            plan, progress, notesCount, sections, canResume, store.ProjectUsage());
+            plan, progress, notesCount, botNoteIds, botNoteValidSuggestions, sections, canResume, store.ProjectUsage());
     }
 
     private async void UpdateOverview(bool includeSections = false)
@@ -153,19 +162,20 @@ public partial class MainWindow
             : $"{total:N0} نص قابل للتعريب";
         packagePath = data.Output;
         OpenLatest.IsEnabled = packagePath != null;
-        DashboardPreview.IsEnabled = data.Scanned && !data.Errors && (drafts > 0 || approved > 0);
+        DashboardPreview.IsEnabled = work == null && data.Scanned && !data.Errors && (drafts > 0 || approved > 0);
         OutputSummary.Text = packagePath == null ? "لم تُبنَ حزمة لهذا المصدر بعد." : "آخر حزمة محفوظة:  " + Path.GetFileName(packagePath);
         SectionList.ItemsSource = data.Sections ?? Array.Empty<string>();
         RefreshProviderSummary();
         OverviewTeam.Text = SavedTeamSummary.Text = data.Progress == null ? "" : FormatTeamStatus(data.Progress);
         ApplyProjectUsage(data.Usage);
+        ApplyBotNotesState(data.BotNoteUnitIds, data.BotNoteValidSuggestions, data.NotesCount);
         if (work == null) UpdateIdleMonitor(data.Progress, data.NotesCount, data.Plan);
 
         nextAction = data.Info.Source.Length == 0 ? NextAction.Source : !data.Scanned ? NextAction.Scan : data.Errors ? NextAction.Files
             : issues > 0 ? NextAction.Issues : data.Progress is { } progress && progress.Completed < progress.Total ? NextAction.ResumeTeam
             : pending > 0 ? NextAction.Translate : drafts > 0 ? NextAction.Drafts : data.ResumeBatch ? NextAction.ResumeBatch
             : approved > 0 ? NextAction.Deploy : NextAction.Files;
-        Primary.IsEnabled = true;
+        Primary.IsEnabled = work == null;
         PresentCapability(data.Engine);
 
         if (routeOnProjectOpen)

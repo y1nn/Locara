@@ -63,6 +63,19 @@ public sealed class UnrealStringTableFormat : IFormatHandler
         }
     }
 
+    /// <summary>
+    /// Composite freshness fingerprint for an on-disk <c>.uasset</c> that may have a split <c>.uexp</c> companion.
+    /// Returns <paramref name="uassetHash"/> unchanged when no companion exists (standalone package), otherwise a
+    /// SHA-256 over both file hashes so that editing only the <c>.uexp</c> invalidates scan/build freshness.
+    /// </summary>
+    internal static string ComputePairFingerprint(string uassetDiskPath, string uassetHash, CancellationToken cancellation = default)
+    {
+        string uexpPath = Path.ChangeExtension(uassetDiskPath, ".uexp");
+        if (!File.Exists(uexpPath)) return uassetHash;
+        string uexpHash = PackageInstaller.FileHash(uexpPath, cancellation);
+        return Identity.Hash(System.Text.Encoding.UTF8.GetBytes($"{uassetHash}|uexp:{uexpHash}"));
+    }
+
     public static IReadOnlyList<TextSlot> ExtractFromFiles(string uassetPath, string? uexpPath = null)
     {
         byte[] uasset = File.ReadAllBytes(uassetPath);

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
@@ -422,8 +423,8 @@ public sealed class AppSelfUpdaterTests
         Assert.Contains("set \"BAK=%DST%\\%EXE%.bak\"", script, StringComparison.Ordinal);
         Assert.Contains("copy /Y \"%DST%\\%EXE%\" \"%BAK%\"", script, StringComparison.Ordinal);
         Assert.Contains("robocopy \"%SRC%\" \"%DST%\"", script, StringComparison.Ordinal);
-        Assert.Contains(":rollback", script, StringComparison.Ordinal);
-        Assert.Contains("copy /Y \"%BAK%\" \"%DST%\\%EXE%\"", script, StringComparison.Ordinal);
+        Assert.Contains("if errorlevel 8 goto rollback\r\nif not exist \"%DST%\\%EXE%\" goto rollback\r\nif exist \"%BAK%\" del", script, StringComparison.Ordinal);
+        Assert.Contains("copy /Y \"%BAK%\" \"%DST%\\%EXE%\" >nul\r\n    if errorlevel 1 goto end_fail\r\n    del", script, StringComparison.Ordinal);
         Assert.Contains("start \"\" /D \"%DST%\" \"%DST%\\%EXE%\"", script, StringComparison.Ordinal);
         Assert.Contains($"set \"STAGE={stageDir}\"", script, StringComparison.Ordinal);
 
@@ -450,6 +451,41 @@ public sealed class AppSelfUpdaterTests
 
         Assert.Throws<ArgumentOutOfRangeException>(() => AppSelfUpdater.BuildSwapScript(0, extractedDir, installDir));
         Assert.Throws<ArgumentException>(() => AppSelfUpdater.BuildSwapScript(4242, extractedDir, installDir, "..\\evil.exe"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SwapScriptRestoresMissingExecutableAndKeepsBackupIfCopyFails(bool lockBackup)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var ws = new TempWorkspace();
+        string source = Directory.CreateDirectory(ws.PathOf("empty-package")).FullName;
+        File.WriteAllText(Path.Combine(source, "version.txt"), "v2");
+        string install = Directory.CreateDirectory(ws.PathOf("install")).FullName;
+        string executable = Path.Combine(install, "Locara.Desktop.exe");
+        string backup = executable + ".bak";
+        byte[] previous = [0x4d, 0x5a, 0x11];
+        File.WriteAllBytes(backup, previous);
+        string script = ws.PathOf("apply-update.cmd");
+        File.WriteAllText(script, AppSelfUpdater.BuildSwapScript(int.MaxValue, source, install));
+
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
+        {
+            WorkingDirectory = ws.Root, UseShellExecute = false, CreateNoWindow = true,
+            ArgumentList = { "/d", "/c", script }
+        };
+        using (var locked = lockBackup ? File.Open(backup, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+        using (var process = Process.Start(start)!)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try { await process.WaitForExitAsync(timeout.Token); }
+            finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            Assert.Equal(1, process.ExitCode);
+        }
+        Assert.Equal("v2", File.ReadAllText(Path.Combine(install, "version.txt")));
+        Assert.Equal(lockBackup, File.Exists(backup));
+        Assert.Equal(previous, File.ReadAllBytes(lockBackup ? backup : executable));
     }
 
     private static ReleaseCheckResult CreateReleaseResult(long? size = null) =>

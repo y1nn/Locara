@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
 namespace Locara.Core;
@@ -21,6 +22,8 @@ public sealed class SharedTranslationMemory : IDisposable
     private const int MaxSourceLength = 500;
     private const int MaxTargetLength = 800;
     private const int MaxLineCount = 3;
+    private const int LookupChunkSize = 500;
+    private const int ApplyWriteChunkSize = 2000;
 
     private readonly SqliteConnection connection;
     public string DatabasePath { get; }
@@ -144,17 +147,24 @@ public sealed class SharedTranslationMemory : IDisposable
         Execute("BEGIN IMMEDIATE");
         try
         {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO shared_tm(source, target, use_count, source_engine, updated)
+                VALUES($s, $t, 1, $e, CURRENT_TIMESTAMP)
+                ON CONFLICT(source) DO UPDATE SET
+                    target = excluded.target,
+                    use_count = shared_tm.use_count + 1,
+                    source_engine = CASE WHEN excluded.source_engine <> '' THEN excluded.source_engine ELSE shared_tm.source_engine END,
+                    updated = CURRENT_TIMESTAMP
+                """;
+            var pSource = cmd.Parameters.Add("$s", SqliteType.Text);
+            var pTarget = cmd.Parameters.Add("$t", SqliteType.Text);
+            cmd.Parameters.AddWithValue("$e", engine ?? "");
             foreach (var (src, tgt) in eligible)
             {
-                Execute("""
-                    INSERT INTO shared_tm(source, target, use_count, source_engine, updated)
-                    VALUES($s, $t, 1, $e, CURRENT_TIMESTAMP)
-                    ON CONFLICT(source) DO UPDATE SET
-                        target = excluded.target,
-                        use_count = shared_tm.use_count + 1,
-                        source_engine = CASE WHEN excluded.source_engine <> '' THEN excluded.source_engine ELSE shared_tm.source_engine END,
-                        updated = CURRENT_TIMESTAMP
-                    """, ("$s", src), ("$t", tgt), ("$e", engine ?? ""));
+                pSource.Value = src;
+                pTarget.Value = tgt;
+                cmd.ExecuteNonQuery();
             }
             Execute("COMMIT");
             return eligible.Count;
@@ -189,12 +199,12 @@ public sealed class SharedTranslationMemory : IDisposable
         if (pending.Count == 0)
             return new(0, 0, 0, 0, autoApprove);
 
-        var memory = LoadAllMap();
+        var memory = LookupExactMatches(pending.Select(u => u.Source));
         if (memory.Count == 0)
             return new(0, 0, 0, 0, autoApprove);
 
         string engine = new ProjectSettings(store).ScannedEngine;
-        var manualGlossary = store.Glossary();
+        var compiledGlossary = GlossaryConsistencyChecker.Compile(store.Glossary());
 
         var matches = new List<(Unit Unit, string Target)>();
         int skippedTokens = 0;
@@ -211,8 +221,8 @@ public sealed class SharedTranslationMemory : IDisposable
                 continue;
             }
 
-            if (manualGlossary.Count > 0
-                && GlossaryConsistencyChecker.CheckUnit(unit.Source, tmTarget, manualGlossary, engine).Count > 0)
+            if (!compiledGlossary.IsEmpty
+                && GlossaryConsistencyChecker.CheckUnit(unit.Source, tmTarget, compiledGlossary, engine).Count > 0)
             {
                 skippedGlossary++;
                 continue;
@@ -224,7 +234,21 @@ public sealed class SharedTranslationMemory : IDisposable
         if (matches.Count == 0)
             return new(0, 0, skippedTokens, skippedGlossary, autoApprove);
 
-        var applied = store.ApplyPendingTranslations(matches, autoApprove);
+        List<Unit> applied;
+        if (matches.Count <= ApplyWriteChunkSize)
+        {
+            applied = store.ApplyPendingTranslations(matches, autoApprove);
+        }
+        else
+        {
+            applied = new List<Unit>(matches.Count);
+            for (int offset = 0; offset < matches.Count; offset += ApplyWriteChunkSize)
+            {
+                int count = Math.Min(ApplyWriteChunkSize, matches.Count - offset);
+                applied.AddRange(store.ApplyPendingTranslations(matches.GetRange(offset, count), autoApprove));
+            }
+        }
+
         if (applied.Count == 0)
             return new(0, 0, skippedTokens, skippedGlossary, autoApprove);
 
@@ -235,14 +259,44 @@ public sealed class SharedTranslationMemory : IDisposable
 
     public void Clear() => Execute("DELETE FROM shared_tm");
 
-    private Dictionary<string, string> LoadAllMap()
+    public Dictionary<string, string> LookupExactMatches(IEnumerable<string>? sources)
     {
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (sources is null)
+            return map;
+
+        var distinct = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string? source in sources)
+        {
+            if (!string.IsNullOrWhiteSpace(source) && seen.Add(source))
+                distinct.Add(source);
+        }
+
+        if (distinct.Count == 0)
+            return map;
+
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT source, target FROM shared_tm";
-        using var reader = cmd.ExecuteReader();
-        while (reader.Read())
-            map[reader.GetString(0)] = reader.GetString(1);
+        cmd.CommandText = """
+            SELECT s.source, s.target
+            FROM shared_tm AS s
+            INNER JOIN json_each($sources) AS q ON s.source = q.value
+            """;
+        var pSources = cmd.Parameters.Add("$sources", SqliteType.Text);
+
+        for (int offset = 0; offset < distinct.Count; offset += LookupChunkSize)
+        {
+            int count = Math.Min(LookupChunkSize, distinct.Count - offset);
+            var chunk = offset == 0 && count == distinct.Count
+                ? distinct
+                : distinct.GetRange(offset, count);
+            pSources.Value = JsonSerializer.Serialize(chunk);
+
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                map[reader.GetString(0)] = reader.GetString(1);
+        }
+
         return map;
     }
 
@@ -256,10 +310,15 @@ public sealed class SharedTranslationMemory : IDisposable
         Execute("BEGIN IMMEDIATE");
         try
         {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "UPDATE shared_tm SET use_count = use_count + $d, updated = CURRENT_TIMESTAMP WHERE source = $s";
+            var pDelta = cmd.Parameters.Add("$d", SqliteType.Integer);
+            var pSource = cmd.Parameters.Add("$s", SqliteType.Text);
             foreach (var (src, delta) in counts)
             {
-                Execute("UPDATE shared_tm SET use_count = use_count + $d, updated = CURRENT_TIMESTAMP WHERE source = $s",
-                    ("$d", delta), ("$s", src));
+                pDelta.Value = delta;
+                pSource.Value = src;
+                cmd.ExecuteNonQuery();
             }
             Execute("COMMIT");
         }

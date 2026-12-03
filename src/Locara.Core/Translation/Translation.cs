@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace Locara.Core;
@@ -101,10 +102,23 @@ public sealed record TokenInspection(string Token, int ExpectedCount, int Presen
 {
     public bool IsSatisfied => PresentCount == ExpectedCount;
 }
-public sealed record TokenUsage(long InputTokens = 0, long OutputTokens = 0, long TotalTokens = 0)
+[method: JsonConstructor]
+public sealed record TokenUsage(long InputTokens = 0, long OutputTokens = 0, long TotalTokens = 0,
+    long CachedInputTokens = 0, long ReasoningTokens = 0)
 {
+    public TokenUsage(long InputTokens, long OutputTokens, long TotalTokens)
+        : this(InputTokens, OutputTokens, TotalTokens, 0, 0) { }
+
+    public void Deconstruct(out long inputTokens, out long outputTokens, out long totalTokens) =>
+        (inputTokens, outputTokens, totalTokens) = (InputTokens, OutputTokens, TotalTokens);
+
+    [JsonIgnore]
+    public long ExtraThinkingTokens =>
+        Math.Max(0, (TotalTokens > 0 ? TotalTokens : InputTokens + OutputTokens) - InputTokens - OutputTokens);
+
     public static TokenUsage operator +(TokenUsage a, TokenUsage b) =>
-        new(a.InputTokens + b.InputTokens, a.OutputTokens + b.OutputTokens, a.TotalTokens + b.TotalTokens);
+        new(a.InputTokens + b.InputTokens, a.OutputTokens + b.OutputTokens, a.TotalTokens + b.TotalTokens,
+            a.CachedInputTokens + b.CachedInputTokens, a.ReasoningTokens + b.ReasoningTokens);
 }
 public sealed record ChatTurn(string Role, string Content);
 public sealed record StructuredResponse(string Content, TokenUsage Tokens);
@@ -120,8 +134,15 @@ public interface ITranslationProvider
     Task<Dictionary<string,string>> Translate(IReadOnlyList<Unit> units,IReadOnlyDictionary<string,string> glossary,CancellationToken cancellation);
 }
 
+public sealed class ProviderHttpException(string message, System.Net.HttpStatusCode statusCode, TimeSpan? retryAfter = null)
+    : HttpRequestException(message, null, statusCode)
+{
+    public TimeSpan? RetryAfter { get; } = retryAfter;
+}
+
 public sealed partial class ApiProvider : ITranslationProvider
 {
+    private const double DefaultTemperature = 0.2;
     private static readonly HttpClient Client=new(new HttpClientHandler { AllowAutoRedirect = false }){Timeout=TimeSpan.FromSeconds(180)};
     private readonly ProviderOptions options;
     private readonly string engine;
@@ -187,13 +208,16 @@ public sealed partial class ApiProvider : ITranslationProvider
         string prompt="Translate game text to Arabic. Preserve each __LOCARA_n__ token exactly. Use context and terminology. Return only a flat JSON object like {\"<supplied id>\":\"<Arabic translation>\"}, using every exact input id once. Do not copy the input envelope or its context fields.\n"+JsonSerializer.Serialize(new{glossary,entries=masked.Select(x=>new{id=realToWire[x.Unit.Id],text=x.Mask.Text,context=x.Unit.Context})});
         string provider=options.Provider.ToLowerInvariant();
         bool jsonObject = provider == "deepseek" || (provider == "openai-compatible" && options.JsonMode);
+        bool sendTemp = SupportsCustomTemperature(provider, options.Model);
         object body = provider switch
         {
             "gemini" => new { contents = new[] { new { parts = new[] { new { text = prompt } } } }, generationConfig = new { responseMimeType = "application/json" } },
             "anthropic" => new { model = options.Model, max_tokens = 8192, messages = new[] { new { role = "user", content = prompt } } },
             "azure" => masked.Select(x => new { Text = x.Mask.Text }).ToArray(),
-            _ when jsonObject => new { model = options.Model, messages = new[] { new { role = "user", content = prompt } }, temperature = 0.2, response_format = new { type = "json_object" } },
-            _ => new { model = options.Model, messages = new[] { new { role = "user", content = prompt } }, temperature = 0.2 }
+            _ when jsonObject && sendTemp => new { model = options.Model, messages = new[] { new { role = "user", content = prompt } }, temperature = DefaultTemperature, response_format = new { type = "json_object" } },
+            _ when jsonObject => new { model = options.Model, messages = new[] { new { role = "user", content = prompt } }, response_format = new { type = "json_object" } },
+            _ when sendTemp => new { model = options.Model, messages = new[] { new { role = "user", content = prompt } }, temperature = DefaultTemperature },
+            _ => new { model = options.Model, messages = new[] { new { role = "user", content = prompt } } }
         };
         using var doc = await Send(body, cancellation);
         LastTokens = ExtractUsage(doc.RootElement);
@@ -438,14 +462,26 @@ public sealed partial class ApiProvider : ITranslationProvider
         return payload;
     }
 
-    internal async Task<string> RequestStructured(string instructions, string data, CancellationToken cancellation) =>
-        (await RequestStructuredWithUsage(instructions, data, cancellation)).Content;
+    internal Task<string> RequestStructured(string instructions, string data, CancellationToken cancellation) =>
+        RequestStructured(instructions, data, cancellation, DefaultTemperature);
+
+    internal async Task<string> RequestStructured(string instructions, string data, CancellationToken cancellation,
+        double? temperature = DefaultTemperature) =>
+        (await RequestStructuredWithUsage(instructions, data, cancellation, temperature)).Content;
 
     internal Task<StructuredResponse> RequestStructuredWithUsage(string instructions, string data, CancellationToken cancellation) =>
-        RequestChatWithUsage(instructions, null, data, cancellation);
+        RequestStructuredWithUsage(instructions, data, cancellation, DefaultTemperature);
+
+    internal Task<StructuredResponse> RequestStructuredWithUsage(string instructions, string data, CancellationToken cancellation,
+        double? temperature = DefaultTemperature) =>
+        RequestChatWithUsage(instructions, null, data, cancellation, temperature);
+
+    internal Task<StructuredResponse> RequestChatWithUsage(string instructions, IReadOnlyList<ChatTurn>? history,
+        string data, CancellationToken cancellation) =>
+        RequestChatWithUsage(instructions, history, data, cancellation, DefaultTemperature);
 
     internal async Task<StructuredResponse> RequestChatWithUsage(string instructions, IReadOnlyList<ChatTurn>? history,
-        string data, CancellationToken cancellation)
+        string data, CancellationToken cancellation, double? temperature = DefaultTemperature)
     {
         string provider = options.Provider.ToLowerInvariant();
         if (provider == "azure")
@@ -453,6 +489,8 @@ public sealed partial class ApiProvider : ITranslationProvider
 
         var normalizedTurns = NormalizeAlternatingHistory(history);
         bool jsonObject = provider == "deepseek" || (provider == "openai-compatible" && options.JsonMode);
+        double? customTemperature = temperature.HasValue && SupportsCustomTemperature(provider, options.Model)
+            ? temperature : null;
 
         object body;
         if (provider == "gemini")
@@ -464,11 +502,13 @@ public sealed partial class ApiProvider : ITranslationProvider
                 contents.Add(new { role = gRole, parts = new[] { new { text = turn.Content } } });
             }
             contents.Add(new { role = "user", parts = new[] { new { text = data } } });
+            var generationConfig = new Dictionary<string, object> { ["responseMimeType"] = "application/json" };
+            if (customTemperature is { } temp) generationConfig["temperature"] = temp;
             body = new
             {
                 systemInstruction = new { parts = new[] { new { text = instructions } } },
                 contents,
-                generationConfig = new { responseMimeType = "application/json" }
+                generationConfig
             };
         }
         else if (provider == "anthropic")
@@ -477,7 +517,18 @@ public sealed partial class ApiProvider : ITranslationProvider
             foreach (var turn in normalizedTurns)
                 messages.Add(new { role = turn.Role, content = turn.Content });
             messages.Add(new { role = "user", content = data });
-            body = new { model = options.Model, max_tokens = 8192, system = instructions, messages };
+            var request = new Dictionary<string, object>
+            {
+                ["model"] = options.Model,
+                ["max_tokens"] = 8192,
+                ["system"] = string.IsNullOrEmpty(instructions) ? "" : new[]
+                {
+                    new { type = "text", text = instructions, cache_control = new { type = "ephemeral" } }
+                },
+                ["messages"] = messages
+            };
+            if (customTemperature is { } temp) request["temperature"] = temp;
+            body = request;
         }
         else
         {
@@ -488,15 +539,29 @@ public sealed partial class ApiProvider : ITranslationProvider
             foreach (var turn in normalizedTurns)
                 messages.Add(new { role = turn.Role, content = turn.Content });
             messages.Add(new { role = "user", content = data });
-            body = jsonObject
-                ? new { model = options.Model, messages, response_format = new { type = "json_object" } }
-                : new { model = options.Model, messages };
+            var request = new Dictionary<string, object> { ["model"] = options.Model, ["messages"] = messages };
+            if (jsonObject) request["response_format"] = new { type = "json_object" };
+            if (customTemperature is { } temp) request["temperature"] = temp;
+            body = request;
         }
 
         using var response = await Send(body, cancellation);
         var tokens = ExtractUsage(response.RootElement);
         LastTokens = tokens;
         return new(ExtractMessage(response.RootElement), tokens);
+    }
+
+    internal static bool SupportsCustomTemperature(string provider, string model)
+    {
+        model = model.Trim();
+        if (model.Length == 0) return true;
+        int slash = model.LastIndexOf('/');
+        string slug = slash >= 0 && slash + 1 < model.Length ? model[(slash + 1)..].Trim() : model;
+        const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+        return !(slug.StartsWith("o1", comparison) || slug.StartsWith("o3", comparison)
+            || slug.StartsWith("o4", comparison) || slug.StartsWith("gpt-5", comparison)
+            || slug.StartsWith("gpt-6", comparison) || model.Contains("reasoner", comparison)
+            || model.Contains("deepseek-r1", comparison) || model.Contains("qwq", comparison));
     }
 
     private static List<ChatTurn> NormalizeAlternatingHistory(IReadOnlyList<ChatTurn>? history)
@@ -528,8 +593,9 @@ public sealed partial class ApiProvider : ITranslationProvider
     internal TokenUsage ExtractUsage(JsonElement response)
     {
         if (response.ValueKind != JsonValueKind.Object) return new();
-        static long ReadLong(JsonElement obj, string name) =>
-            obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.Number && prop.TryGetInt64(out long val) ? val : 0;
+        static long ReadLong(JsonElement obj, string name, long fallback = 0) =>
+            obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var prop)
+                && prop.ValueKind == JsonValueKind.Number && prop.TryGetInt64(out long val) ? val : fallback;
 
         string provider = options.Provider.ToLowerInvariant();
         if (provider == "gemini")
@@ -538,15 +604,19 @@ public sealed partial class ApiProvider : ITranslationProvider
             long input = ReadLong(meta, "promptTokenCount");
             long output = ReadLong(meta, "candidatesTokenCount");
             long total = ReadLong(meta, "totalTokenCount");
-            if (total == 0) total = input + output + ReadLong(meta, "thoughtsTokenCount");
-            return new(input, output, total);
+            long cached = ReadLong(meta, "cachedContentTokenCount");
+            long thoughts = ReadLong(meta, "thoughtsTokenCount");
+            return new(input, output, total > 0 ? total : input + output + thoughts, cached, thoughts);
         }
         if (provider == "anthropic")
         {
             if (!response.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return new();
-            long input = ReadLong(usage, "input_tokens");
+            long uncached = ReadLong(usage, "input_tokens");
+            long cacheCreate = ReadLong(usage, "cache_creation_input_tokens");
+            long cacheRead = ReadLong(usage, "cache_read_input_tokens");
             long output = ReadLong(usage, "output_tokens");
-            return new(input, output, input + output);
+            long input = uncached + cacheCreate + cacheRead;
+            return new(input, output, input + output, cacheRead);
         }
         if (response.TryGetProperty("usage", out var openai) && openai.ValueKind == JsonValueKind.Object)
         {
@@ -555,8 +625,11 @@ public sealed partial class ApiProvider : ITranslationProvider
             long output = ReadLong(openai, "completion_tokens");
             if (output == 0) output = ReadLong(openai, "output_tokens");
             long total = ReadLong(openai, "total_tokens");
-            if (total == 0) total = input + output;
-            return new(input, output, total);
+            openai.TryGetProperty("prompt_tokens_details", out var promptDetails);
+            openai.TryGetProperty("completion_tokens_details", out var completionDetails);
+            long cached = ReadLong(promptDetails, "cached_tokens", ReadLong(openai, "prompt_cache_hit_tokens"));
+            long reasoning = ReadLong(completionDetails, "reasoning_tokens");
+            return new(input, output, total > 0 ? total : input + output, cached, reasoning);
         }
         return new();
     }
@@ -923,6 +996,15 @@ public sealed partial class ApiProvider : ITranslationProvider
         }
     }
 
+    internal static TimeSpan? ParseRetryAfter(System.Net.Http.Headers.RetryConditionHeaderValue? header, DateTimeOffset now)
+    {
+        TimeSpan? delay = header?.Delta ?? (header?.Date is { } date ? date - now : null);
+        if (delay is not { } value) return null;
+        if (value <= TimeSpan.Zero) return TimeSpan.Zero;
+        var maximum = TimeSpan.FromSeconds(120);
+        return value > maximum ? maximum : value;
+    }
+
     private async Task<JsonDocument> Send(object body, CancellationToken cancellation)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint) { Content = JsonContent.Create(body) };
@@ -930,11 +1012,12 @@ public sealed partial class ApiProvider : ITranslationProvider
         using var response=await SendRequest(request, options, cancellation);
         if (!response.IsSuccessStatusCode)
         {
+            var retryAfter = ParseRetryAfter(response.Headers.RetryAfter, DateTimeOffset.UtcNow);
             string detail = await ReadErrorDetail(response, cancellation);
-            throw new HttpRequestException(
+            throw new ProviderHttpException(
                 "Provider returned HTTP " + (int)response.StatusCode + ". Inspect quota, credentials and model. Retry this batch explicitly."
                 + (detail.Length > 0 ? " (" + detail + ")" : ""),
-                null, response.StatusCode);
+                response.StatusCode, retryAfter);
         }
         return JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellation));
     }
@@ -965,9 +1048,71 @@ public sealed class TranslationRunner(ProjectStore store)
             Get("scan_version"), Get("engine"), Get("scanned_engine"));
     }
 
-    public (int Units, int Characters) Estimate() => store.Query(
-        "SELECT COUNT(*),COALESCE(SUM(length(source)),0) FROM units WHERE active=1 AND status='pending'",
-        row => (row.GetInt32(0), row.GetInt32(1)))[0];
+    public static List<Unit> FilterUnitsByProjectCategories(ProjectStore store, IEnumerable<Unit> units,
+        bool includeExcludedCategories = false)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(units);
+        if (includeExcludedCategories)
+            return [.. units];
+
+        var settings = new ProjectSettings(store);
+        ContentCategory selectedCategories = settings.SelectedContentCategories;
+        if (selectedCategories == ContentCategory.All)
+            return [.. units];
+        if (selectedCategories == ContentCategory.None)
+            return [];
+
+        return ContentCategoryClassifier.Filter(units, selectedCategories, settings.ScannedEngine);
+    }
+
+    public List<Unit> ResolveProjectPendingUnits(bool includeExcludedCategories = false, int limit = -1)
+    {
+        if (limit == 0)
+            return [];
+
+        var settings = new ProjectSettings(store);
+        ContentCategory selectedCategories = settings.SelectedContentCategories;
+        if (includeExcludedCategories || selectedCategories == ContentCategory.All)
+        {
+            return store.Query("""
+                SELECT id,path,locator,source,target,context,status,warning,revision,imported
+                FROM units WHERE active=1 AND status='pending' ORDER BY path,locator LIMIT $n
+                """, ProjectStore.ReadUnit, ("$n", limit < 0 ? -1 : limit));
+        }
+
+        if (selectedCategories == ContentCategory.None)
+            return [];
+
+        var pending = store.Query("""
+            SELECT id,path,locator,source,target,context,status,warning,revision,imported
+            FROM units WHERE active=1 AND status='pending' ORDER BY path,locator
+            """, ProjectStore.ReadUnit);
+        var filtered = ContentCategoryClassifier.Filter(pending, selectedCategories, settings.ScannedEngine);
+        if (limit >= 0 && filtered.Count > limit)
+            return filtered.GetRange(0, limit);
+        return filtered;
+    }
+
+    public (int Units, int Characters) Estimate() => Estimate(includeExcludedCategories: false);
+
+    public (int Units, int Characters) Estimate(bool includeExcludedCategories)
+    {
+        var settings = new ProjectSettings(store);
+        ContentCategory selectedCategories = settings.SelectedContentCategories;
+        if (includeExcludedCategories || selectedCategories == ContentCategory.All)
+        {
+            return store.Query(
+                "SELECT COUNT(*),COALESCE(SUM(length(source)),0) FROM units WHERE active=1 AND status='pending'",
+                row => (row.GetInt32(0), row.GetInt32(1)))[0];
+        }
+
+        if (selectedCategories == ContentCategory.None)
+            return (0, 0);
+
+        var pending = ResolveProjectPendingUnits(includeExcludedCategories: false);
+        return (pending.Count, pending.Sum(unit => unit.Source.Length));
+    }
 
     private string JobSetting => "translation-job:" + store.Get("source_scope");
     public TranslationJob? LastJob => store.Get(JobSetting) is { Length: > 0 } saved
@@ -1007,11 +1152,8 @@ public sealed class TranslationRunner(ProjectStore store)
     public TranslationUsage Usage(TranslationJob job) => store.Get("translation-usage:" + job.Id) is { Length: > 0 } saved
         ? JsonSerializer.Deserialize<TranslationUsage>(saved)! : new(0, 0);
 
-    private List<Unit> Pending(string? selection, int limit) => selection == null
-        ? store.Query("""
-            SELECT id,path,locator,source,target,context,status,warning,revision,imported
-            FROM units WHERE active=1 AND status='pending' ORDER BY path,locator LIMIT $n
-            """, ProjectStore.ReadUnit, ("$n", limit))
+    private List<Unit> Pending(string? selection, int limit, bool includeExcludedCategories = false) => selection == null
+        ? ResolveProjectPendingUnits(includeExcludedCategories, limit)
         : store.Query("""
             SELECT units.id,units.path,locator,source,target,context,status,warning,revision,imported
             FROM json_each($selection) AS selected CROSS JOIN units
@@ -1048,7 +1190,8 @@ public sealed class TranslationRunner(ProjectStore store)
     }
 
     public async Task Run(ProviderOptions options, IProgress<TranslationProgress>? progress = null,
-        CancellationToken cancellation = default, ITranslationProvider? provider = null, TranslationJob? job = null)
+        CancellationToken cancellation = default, ITranslationProvider? provider = null, TranslationJob? job = null,
+        bool includeExcludedCategories = false)
     {
         if (options.BatchSize < 1 || options.MaxRequests < 1 || options.MaxCharacters < 1 || options.MaxUnits is <= 0)
             throw new ArgumentException("Positive batch and budget limits required.");
@@ -1065,7 +1208,7 @@ public sealed class TranslationRunner(ProjectStore store)
         int done = 0, characters = 0, requests = 0;
         var sessionTokens = new TokenUsage();
         string? selection = job == null ? null : JsonSerializer.Serialize(job.Rows);
-        int total = Math.Min(job == null ? Estimate().Units : Estimate(job).Units, options.MaxUnits ?? int.MaxValue);
+        int total = Math.Min(job == null ? Estimate(includeExcludedCategories).Units : Estimate(job).Units, options.MaxUnits ?? int.MaxValue);
         bool registerJob = job != null;
         while (true)
         {
@@ -1090,7 +1233,7 @@ public sealed class TranslationRunner(ProjectStore store)
                     if (registerJob) store.Set(JobSetting, JsonSerializer.Serialize(job));
                 }
 
-                batch = Pending(selection, remaining);
+                batch = Pending(selection, remaining, includeExcludedCategories);
                 int selected = batch.Count;
                 if (selected > 0) ReuseApprovedTranslations(batch);
                 reused = selected - batch.Count;
@@ -1137,7 +1280,10 @@ public sealed class TranslationRunner(ProjectStore store)
                 failures++;
                 RecoverAttempts();
                 progress?.Report(new(done, total, "إعادة محاولة الدفعة", sessionTokens));
-                await Task.Delay(TimeSpan.FromSeconds(failures), cancellation);
+                var delay = TimeSpan.FromSeconds(failures);
+                if (error is ProviderHttpException { RetryAfter: { } retryAfter } && retryAfter > delay)
+                    delay = retryAfter;
+                await Task.Delay(delay, cancellation);
                 continue;
             }
             TokenUsage batchTokens = new();
