@@ -16,11 +16,22 @@ public partial class MainWindow
 
     private sealed class BotTermRow(string source, string target, string note, bool canMutate) : System.ComponentModel.INotifyPropertyChanged
     {
+        private string target = target;
         private bool canMutate = canMutate;
         public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
         public string Source { get; } = source;
-        public string Target { get; } = target;
+        public string Target
+        {
+            get => target;
+            set
+            {
+                string next = value ?? "";
+                if (target == next) return;
+                target = next;
+                PropertyChanged?.Invoke(this, new(nameof(Target)));
+            }
+        }
         public string Note { get; } = note;
         public string OriginLabel => Note == "lore-bot" ? "[بوت الكشّاف]" : "[بوت المشهد]";
 
@@ -45,8 +56,12 @@ public partial class MainWindow
     private Dictionary<string, string> cachedManualGlossary = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, GlossaryUnitViolation> glossaryViolationsById = new(StringComparer.Ordinal);
     private GlossaryAuditReport? lastGlossaryAudit;
+    private HashSet<string> botNoteUnitIds = new(StringComparer.Ordinal);
+    private int botNoteValidSuggestionCount;
+    private int botNoteTotalCount;
     private bool updatingInspector;
     private bool syncingEditorChips;
+    private bool loadingLoreSettings;
     private bool loadingSharedMemoryPref;
     private bool loadingUpdatePref;
     private bool checkingUpdates;
@@ -245,15 +260,17 @@ public partial class MainWindow
             var data = await Task.Run(() =>
             {
                 using var store = new ProjectStore(path);
+                var projSettings = new ProjectSettings(store);
                 var team = new TranslationTeam(store);
-                string brief = team.Latest is { } plan ? team.WorldBrief(plan) : "";
+                string brief = team.Latest is { } plan ? team.WorldBrief(plan) : projSettings.WorldBrief;
+                PlayerAddressMode playerAddress = projSettings.PlayerAddress;
                 var botEntries = store.BotGlossaryEntries();
                 var manual = store.Glossary().OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).ToList();
-                return (Brief: brief, BotEntries: botEntries, Manual: manual);
+                return (Brief: brief, PlayerAddress: playerAddress, BotEntries: botEntries, Manual: manual);
             });
             if (!IsLoaded || projectPath != path) return;
 
-            ApplyLoreAndGlossaryData(data.Brief, data.BotEntries, data.Manual);
+            ApplyLoreAndGlossaryData(data.Brief, data.BotEntries, data.Manual, data.PlayerAddress);
         }
         catch (Exception error)
         {
@@ -261,13 +278,34 @@ public partial class MainWindow
         }
     }
 
-    private void ApplyLoreAndGlossaryData(string brief, IReadOnlyList<BotGlossaryEntry> botEntries, List<KeyValuePair<string, string>> manual)
+    private void ApplyLoreAndGlossaryData(string brief, IReadOnlyList<BotGlossaryEntry> botEntries,
+        List<KeyValuePair<string, string>> manual, PlayerAddressMode? playerAddress = null)
     {
-        WorldBriefText.Text = string.IsNullOrWhiteSpace(brief)
-            ? "تُبنى بطاقة عالم اللعبة تلقائياً عند بدء تشغيل البوتات لتوحيد النبرة وأسماء الشخصيات عبر كل المشاهد."
-            : brief;
+        string cleanBrief = brief ?? "";
+        WorldBriefText.Text = cleanBrief;
+        if (WorldBriefEmptyHint != null)
+            WorldBriefEmptyHint.Visibility = string.IsNullOrWhiteSpace(cleanBrief) ? Visibility.Visible : Visibility.Collapsed;
+
+        if (playerAddress is { } mode && PlayerAddressSelector != null)
+        {
+            loadingLoreSettings = true;
+            try
+            {
+                PlayerAddressSelector.SelectedValue = mode switch
+                {
+                    PlayerAddressMode.Feminine => "feminine",
+                    PlayerAddressMode.Neutral => "neutral",
+                    _ => "masculine"
+                };
+            }
+            finally { loadingLoreSettings = false; }
+        }
 
         bool canMutate = work == null;
+        WorldBriefText.IsEnabled = canMutate;
+        if (SaveWorldBriefBtn != null) SaveWorldBriefBtn.IsEnabled = canMutate;
+        if (PlayerAddressSelector != null) PlayerAddressSelector.IsEnabled = canMutate;
+
         botTermRows.Clear();
         foreach (var entry in botEntries)
             botTermRows.Add(new BotTermRow(entry.Source, entry.Target, entry.Note, canMutate));
@@ -281,30 +319,108 @@ public partial class MainWindow
 
         if (LoreBotBadge != null && work == null)
         {
-            bool hasLore = !string.IsNullOrWhiteSpace(brief) || botTermRows.Count > 0;
+            bool hasLore = !string.IsNullOrWhiteSpace(cleanBrief) || botTermRows.Count > 0;
             LoreBotBadge.Text = hasLore ? $"جاهز ({botTermRows.Count:N0} مصطلح)" : "في الانتظار";
             LoreBotBadge.SetResourceReference(TextBlock.ForegroundProperty, hasLore ? "SuccessFg" : "TextMuted");
             if (LoreBotDetail != null)
             {
                 LoreBotDetail.Text = hasLore
-                    ? (string.IsNullOrWhiteSpace(brief)
+                    ? (string.IsNullOrWhiteSpace(cleanBrief)
                         ? $"اكتشف البوت {botTermRows.Count:N0} مصطلحاً — انقر للمراجعة أو التثبيت"
-                        : brief)
+                        : cleanBrief)
                     : "يبني بطاقة عالم اللعبة ويكتشف الأسماء والمصطلحات تلقائياً";
             }
         }
     }
 
+    private void WorldBriefTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (WorldBriefEmptyHint != null && WorldBriefText != null)
+            WorldBriefEmptyHint.Visibility = string.IsNullOrWhiteSpace(WorldBriefText.Text) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void PlayerAddressChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || loadingLoreSettings || projectPath is not { } path || work != null) return;
+        string tag = PlayerAddressSelector?.SelectedValue as string ?? "masculine";
+        PlayerAddressMode mode = tag switch
+        {
+            "feminine" => PlayerAddressMode.Feminine,
+            "neutral" => PlayerAddressMode.Neutral,
+            _ => PlayerAddressMode.MasculineDefault
+        };
+        try
+        {
+            using var store = new ProjectStore(path);
+            new ProjectSettings(store).PlayerAddress = mode;
+            Status.Text = mode switch
+            {
+                PlayerAddressMode.Feminine => "حُفظ أسلوب مخاطبة اللاعب: مؤنث (أنتِ).",
+                PlayerAddressMode.Neutral => "حُفظ أسلوب مخاطبة اللاعب: محايد / جمع.",
+                _ => "حُفظ أسلوب مخاطبة اللاعب: مذكر افتراضي (أنتَ)."
+            };
+        }
+        catch (Exception error) { Status.Text = error.Message; }
+    }
+
+    private async void SaveWorldBriefClick(object sender, RoutedEventArgs e)
+    {
+        if (work != null || projectPath is not { } path) return;
+        string brief = (WorldBriefText.Text ?? "").Trim();
+        try
+        {
+            await Task.Run(() =>
+            {
+                string? latestRunId = null;
+                using (var store = new ProjectStore(path))
+                {
+                    var projSettings = new ProjectSettings(store);
+                    projSettings.WorldBrief = brief;
+                    var team = new TranslationTeam(store);
+                    if (team.Latest is { } latest && latest.Scope == projSettings.SourceScope)
+                        latestRunId = latest.Id;
+                }
+                if (latestRunId != null)
+                {
+                    var csb = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+                    {
+                        DataSource = Path.Combine(path, "project.db"),
+                        Pooling = false,
+                        DefaultTimeout = 5
+                    };
+                    using var conn = new Microsoft.Data.Sqlite.SqliteConnection(csb.ToString());
+                    conn.Open();
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "PRAGMA busy_timeout=5000; UPDATE team_runs SET world_brief=$brief WHERE id=$id";
+                    cmd.Parameters.AddWithValue("$brief", brief);
+                    cmd.Parameters.AddWithValue("$id", latestRunId);
+                    cmd.ExecuteNonQuery();
+                }
+            });
+            if (!IsLoaded || projectPath != path) return;
+            await ReloadLoreAndGlossariesAsync();
+            Status.Text = "حُفظت بطاقة عالم اللعبة.";
+        }
+        catch (Exception error) { Status.Text = error.Message; }
+    }
+
     private async void PromoteBotTermClick(object sender, RoutedEventArgs e)
     {
-        if (work != null || projectPath is not { } path || sender is not Button { Tag: string termSource }) return;
+        if (work != null || projectPath is not { } path) return;
+        var element = sender as FrameworkElement;
+        var row = element?.DataContext as BotTermRow;
+        string? termSource = row?.Source ?? element?.Tag as string;
+        if (string.IsNullOrWhiteSpace(termSource)) return;
+        string? targetOverride = row?.Target?.Trim();
+        if (string.IsNullOrEmpty(targetOverride)) targetOverride = null;
         try
         {
             await Task.Run(() =>
             {
                 using var store = new ProjectStore(path);
-                store.PromoteBotTerm(termSource);
+                store.PromoteBotTerm(termSource, targetOverride);
             });
+            InvalidateEditorCategoryCache();
             Status.Text = $"ثُبّت المصطلح «{termSource}» في معجمك اليدوي المعتمد.";
             await ReloadLoreAndGlossariesAsync();
         }
@@ -423,15 +539,20 @@ public partial class MainWindow
                 EditorChipGlossary.IsChecked = filter == "glossary";
             if (EditorChipLength != null)
                 EditorChipLength.IsChecked = filter == "length";
+            if (EditorChipBotNotes != null)
+                EditorChipBotNotes.IsChecked = filter == "bot-notes";
             if (GlossaryAuditBanner != null)
                 GlossaryAuditBanner.Visibility = filter == "glossary" && lastGlossaryAudit is { ViolatingUnitCount: > 0 }
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             UpdateLengthAuditBanner(filter);
+            UpdateBotNotesAuditBanner(filter);
         }
         finally { syncingEditorChips = false; }
         UpdateEditorClearFiltersVisibility();
     }
+
+    private async void RefreshEditorWhileRunningClick(object sender, RoutedEventArgs e) => await RefreshRows();
 
     private void SelectEditorRow(object sender, SelectionChangedEventArgs e)
     {
@@ -691,7 +812,7 @@ public partial class MainWindow
 
     private void ApproveSelectedAndAdvance()
     {
-        if (!Rows.IsEnabled || projectPath == null || Rows.SelectedItem is not Unit current) return;
+        if (work != null || !Rows.IsEnabled || projectPath == null || Rows.SelectedItem is not Unit current) return;
         var selectedSet = Rows.SelectedItems.OfType<Unit>().ToHashSet();
         if (selectedSet.Count == 0) selectedSet.Add(current);
         if (!SaveEdits(approveUnits: selectedSet)) return;
@@ -1169,5 +1290,118 @@ public partial class MainWindow
         if (work != null || lastGlossaryAudit is not { ViolatingUnitCount: > 0 } audit) return;
         var violatingUnits = audit.Items.Select(i => i.Unit).ToList();
         await StartTargetedGlossaryReviewAsync(violatingUnits);
+    }
+
+    // ==================== ACTIONABLE BOT AUDITOR NOTES ====================
+
+    private void ResetBotNotesState()
+    {
+        botNoteUnitIds = new HashSet<string>(StringComparer.Ordinal);
+        botNoteValidSuggestionCount = 0;
+        botNoteTotalCount = 0;
+        InvalidateEditorCategoryCache();
+        if (BotNotesAuditBanner != null) BotNotesAuditBanner.Visibility = Visibility.Collapsed;
+        if (EditorChipBotNotes != null)
+        {
+            EditorChipBotNotes.Visibility = Visibility.Collapsed;
+            EditorChipBotNotes.Content = "ملاحظات المدقق";
+        }
+        if (ReviewStatus == "bot-notes" && ReviewFilter != null)
+            ReviewFilter.SelectedValue = "";
+    }
+
+    private void ApplyBotNotesState(HashSet<string> flaggedUnitIds, int validSuggestionCount, int totalNotesCount)
+    {
+        bool idsChanged = !botNoteUnitIds.SetEquals(flaggedUnitIds);
+        botNoteUnitIds = new HashSet<string>(flaggedUnitIds, StringComparer.Ordinal);
+        botNoteValidSuggestionCount = Math.Max(0, validSuggestionCount);
+        botNoteTotalCount = Math.Max(totalNotesCount, botNoteUnitIds.Count);
+        if (idsChanged)
+            InvalidateEditorCategoryCache();
+
+        if (EditorChipBotNotes != null)
+        {
+            bool hasNotes = botNoteUnitIds.Count > 0;
+            EditorChipBotNotes.Visibility = hasNotes ? Visibility.Visible : Visibility.Collapsed;
+            EditorChipBotNotes.Content = hasNotes ? $"ملاحظات المدقق ({botNoteUnitIds.Count:N0})" : "ملاحظات المدقق";
+        }
+        UpdateBotNotesAuditBanner();
+    }
+
+    private void UpdateBotNotesAuditBanner(string? currentFilter = null)
+    {
+        if (BotNotesAuditBanner == null) return;
+        string filter = currentFilter ?? ReviewStatus;
+        if (filter != "bot-notes" || botNoteUnitIds.Count == 0)
+        {
+            BotNotesAuditBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        BotNotesAuditBannerTitle.Text = $"ملاحظات المدقق: {botNoteUnitIds.Count:N0} سطر بحاجة إلى مراجعة";
+        BotNotesAuditBannerDetail.Text = botNoteValidSuggestionCount > 0
+            ? $"يوجد {botNoteValidSuggestionCount:N0} مقترح جاهز من البوت المدقق — يمكنك تطبيق السليم منها فوراً أو إعادة محاولة هذه الأسطر بالبوت."
+            : "راجع هذه الأسطر يدوياً في المحرّر أو أعد محاولتها بالبوت فقط.";
+
+        if (EditorApplyBotNotesBtn != null)
+        {
+            EditorApplyBotNotesBtn.Visibility = botNoteValidSuggestionCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+            EditorApplyBotNotesBtn.Content = $"تطبيق مقترحات المدقق السليمة ({botNoteValidSuggestionCount:N0})";
+            EditorApplyBotNotesBtn.IsEnabled = work == null;
+        }
+        if (EditorRetryBotNotesBtn != null)
+            EditorRetryBotNotesBtn.IsEnabled = work == null;
+        BotNotesAuditBanner.Visibility = Visibility.Visible;
+    }
+
+    private async void ApplyValidBotNoteSuggestionsClick(object sender, RoutedEventArgs e) =>
+        await ApplyValidBotNoteSuggestionsCoreAsync();
+
+    private async Task ApplyValidBotNoteSuggestionsCoreAsync()
+    {
+        if (work != null || projectPath is not { } path || !SaveEdits()) return;
+        bool approve = AutoApproveReviewed?.IsChecked == true;
+        try
+        {
+            var outcome = await Task.Run(() =>
+            {
+                using var store = new ProjectStore(path);
+                var team = new TranslationTeam(store);
+                int applied = team.ApplyValidNoteSuggestions(approve: approve);
+                var latest = team.Latest;
+                var remainingIds = latest == null ? new HashSet<string>(StringComparer.Ordinal) : team.ReadFlaggedNoteUnitIds(latest);
+                var remainingNotes = latest == null ? Array.Empty<TeamNote>() : team.Notes(latest);
+                int remainingValid = remainingNotes.Count(n => !string.IsNullOrWhiteSpace(n.Id) && !string.IsNullOrWhiteSpace(n.Suggestion));
+                return (Applied: applied, RemainingIds: remainingIds, RemainingValid: remainingValid, RemainingTotal: remainingNotes.Count);
+            });
+            if (!IsLoaded || projectPath != path) return;
+
+            ApplyBotNotesState(outcome.RemainingIds, outcome.RemainingValid, outcome.RemainingTotal);
+            if (outcome.Applied > 0)
+            {
+                InvalidateEditorCategoryCache();
+                if (approve) SyncProjectApprovedToSharedMemoryBackground(path);
+                Status.Text = $"طُبّق {outcome.Applied:N0} مقترح سليم من ملاحظات المدقق.";
+                UpdateOverview();
+                if (botNoteUnitIds.Count == 0 && ReviewStatus == "bot-notes")
+                {
+                    offset = 0;
+                    ReviewFilter.SelectedValue = "";
+                }
+                await RefreshRows();
+            }
+            else
+            {
+                Status.Text = "لا توجد مقترحات جاهزة تجتاز فحص الرموز والمعجم والجودة تلقائياً — راجعها أو أعد المحاولة بالبوت.";
+            }
+        }
+        catch (Exception error) { Status.Text = error.Message; }
+    }
+
+    private async void ExitBotNotesFilterClick(object sender, RoutedEventArgs e)
+    {
+        offset = 0;
+        ReviewFilter.SelectedValue = "";
+        await RefreshRows();
     }
 }

@@ -67,6 +67,24 @@ public partial class MainWindow
     private static string FormatUsd(double amount) =>
         amount <= 0 ? "$0.00" : amount < 0.01 ? $"${amount:0.0000}" : $"${amount:0.00}";
 
+    private (double Cost, long Requests, long Tokens, int UnknownPriceModels) ComputeBaselineUsageSummary()
+    {
+        double totalCost = 0;
+        long totalReqs = 0, totalTokens = 0;
+        int unknownPriceModels = 0;
+        foreach (var entry in lastProjectUsage)
+        {
+            totalReqs += entry.Requests;
+            totalTokens += entry.TotalTokens;
+            var (price, _) = ResolveModelPrice(entry.Model);
+            if (price != null)
+                totalCost += ModelPricing.CalculateCost(entry, price);
+            else if (entry.TotalTokens > 0)
+                unknownPriceModels++;
+        }
+        return (totalCost, totalReqs, totalTokens, unknownPriceModels);
+    }
+
     private void ApplyProjectUsage(IReadOnlyList<ModelUsageEntry> entries)
     {
         lastProjectUsage = entries.ToList();

@@ -17,15 +17,15 @@ public sealed partial class TranslationTeam
     private const string TranslationContract = "أعد لكل معرّف قيمة نصية بالعربية. حافظ على رموز __LOCARA_n__ حرفياً مرة واحدة لكل ظهور.";
     private const string ReviewContract = "أعد لكل معرّف كائناً بالحقل ok (قيمة منطقية). عند قبول السطر (ok=true) اترك reason وsuggestion فارغَين \"\" أو احذفهما تماماً للاختصار والسرعة. اكتب reason (سبب مختصر) وsuggestion (الترجمة العربية البديلة الكاملة والجاهزة مباشرة مع الإبقاء التام على جميع الرموز المحمية) فقط للأسطر المرفوضة (ok=false). افحص المعنى والنبرة والمصطلحات والرموز، ولا تطلب أبداً تعريب أو تعديل أي رمز مدرج في protectedTokens (بما فيها صيغ SmartFormat مثل {...:plural:...} أو وسوم BBCode/HTML) لأن المحرك يستبدلها برمجياً. لا تعتمد السطر نيابة عن المستخدم.";
 
-    private sealed record Review(bool Ok, string Reason = "", string Suggestion = "");
+    private sealed record Review(bool Ok, string Reason = "", string Suggestion = "", bool? LocalOnly = null, bool Unavailable = false);
 
     private sealed record BatchRequest(TeamRequest Request, ResolvedRoute Route, TeamRow[] Rows,
         Dictionary<string, (string Text, Dictionary<string, string> Map)> Masked,
-        Dictionary<string, string> WireToReal);
+        Dictionary<string, string> WireToReal, Dictionary<string, string> RealToWire);
 
     private static async Task<bool> ProcessBatch(ProjectStore worker, int workerId, TeamPlan plan, TeamBatch batch,
-        string guidance, string worldBrief, SceneSessionState laneSession, IReadOnlyList<string>? upcomingLines,
-        LiveGlossary liveGlossary, bool smartReview,
+        string guidance, string promptSuffix, SceneSessionState laneSession, IReadOnlyList<string>? upcomingLines,
+        LiveGlossary liveGlossary, LiveTranslationMemory liveTm, bool customSender, bool smartReview,
         ProviderOptions options, IReadOnlyDictionary<string, ProviderOptions>? profiles,
         Func<TeamRequest, CancellationToken, Task<StructuredResponse>> send, RouteCooldownGate cooldowns,
         bool approveReviewed, bool fastMode, RunTelemetry telemetry, IProgress<TeamProgress>? progress,
@@ -41,13 +41,13 @@ public sealed partial class TranslationTeam
             RequireScope(worker, plan);
             if (work.Stage == "apply")
             {
-                CompleteBatch(worker, workerId, plan, batch, work, approveReviewed, laneSession, telemetry, progress, lastRoute);
+                CompleteBatch(worker, workerId, plan, batch, work, approveReviewed, laneSession, liveTm, telemetry, progress, lastRoute);
                 return true;
             }
 
             bool translate = work.Stage is "translate" or "correct";
             if (work.Stage == "translate")
-                work = PrepareTranslation(worker, workerId, plan, batch, work, telemetry, progress, lastRoute);
+                work = PrepareTranslation(worker, workerId, plan, batch, work, liveTm, telemetry, progress, lastRoute);
             else if (reviewDrafts && work.Stage == "review" && work.Skipped == null)
             {
                 var skipped = batch.Rows.Where(row => !Unchanged(worker.UnitsById(row.Id), row, reviewDrafts: true, plan.Settings.IncludeApproved))
@@ -61,17 +61,19 @@ public sealed partial class TranslationTeam
             {
                 if (work.Stage is not ("translate" or "review"))
                 {
-                    CompleteBatch(worker, workerId, plan, batch, work, approveReviewed, laneSession, telemetry, progress, lastRoute);
+                    CompleteBatch(worker, workerId, plan, batch, work, approveReviewed, laneSession, liveTm, telemetry, progress, lastRoute);
                     return true;
                 }
 
-                work = AdvanceWithoutRequest(plan, batch, work, fastMode);
+                work = work.Stage == "translate"
+                    ? FinishTranslation(plan, batch, work, liveGlossary, fastMode, smartReview)
+                    : FinishReview(plan, batch, work);
                 work = WriteWork(worker, plan.Id, batch, work, syncNotes: false);
                 continue;
             }
 
-            var pending = BuildBatchRequest(plan, batch, work, rows, workerId, translate, guidance, worldBrief,
-                laneSession, upcomingLines, liveGlossary, options, profiles);
+            var pending = BuildBatchRequest(plan, batch, work, rows, workerId, translate, guidance, promptSuffix,
+                laneSession, upcomingLines, liveGlossary, customSender, options, profiles);
             var request = pending.Request;
             var route = pending.Route;
             lastRoute = route;
@@ -94,11 +96,14 @@ public sealed partial class TranslationTeam
                     $"{stageLabel} دفعة #{batch.Id} ({rows.Length} نص)",
                     Model: route.Model, Profile: route.ProfileName)));
             var requestClock = new Stopwatch();
+            bool awaitingProvider = false;
             try
             {
                 await cooldowns.WaitIfNeededAsync(routeKey, cancellation);
                 requestClock.Start();
+                awaitingProvider = true;
                 var structured = await send(request, cancellation);
+                awaitingProvider = false;
                 requestClock.Stop();
                 RecordTokens(worker, plan.Id, structured.Tokens, telemetry);
                 worker.RecordUsage(route.Options.Provider, route.Model, structured.Tokens, request.InputCharacters, 1);
@@ -129,14 +134,26 @@ public sealed partial class TranslationTeam
                 WriteLog(logPath, $"W{workerId} batch=#{batch.Id} ERROR role={roleKey} target={FormatRoute(route)} attempt={failures} ms={requestClock.ElapsedMilliseconds} err={error.Message}");
                 work = work with { InFlight = false, Error = error.Message };
                 work = WriteWork(worker, plan.Id, batch, work, syncNotes: false);
-                if (!TranslationRunner.CanRetry(error)) throw;
+                if (!TranslationRunner.CanRetry(error))
+                {
+                    if (awaitingProvider) throw new BatchRouteException(route, error);
+                    throw;
+                }
                 int maxRetries = isNetworkError ? 4 : 2;
                 if (failures > maxRetries)
                 {
+                    if (isNetworkError && awaitingProvider) throw new BatchRouteException(route, error);
                     if (error is not (InvalidDataException or JsonException or KeyNotFoundException)) throw;
-                    CompleteAfterInvalidResponse(worker, workerId, plan, batch, work, approveReviewed, laneSession,
-                        telemetry, progress, route, roleLabel, rows, error);
-                    return true;
+                    var reviews = work.Reviews ?? new();
+                    foreach (var row in rows)
+                        reviews[row.Id] = new(false, "تعذّر الحصول على رد صالح بعد إعادة المحاولة. " + error.Message, Unavailable: true);
+                    work = work with { Reviews = reviews };
+                    work = work.Stage == "translate"
+                        ? FinishTranslation(plan, batch, work, liveGlossary, fastMode, smartReview)
+                        : FinishReview(plan, batch, work);
+                    work = WriteWork(worker, plan.Id, batch, work with { Error = "" }, syncNotes: false);
+                    failures = 0;
+                    continue;
                 }
                 progress?.Report(telemetry.Snapshot(plan.Batches.Length, batch.Section,
                     new AgentActivity(workerId, roleLabel, "إعادة محاولة", batch.Section, batch.Id, rows.Length,
@@ -149,7 +166,7 @@ public sealed partial class TranslationTeam
     }
 
     private static Work PrepareTranslation(ProjectStore worker, int workerId, TeamPlan plan, TeamBatch batch,
-        Work work, RunTelemetry telemetry, IProgress<TeamProgress>? progress, ResolvedRoute lastRoute)
+        Work work, LiveTranslationMemory liveTm, RunTelemetry telemetry, IProgress<TeamProgress>? progress, ResolvedRoute lastRoute)
     {
         var skipped = batch.Rows.Where(row => !Unchanged(worker.UnitsById(row.Id), row, reviewDrafts: false))
             .Select(row => row.Id).ToArray();
@@ -161,8 +178,18 @@ public sealed partial class TranslationTeam
         {
             if (skippedSet.Contains(row.Id) || (reviews.TryGetValue(row.Id, out var existing) && existing.Ok))
                 continue;
-            string? remembered = TranslationRunner.FindApprovedTranslation(worker, row.Source, row.Context);
-            if (remembered != null && LocalIssue(plan, row, remembered).Length == 0)
+            if (plan.Settings.ReviewDrafts || plan.Settings.ShortenLength || drafts.ContainsKey(row.Id)) continue;
+            string? remembered = null;
+            bool IsClean(string? target) => target != null && LocalIssue(plan, row, target).Length == 0;
+            bool FitsLength(string target) => row.MaxTargetChars <= 0
+                || UiLengthGuard.Evaluate(row.Source, target, row.Context, string.IsNullOrEmpty(row.Locator) ? null : row.Locator, plan.Engine).Severity != UiLengthSeverity.Overflow;
+            if (plan.Glossary.TryGetValue(row.Source.Trim(), out var exact) && IsClean(exact)) remembered = exact;
+            else if (liveTm.TryGet(row.Path, row.Locator, row.Source, row.Context, plan.Engine, out var cached) && IsClean(cached) && FitsLength(cached))
+                remembered = cached;
+            else if (row.Path.Length == 0 && TranslationRunner.FindApprovedTranslation(worker, row.Source, row.Context) is { } approved
+                && IsClean(approved) && FitsLength(approved))
+                remembered = approved;
+            if (remembered != null)
             {
                 drafts[row.Id] = remembered;
                 reviews[row.Id] = new Review(true, "", "");
@@ -172,7 +199,7 @@ public sealed partial class TranslationTeam
         if (reusedCount > 0)
             progress?.Report(telemetry.Snapshot(plan.Batches.Length, batch.Section,
                 new AgentActivity(workerId, $"وكيل #{workerId}", "ذاكرة", batch.Section, batch.Id, reusedCount,
-                    $"أعاد استخدام {reusedCount} ترجمة معتمدة في دفعة #{batch.Id}",
+                    $"أعاد استخدام {reusedCount} ترجمة من المعجم أو الذاكرة في دفعة #{batch.Id}",
                     Model: lastRoute.Model, Profile: lastRoute.ProfileName)));
         return work with
         {
@@ -207,7 +234,7 @@ public sealed partial class TranslationTeam
         return batch.Rows.Where(row => work.Skipped?.Contains(row.Id) != true
             && (work.Stage switch
             {
-                "correct" or "verify" => work.Reviews != null && work.Reviews.TryGetValue(row.Id, out var verdict) && !verdict.Ok,
+                "correct" or "verify" => work.Reviews?.GetValueOrDefault(row.Id) is { Ok: false, Unavailable: false },
                 "translate" => !(work.Drafts?.TryGetValue(row.Id, out var draft) == true && !string.IsNullOrWhiteSpace(draft))
                     && !(work.Reviews?.TryGetValue(row.Id, out var resolved) == true && resolved.Ok),
                 "review" => work.Reviews?.ContainsKey(row.Id) != true,
@@ -216,37 +243,19 @@ public sealed partial class TranslationTeam
             .ToArray();
     }
 
-    private static Work AdvanceWithoutRequest(TeamPlan plan, TeamBatch batch, Work work, bool fastMode)
+    private static Work FinishReview(TeamPlan plan, TeamBatch batch, Work work)
     {
-        if (work.Stage == "translate")
-        {
-            if (!fastMode) return work with { Stage = "review" };
-
-            var allReviews = work.Reviews ?? new Dictionary<string, Review>(StringComparer.Ordinal);
-            bool hasLocalIssues = false;
-            foreach (var row in batch.Rows)
-            {
-                if (work.Skipped?.Contains(row.Id) == true) continue;
-                if (allReviews.TryGetValue(row.Id, out var prev) && prev.Ok) continue;
-                string draft = work.Drafts?.GetValueOrDefault(row.Id) ?? "";
-                string issue = LocalIssue(plan, row, draft);
-                allReviews[row.Id] = new Review(issue.Length == 0, issue, "");
-                if (issue.Length > 0) hasLocalIssues = true;
-            }
-            bool revise = hasLocalIssues && work.Corrections < 1;
-            return work with { Reviews = allReviews, Stage = revise ? "correct" : "apply", Corrections = work.Corrections + (revise ? 1 : 0) };
-        }
-
         int maxCorrections = plan.Settings.ShortenLength ? 0 : (plan.Settings.ReviewDrafts ? 1 : 2);
-        bool needsCorrection = work.Corrections < maxCorrections && (work.Reviews?.Values.Any(item => !item.Ok) == true);
-        return work with { Stage = needsCorrection ? "correct" : "apply", Corrections = work.Corrections + (needsCorrection ? 1 : 0) };
+        bool revise = work.Corrections < maxCorrections && batch.Rows.Any(row =>
+            work.Skipped?.Contains(row.Id) != true && work.Reviews?.GetValueOrDefault(row.Id) is { Ok: false, Unavailable: false });
+        return work with { Stage = revise ? "correct" : "apply", Corrections = work.Corrections + (revise ? 1 : 0) };
     }
 
     private static void CompleteBatch(ProjectStore worker, int workerId, TeamPlan plan, TeamBatch batch,
-        Work work, bool approveReviewed, SceneSessionState laneSession, RunTelemetry telemetry,
+        Work work, bool approveReviewed, SceneSessionState laneSession, LiveTranslationMemory liveTm, RunTelemetry telemetry,
         IProgress<TeamProgress>? progress, ResolvedRoute lastRoute)
     {
-        int savedNow = Apply(worker, plan, batch, work, approveReviewed, laneSession);
+        int savedNow = Apply(worker, plan, batch, work, approveReviewed, laneSession, liveTm);
         Interlocked.Increment(ref telemetry.Completed);
         Interlocked.Add(ref telemetry.Saved, savedNow);
         string? sampleSrc = null, sampleTgt = null;
@@ -273,29 +282,37 @@ public sealed partial class TranslationTeam
     }
 
     private static BatchRequest BuildBatchRequest(TeamPlan plan, TeamBatch batch, Work work, TeamRow[] rows,
-        int workerId, bool translate, string guidance, string worldBrief, SceneSessionState laneSession,
-        IReadOnlyList<string>? upcomingLines, LiveGlossary liveGlossary, ProviderOptions options,
+        int workerId, bool translate, string guidance, string promptSuffix, SceneSessionState laneSession,
+        IReadOnlyList<string>? upcomingLines, LiveGlossary liveGlossary, bool customSender, ProviderOptions options,
         IReadOnlyDictionary<string, ProviderOptions>? profiles)
     {
         var masked = rows.ToDictionary(row => row.Id, row => Tokens.Mask(row.Source, plan.Engine));
         bool compactIds = rows.Any(row => row.Id.Length > 16);
         var wireToReal = new Dictionary<string, string>(rows.Length, StringComparer.Ordinal);
         var realToWire = new Dictionary<string, string>(rows.Length, StringComparer.Ordinal);
-        for (int i = 0; i < rows.Length; i++)
+        var groups = work.Stage == "translate"
+            ? rows.GroupBy(r =>
+                {
+                    string scope = LiveTranslationMemory.NormalizeSemanticScope(r.Path, r.Locator, r.Context, plan.Engine);
+                    return LiveTranslationMemory.CanReuseScope(scope)
+                        ? (r.Source, scope, r.MaxTargetChars, UniqueId: "")
+                        : (r.Source, scope, r.MaxTargetChars, UniqueId: r.Id);
+                })
+                .Select(g => g.ToArray())
+            : rows.Select(r => new[] { r });
+        var representatives = new List<TeamRow>();
+        foreach (var group in groups)
         {
-            string wireId = compactIds ? (i + 1).ToString() : rows[i].Id;
-            wireToReal[wireId] = rows[i].Id;
-            realToWire[rows[i].Id] = wireId;
+            var first = group[0];
+            representatives.Add(first);
+            string wireId = compactIds ? representatives.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) : first.Id;
+            wireToReal[wireId] = first.Id;
+            foreach (var row in group) realToWire[row.Id] = wireId;
         }
 
         var priorContext = laneSession.GetContextTail();
         var matchedGlossary = liveGlossary.MatchForTexts(
             rows.Select(r => r.Source).Concat(priorContext.Select(p => p.Source)));
-        if (matchedGlossary.Count == 0 && plan.Glossary.Count > 0 && plan.Glossary.Count <= 15 && liveGlossary.BotTermCount == 0)
-        {
-            foreach (var kv in plan.Glossary)
-                matchedGlossary[kv.Key] = kv.Value;
-        }
 
         var data = new
         {
@@ -303,12 +320,12 @@ public sealed partial class TranslationTeam
             guidance = guidance.Length > 0 ? guidance : null,
             glossary = matchedGlossary.Count > 0 ? matchedGlossary : null,
             previousLines = priorContext.Count > 0
-                ? priorContext.Select(p => new { source = p.Source, target = p.Target })
+                ? priorContext.Select(p => new { source = p.Source, target = p.Target, speaker = p.Speaker })
                 : null,
             upcomingLines = translate && upcomingLines is { Count: > 0 } ? upcomingLines : null,
             stage = work.Stage,
             responseError = work.Error.Length > 0 ? work.Error : null,
-            entries = rows.Select(row => new
+            entries = representatives.Select(row => new
             {
                 id = realToWire[row.Id],
                 source = translate ? masked[row.Id].Text : row.Source,
@@ -316,31 +333,30 @@ public sealed partial class TranslationTeam
                 currentChars = !translate && plan.Settings.ShortenLength
                     ? UiLengthGuard.CountVisibleGlyphChars(UiLengthGuard.CleanVisibleText(work.Drafts?.GetValueOrDefault(row.Id) ?? "", plan.Engine))
                     : (int?)null,
-                context = row.Context.Length > 0 ? row.Context : null,
+                context = LiveTranslationMemory.CompactPromptContext(row.Context) is { Length: > 0 } context ? context : null,
                 protectedTokens = translate ? null : Tokens.Find(row.Source, plan.Engine) is { Count: > 0 } pt ? pt : null,
-                draft = work.Drafts?.GetValueOrDefault(row.Id),
+                draft = work.Drafts?.GetValueOrDefault(row.Id) is { } draft && work.Stage == "correct"
+                    ? RemaskDraft(draft, masked[row.Id].Map) : work.Drafts?.GetValueOrDefault(row.Id),
                 reason = work.Reviews?.GetValueOrDefault(row.Id)?.Reason is { Length: > 0 } rs ? rs : null,
-                suggested = work.Reviews?.GetValueOrDefault(row.Id)?.Suggestion is { Length: > 0 } sg ? sg : null
+                suggested = work.Reviews?.GetValueOrDefault(row.Id)?.Suggestion is { Length: > 0 } sg
+                    ? work.Stage == "correct" ? RemaskDraft(sg, masked[row.Id].Map) : sg : null
             })
         };
         string roleKey = translate ? "translator" : "reviewer";
         var route = ResolveRoute(plan.Settings, options, profiles, workerId, roleKey);
-        var history = BuildRequestHistory(work, laneSession, rows, masked, realToWire, translate);
-        var request = Request(plan, route, workerId, roleKey, data, worldBrief, history);
-        return new(request, route, rows, masked, wireToReal);
+        // Existing custom transport callbacks can inspect prior turns. Providers receive previousLines once.
+        var history = work.Stage == "translate" && customSender && laneSession.GetHistorySnapshot() is { Count: > 0 } prior
+            ? prior : BuildRequestHistory(work, rows, masked, realToWire);
+        var request = Request(plan, route, workerId, roleKey, data, promptSuffix, history);
+        return new(request, route, rows, masked, wireToReal, realToWire);
     }
 
     private static IReadOnlyList<ChatTurn>? BuildRequestHistory(
         Work work,
-        SceneSessionState laneSession,
         TeamRow[] rows,
         Dictionary<string, (string Text, Dictionary<string, string> Map)> masked,
-        Dictionary<string, string> realToWire,
-        bool translate)
+        Dictionary<string, string> realToWire)
     {
-        if (!translate) return null;
-
-        var history = laneSession.GetHistorySnapshot();
         if (work.Stage == "correct" && work.Drafts is { Count: > 0 })
         {
             string userDraftReq = JsonSerializer.Serialize(new
@@ -358,14 +374,11 @@ public sealed partial class TranslationTeam
                 string assistantDraftJson = JsonSerializer.Serialize(draftMap, PayloadJson);
                 if (assistantDraftJson.Length <= 1600)
                 {
-                    while (history.Count >= 2 && history.Sum(h => h.Content.Length) + userDraftReq.Length + assistantDraftJson.Length > 2800)
-                        history.RemoveRange(0, 2);
-                    history.Add(new ChatTurn("user", userDraftReq));
-                    history.Add(new ChatTurn("assistant", assistantDraftJson));
+                    return [new ChatTurn("user", userDraftReq), new ChatTurn("assistant", assistantDraftJson)];
                 }
             }
         }
-        return history.Count > 0 ? history : null;
+        return null;
     }
 
     private static string RemaskDraft(string draft, Dictionary<string, string> tokenMap)
@@ -409,12 +422,9 @@ public sealed partial class TranslationTeam
         purpose + (extra.Length == 0 ? "" : "\nتعليمات الدور\n" + extra) + "\n" + Rules;
 
     private static TeamRequest Request(TeamPlan plan, ResolvedRoute route, int workerId, string role, object payload,
-        string worldBrief = "", IReadOnlyList<ChatTurn>? history = null)
+        string promptSuffix = "", IReadOnlyList<ChatTurn>? history = null)
     {
-        string basePrompt = plan.Prompts[role];
-        string effectiveInstructions = !string.IsNullOrWhiteSpace(worldBrief) && role != "supervisor"
-            ? basePrompt + "\nبطاقة عالم اللعبة والشخصيات\n" + worldBrief
-            : basePrompt;
+        string effectiveInstructions = plan.Prompts[role] + promptSuffix;
         return new(role, route.Model, effectiveInstructions, JsonSerializer.Serialize(payload, PayloadJson),
             workerId, route.ProfileName, history);
     }
@@ -423,18 +433,32 @@ public sealed partial class TranslationTeam
         BatchRequest pending, StructuredResponse structured, Stopwatch requestClock, LiveGlossary liveGlossary,
         bool fastMode, bool smartReview, string logPath, ref Work work, ref int failures)
     {
-        var (request, route, rows, masked, wireToReal) = pending;
+        var (request, route, rows, masked, wireToReal, realToWire) = pending;
         int workerId = request.WorkerId;
         string roleKey = request.Role;
         bool correction = work.Stage == "correct";
-        string response = structured.Content;
-        long thinkTokens = Math.Max(0, structured.Tokens.TotalTokens - structured.Tokens.InputTokens - structured.Tokens.OutputTokens);
         var drafts = work.Drafts ?? new Dictionary<string, string>(StringComparer.Ordinal);
-        var parsed = ApiProvider.ReadTranslationsAndTermsPartial(response, wireToReal.Keys, out var missingWireIds, out var newTerms);
-        foreach (var answer in parsed)
+        var reviews = work.Reviews ?? new Dictionary<string, Review>(StringComparer.Ordinal);
+        var parsed = ApiProvider.ReadTranslationsAndTermsPartial(structured.Content, wireToReal.Keys, out var missingWireIds, out var newTerms);
+        bool verify = false;
+        foreach (var row in rows)
         {
-            string realId = wireToReal[answer.Key];
-            drafts[realId] = Tokens.Restore(answer.Value, masked[realId].Map);
+            if (!parsed.TryGetValue(realToWire[row.Id], out var answer)) continue;
+            string draft = Tokens.Restore(answer, masked[row.Id].Map);
+            string? oldDraft = drafts.GetValueOrDefault(row.Id);
+            drafts[row.Id] = draft;
+            if (!correction) continue;
+            var prior = reviews.GetValueOrDefault(row.Id);
+            // Older persisted rejections carry only the reason and the original draft.
+            bool localOnly = prior?.LocalOnly ?? (prior?.Reason is { Length: > 0 } reason && oldDraft != null &&
+                reason == LocalIssue(plan, row, oldDraft));
+            if (fastMode || localOnly)
+            {
+                string issue = LocalIssue(plan, row, draft);
+                reviews[row.Id] = new(issue.Length == 0, issue, LocalOnly: true);
+                if (issue.Length > 0 && !fastMode) verify = true;
+            }
+            else verify = true;
         }
         if (newTerms.Count > 0)
         {
@@ -458,81 +482,52 @@ public sealed partial class TranslationTeam
         }
         if (missingWireIds.Count > 0)
         {
-            if (correction)
-            {
-                var allReviews = work.Reviews ?? new Dictionary<string, Review>(StringComparer.Ordinal);
-                foreach (string missingWire in missingWireIds)
-                {
-                    string realId = wireToReal[missingWire];
-                    if (!allReviews.ContainsKey(realId))
-                        allReviews[realId] = new Review(false, "لم يُعد النموذج تصحيحاً لهذا السطر.", "");
-                }
-                work = work with { Drafts = drafts, Reviews = allReviews, Stage = "apply" };
-            }
-            else
-            {
-                var allReviews = work.Reviews ?? new Dictionary<string, Review>(StringComparer.Ordinal);
-                foreach (string missingWire in missingWireIds)
-                    allReviews[wireToReal[missingWire]] = new Review(false, "لم يُعد النموذج ترجمة لهذا السطر بعد إعادة المحاولة.", "");
-                work = work with { Drafts = drafts, Reviews = allReviews, Stage = fastMode ? "apply" : "review" };
-            }
-            WriteLog(logPath, $"W{workerId} batch=#{batch.Id} PARTIAL-DONE role={roleKey} salvaged={parsed.Count}/{rows.Length} missing={missingWireIds.Count} next={work.Stage}");
+            var missing = missingWireIds.ToHashSet(StringComparer.Ordinal);
+            foreach (var row in rows.Where(row => missing.Contains(realToWire[row.Id])))
+                reviews[row.Id] = new(false, correction ? "لم يُعد النموذج تصحيحاً لهذا السطر."
+                    : "لم يُعد النموذج ترجمة لهذا السطر بعد إعادة المحاولة.", Unavailable: true);
         }
-        else if (fastMode)
-        {
-            var allReviews = work.Reviews ?? new Dictionary<string, Review>(StringComparer.Ordinal);
-            bool hasLocalIssues = false;
-            foreach (var row in batch.Rows)
-            {
-                if (work.Skipped?.Contains(row.Id) == true) continue;
-                if (allReviews.TryGetValue(row.Id, out var prev) && prev.Ok) continue;
-                if (!drafts.TryGetValue(row.Id, out string? draftText)) continue;
-                string issue = LocalIssue(plan, row, draftText);
-                allReviews[row.Id] = new Review(issue.Length == 0, issue, "");
-                if (issue.Length > 0) hasLocalIssues = true;
-            }
-            bool revise = hasLocalIssues && work.Corrections < 1;
-            work = work with
-            {
-                Drafts = drafts,
-                Reviews = allReviews,
-                Stage = revise ? "correct" : "apply",
-                Corrections = work.Corrections + (revise ? 1 : 0)
-            };
-        }
-        else if (smartReview && !correction)
-        {
-            // Smart QA fast-pass: auto-approve clean short standalone UI labels locally so QA Bot focuses on narrative/ambiguous lines!
-            var allReviews = work.Reviews ?? new Dictionary<string, Review>(StringComparer.Ordinal);
-            var currentGlossary = liveGlossary.MatchForTexts(batch.Rows.Select(r => r.Source));
-            foreach (var row in batch.Rows)
-            {
-                if (work.Skipped?.Contains(row.Id) == true) continue;
-                if (allReviews.TryGetValue(row.Id, out var prev) && prev.Ok) continue;
-                if (!drafts.TryGetValue(row.Id, out string? draftText)) continue;
-                string issue = LocalIssue(plan, row, draftText);
-                if (issue.Length == 0 && !SmartQaEvaluator.NeedsReview(row, draftText, currentGlossary, plan.Engine))
-                    allReviews[row.Id] = new Review(true, "", "");
-            }
-            work = work with { Drafts = drafts, Reviews = allReviews, Stage = "review" };
-        }
-        else
-        {
-            work = work with { Drafts = drafts, Stage = correction ? "verify" : "review" };
-        }
-        WriteLog(logPath, $"W{workerId} batch=#{batch.Id} stage={work.Stage} role={roleKey} target={FormatRoute(route)} rows={rows.Length} ms={requestClock.ElapsedMilliseconds} tok={structured.Tokens.TotalTokens} (in={structured.Tokens.InputTokens} out={structured.Tokens.OutputTokens} think={thinkTokens})");
+        work = work with { Drafts = drafts, Reviews = reviews };
+        work = correction ? work with { Stage = verify ? "verify" : "apply" }
+            : FinishTranslation(plan, batch, work, liveGlossary, fastMode, smartReview);
+        WriteLog(logPath, $"W{workerId} batch=#{batch.Id} stage={work.Stage} role={roleKey} target={FormatRoute(route)} rows={rows.Length} missing={missingWireIds.Count} ms={requestClock.ElapsedMilliseconds} tok={structured.Tokens.TotalTokens} (in={structured.Tokens.InputTokens} out={structured.Tokens.OutputTokens} think={structured.Tokens.ExtraThinkingTokens})");
         return false;
+    }
+
+    private static Work FinishTranslation(TeamPlan plan, TeamBatch batch, Work work, LiveGlossary liveGlossary,
+        bool fastMode, bool smartReview)
+    {
+        if (!fastMode && !smartReview) return work with { Stage = "review" };
+        var reviews = work.Reviews ?? new Dictionary<string, Review>(StringComparer.Ordinal);
+        var matchedTerms = smartReview ? liveGlossary.MatchForTexts(batch.Rows.Select(r => r.Source)) : null;
+        bool needsCorrection = false;
+        foreach (var row in batch.Rows)
+        {
+            if (work.Skipped?.Contains(row.Id) == true || reviews.ContainsKey(row.Id)
+                || work.Drafts?.GetValueOrDefault(row.Id) is not { } draft) continue;
+            string issue = LocalIssue(plan, row, draft);
+            if (fastMode)
+            {
+                reviews[row.Id] = new(issue.Length == 0, issue, LocalOnly: true);
+                needsCorrection |= issue.Length > 0;
+            }
+            else if (issue.Length == 0 && !SmartQaEvaluator.NeedsReview(row, draft, matchedTerms, plan.Engine))
+                reviews[row.Id] = new(true);
+        }
+        bool revise = needsCorrection && work.Corrections < 1;
+        return work with { Reviews = reviews, Stage = !fastMode ? "review" : revise ? "correct" : "apply",
+            Corrections = work.Corrections + (revise ? 1 : 0) };
     }
 
     private static bool HandleReviewResponse(ProjectStore worker, TeamPlan plan, TeamBatch batch,
         BatchRequest pending, StructuredResponse structured, Stopwatch requestClock, string logPath,
         ref Work work, ref int failures)
     {
-        var (request, route, rows, masked, wireToReal) = pending;
+        var (request, route, rows, masked, wireToReal, _) = pending;
         int workerId = request.WorkerId;
         bool correction = work.Stage == "verify";
         string response = structured.Content;
-        long thinkTokens = Math.Max(0, structured.Tokens.TotalTokens - structured.Tokens.InputTokens - structured.Tokens.OutputTokens);
+        long thinkTokens = structured.Tokens.ExtraThinkingTokens;
         var reviewedByWire = ReadMapPartial<Review>(response, wireToReal.Keys, out var missingWireIds);
         var drafts = work.Drafts ?? new Dictionary<string, string>(StringComparer.Ordinal);
         var allReviews = work.Reviews ?? new Dictionary<string, Review>(StringComparer.Ordinal);
@@ -545,10 +540,11 @@ public sealed partial class TranslationTeam
             var verdict = entry.Value;
             string draft = drafts.GetValueOrDefault(row.Id) ?? "";
             string suggestion = Tokens.Restore(verdict.Suggestion ?? "", masked[row.Id].Map).Trim();
+            if (suggestion.Length > 0 && LocalIssue(plan, row, suggestion).Length > 0) suggestion = "";
             if (plan.Settings.ShortenLength)
             {
                 // Shorten-only safety guard: never corrupt or re-queue the original translation.
-                if (!verdict.Ok && suggestion.Length > 0 && LocalIssue(plan, row, suggestion).Length == 0)
+                if (!verdict.Ok && suggestion.Length > 0)
                 {
                     int oldLen = UiLengthGuard.CountVisibleGlyphChars(UiLengthGuard.CleanVisibleText(draft, plan.Engine));
                     int newLen = UiLengthGuard.CountVisibleGlyphChars(UiLengthGuard.CleanVisibleText(suggestion, plan.Engine));
@@ -561,21 +557,20 @@ public sealed partial class TranslationTeam
                 allReviews[row.Id] = new Review(true, "", "");
                 continue;
             }
-            if (!verdict.Ok && suggestion.Length > 0 && LocalIssue(plan, row, suggestion).Length == 0)
+            if (!verdict.Ok && suggestion.Length > 0)
             {
                 drafts[row.Id] = suggestion;
                 allReviews[row.Id] = new Review(true, "", "");
                 autoFixed++;
                 continue;
             }
-            // Never pass a reviewer suggestion that itself violates tokens or glossary into the correction stage
-            if (suggestion.Length > 0 && LocalIssue(plan, row, suggestion).Length > 0)
-                suggestion = "";
             string issue = LocalIssue(plan, row, draft);
             bool ok = verdict.Ok && issue.Length == 0;
             string reason = issue.Length > 0 ? issue
                 : string.IsNullOrWhiteSpace(verdict.Reason) && !verdict.Ok ? "تحتاج المسودة إلى مراجعة المعنى." : verdict.Reason ?? "";
-            allReviews[row.Id] = new(ok, reason, suggestion);
+            if (!verdict.Ok && issue.Length > 0 && !string.IsNullOrWhiteSpace(verdict.Reason) && issue != verdict.Reason)
+                reason += " " + verdict.Reason;
+            allReviews[row.Id] = new(ok, reason, suggestion, LocalOnly: issue.Length > 0 && (verdict.Ok || verdict.Reason == issue));
             if (!ok)
             {
                 stillRejected++;
@@ -604,36 +599,11 @@ public sealed partial class TranslationTeam
                 allReviews[realId] = new Review(false, "لم يُعد المراجع قراراً لهذا السطر.", "");
         }
 
-        int maxCorrections = plan.Settings.ShortenLength ? 0 : (plan.Settings.ReviewDrafts ? 1 : 2);
-        var skipped = work.Skipped;
-        bool revise = work.Corrections < maxCorrections && batch.Rows.Any(r =>
-            skipped?.Contains(r.Id) != true && allReviews.TryGetValue(r.Id, out var rv) && !rv.Ok);
-        work = work with
-        {
-            Drafts = drafts,
-            Reviews = allReviews,
-            Stage = revise ? "correct" : "apply",
-            Corrections = work.Corrections + (revise ? 1 : 0)
-        };
+        work = FinishReview(plan, batch, work with { Drafts = drafts, Reviews = allReviews });
         WriteLog(logPath, $"W{workerId} batch=#{batch.Id} role=reviewer target={FormatRoute(route)} rows={rows.Length} autoFixed={autoFixed} rejected={stillRejected} next={work.Stage} ms={requestClock.ElapsedMilliseconds} tok={structured.Tokens.TotalTokens} (in={structured.Tokens.InputTokens} out={structured.Tokens.OutputTokens} think={thinkTokens})");
         return false;
     }
 
-    private static void CompleteAfterInvalidResponse(ProjectStore worker, int workerId, TeamPlan plan, TeamBatch batch,
-        Work work, bool approveReviewed, SceneSessionState laneSession, RunTelemetry telemetry,
-        IProgress<TeamProgress>? progress, ResolvedRoute route, string roleLabel, TeamRow[] rows, Exception error)
-    {
-        var reviews = work.Reviews ?? new Dictionary<string, Review>();
-        foreach (var row in rows)
-            reviews[row.Id] = new(false, "تعذّر الحصول على رد صالح بعد إعادة المحاولة. " + error.Message, "");
-        int savedNow = Apply(worker, plan, batch, work with { Reviews = reviews }, approveReviewed, laneSession);
-        Interlocked.Increment(ref telemetry.Completed);
-        Interlocked.Add(ref telemetry.Saved, savedNow);
-        progress?.Report(telemetry.Snapshot(plan.Batches.Length, batch.Section,
-            new AgentActivity(workerId, roleLabel, "ملاحظة", batch.Section, batch.Id, rows.Length,
-                $"سُجّلت ملاحظات لدفعة #{batch.Id} بعد فشل الرد",
-                Model: route.Model, Profile: route.ProfileName)));
-    }
 
     private static TimeSpan RetryDelay(Exception error, TimeSpan delay, RouteCooldownGate cooldowns, string routeKey)
     {
@@ -661,10 +631,9 @@ public sealed partial class TranslationTeam
         if (string.IsNullOrWhiteSpace(draft)) return "المسودة فارغة.";
         string warning = Tokens.Validate(row.Source, draft, plan.Engine);
         if (warning.Length > 0) return warning;
-        foreach (var term in plan.Glossary)
-            if (row.Source.Equals(term.Key, StringComparison.OrdinalIgnoreCase) && !draft.Contains(term.Value, StringComparison.Ordinal))
-                return "يختلف المصطلح عن المعجم — " + term.Value;
-        return "";
+        var violations = GlossaryConsistencyChecker.CheckUnit(row.Source, draft, plan.CompiledManualGlossary, plan.Engine);
+        if (violations.Count > 0) return "يختلف المصطلح عن المعجم — " + string.Join("، ", violations.Select(v => v.ExpectedArabic));
+        return BotQualityGuard.CheckDraft(row.Source, draft, row.Context, plan.Engine, row.Path ?? "", row.Locator ?? "");
     }
 
     private static (Dictionary<string, Assignment> Sections, string WorldBrief, Dictionary<string, string> DiscoveredTerms)

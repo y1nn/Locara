@@ -184,16 +184,17 @@ public sealed partial class TranslationTeam
     }
 
     private static int Apply(ProjectStore worker, TeamPlan plan, TeamBatch batch, Work work, bool approveReviewed,
-        SceneSessionState? laneSession = null)
+        SceneSessionState laneSession, LiveTranslationMemory liveTm)
     {
         bool reviewDrafts = plan.Settings.ReviewDrafts;
         var completedContext = new List<ContextLine>();
+        var memoryUpdates = new List<(Unit Unit, string Target)>();
+        int newlySaved = 0;
         worker.Execute("BEGIN IMMEDIATE");
         try
         {
             RequireScope(worker, plan);
             var saved = work.Saved ?? new Dictionary<string, long>();
-            int newlySaved = 0;
             var notes = (work.Notes ?? []).ToList();
             for (int idx = 0; idx < batch.Rows.Length; idx++)
             {
@@ -218,16 +219,18 @@ public sealed partial class TranslationTeam
                 {
                     // Shorten-only mode: unchanged lines are left untouched (never re-saved or downgraded).
                     if (!string.IsNullOrWhiteSpace(row.Source) && !string.IsNullOrWhiteSpace(target))
-                        completedContext.Add(new ContextLine(row.Source, target));
+                        completedContext.Add(ContextFor(row.Source, row.Context, target));
                 }
                 else
                 {
                     current.Target = target;
                     worker.Save(current, approveReviewed, pendingOnly: plan.Settings.ShortenLength ? false : !reviewDrafts);
                     saved[row.Id] = current.Revision;
+                    if (current.Warning.Length == 0 && LocalIssue(plan, row, target).Length == 0)
+                        memoryUpdates.Add((current, target));
                     newlySaved++;
                     if (!string.IsNullOrWhiteSpace(row.Source) && !string.IsNullOrWhiteSpace(target))
-                        completedContext.Add(new ContextLine(row.Source, target));
+                        completedContext.Add(ContextFor(row.Source, row.Context, target));
                 }
             }
             var tailToPersist = completedContext.Count <= 6 ? completedContext : completedContext[^6..];
@@ -240,13 +243,16 @@ public sealed partial class TranslationTeam
                     ("$tail", Serialize(tailToPersist)), ("$run", plan.Id), ("$bid", batch.Id));
             }
             worker.Execute("COMMIT");
-
-            if (laneSession != null && completedContext.Count > 0)
-                laneSession.RecordCompletedBatch(completedContext);
-            return newlySaved;
         }
         catch { worker.Execute("ROLLBACK"); throw; }
+        foreach (var (unit, target) in memoryUpdates)
+            liveTm.Record(unit.Path, unit.Locator, unit.Source, unit.Context, target, plan.Engine, authoritative: approveReviewed);
+        laneSession.RecordCompletedBatch(completedContext);
+        return newlySaved;
     }
+
+    private static ContextLine ContextFor(string source, string context, string target) =>
+        new(source, target, GameTermMiner.TryExtractSpeaker(source, context, out var speaker) ? speaker : null);
 
     private static bool Unchanged(Unit? current, TeamRow row, bool reviewDrafts, bool includeApproved = false) =>
         current != null
@@ -379,14 +385,14 @@ public sealed partial class TranslationTeam
     {
         var notes = new List<TeamNote>();
         var supervisor = ReadSupervisor(store, plan.Id);
-        if (supervisor is { InFlight: true, Error.Length: > 0 })
+        if (supervisor is { Sections: null, Error.Length: > 0 })
             notes.Add(new("", "المشرف", "", "", supervisor.Error));
-        var inFlightErrors = store.Query("""
+        var batchErrors = store.Query("""
             SELECT section, error FROM team_batches
-            WHERE run_id=$id AND in_flight=1 AND error<>''
+            WHERE run_id=$id AND stage<>'complete' AND error<>''
             ORDER BY batch_id
             """, row => (Section: row.GetString(0), Error: row.GetString(1)), ("$id", plan.Id));
-        foreach (var item in inFlightErrors)
+        foreach (var item in batchErrors.Distinct())
             notes.Add(new("", item.Section, "", "", item.Error));
         var storedNotes = store.Query("""
             SELECT unit_id, source, draft, suggestion, issue
@@ -554,7 +560,7 @@ public sealed partial class TranslationTeam
             var unit = worker.UnitsById(row.Id);
             if (unit != null && unit.Warning.Length == 0 && unit.Status != "conflict"
                 && !string.IsNullOrWhiteSpace(unit.Source) && !string.IsNullOrWhiteSpace(unit.Target))
-                fallback.Add(new ContextLine(unit.Source, unit.Target));
+                fallback.Add(ContextFor(unit.Source, unit.Context, unit.Target));
         }
         return fallback;
     }

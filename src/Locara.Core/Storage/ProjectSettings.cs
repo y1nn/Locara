@@ -2,6 +2,13 @@ using System.Text.Json;
 
 namespace Locara.Core;
 
+public enum PlayerAddressMode
+{
+    MasculineDefault = 0,
+    Feminine = 1,
+    Neutral = 2
+}
+
 /// <summary>
 /// Strongly-typed settings and metadata accessor over <see cref="ProjectStore"/>,
 /// eliminating scattered string-literal setting keys across services and UI handlers.
@@ -12,6 +19,8 @@ public sealed class ProjectSettings(ProjectStore store)
     public const string UnrealAesKeySetting = "unreal_aes_key";
     public const string ContentCategoriesKey = "content_categories";
     public const string TargetLanguageSlotKey = "target_language_slot";
+    public const string WorldBriefKey = "world_brief";
+    public const string PlayerAddressModeKey = "player_address_mode";
 
     public string Name
     {
@@ -98,6 +107,38 @@ public sealed class ProjectSettings(ProjectStore store)
         get => store.Get(TargetLanguageSlotKey).Trim();
         set => store.Set(TargetLanguageSlotKey, (value ?? "").Trim());
     }
+
+    public string WorldBrief
+    {
+        get => store.Get(WorldBriefKey).Trim();
+        set => store.Set(WorldBriefKey, (value ?? "").Trim());
+    }
+
+    public PlayerAddressMode PlayerAddress
+    {
+        get => store.Get(PlayerAddressModeKey).Trim().ToLowerInvariant() switch
+        {
+            "feminine" => PlayerAddressMode.Feminine,
+            "neutral" => PlayerAddressMode.Neutral,
+            _ => PlayerAddressMode.MasculineDefault
+        };
+        set => store.Set(PlayerAddressModeKey, value switch
+        {
+            PlayerAddressMode.Feminine => "feminine",
+            PlayerAddressMode.Neutral => "neutral",
+            _ => "masculine"
+        });
+    }
+
+    public static string DescribePlayerAddressRule(PlayerAddressMode mode) => mode switch
+    {
+        PlayerAddressMode.Feminine =>
+            "عند مخاطبة اللاعب مباشرة بدون قرينة جنس في النص (You)، اعتمد صيغة المفرد المؤنث (أنتِ) كافتراضي موحّد، مع الالتزام الصارم بجنس شخصيات القصة الأخرى، واستخدم صيغة المصدر لأزرار وعناوين الواجهة.",
+        PlayerAddressMode.Neutral =>
+            "عند مخاطبة اللاعب مباشرة بدون قرينة جنس في النص (You)، فضّل الصياغات المحايدة أو صيغة الجمع اللطيفة متى استقام المعنى، مع استخدام صيغة المصدر لأزرار وعناوين الواجهة.",
+        _ =>
+            "عند مخاطبة اللاعب مباشرة بدون قرينة جنس في النص (You)، اعتمد صيغة المفرد المذكر (أنتَ) كافتراضي موحّد، مع الالتزام الصارم بالتأنيث أو التذكير لشخصيات القصة المعروف جنسها، واستخدم صيغة المصدر لأزرار وعناوين الواجهة (مثل: حفظ، تحميل، خروج) لا صيغة الأمر."
+    };
 
     public static bool IsValidUnrealAesKey(string? raw) =>
         UnrealPakCodec.TryParseAesKey(raw, out _);

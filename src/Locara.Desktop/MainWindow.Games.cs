@@ -197,6 +197,7 @@ public partial class MainWindow
 
     private async Task TryGameCore()
     {
+        if (work != null) { Status.Text = "انتظر اكتمال العملية أو أوقفها."; return; }
         if (projectPath == null) { Status.Text = "اختر لعبة أولاً."; return; }
         if (!TrySyncSourceAdvancedSettings(projectPath)) return;
         if (!await EnsureOriginalsBeforeActionAsync("تجربة اللعبة المؤقتة")) return;

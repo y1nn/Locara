@@ -487,7 +487,14 @@ public partial class MainWindow
     private async void TranslateSection(object sender, RoutedEventArgs e) => await Translate();
     private async void TranslateAll(object sender, RoutedEventArgs e) => await Translate(all: true);
     private async void TranslateSample(object sender, RoutedEventArgs e)
-        => await Translate(maximumUnits: 3, all: TranslationMode?.SelectedValue as string != "editor-scope");
+    {
+        if (Tabs.SelectedItem == TranslationPage)
+        {
+            await PreviewBotSampleCoreAsync();
+            return;
+        }
+        await Translate(maximumUnits: 3, all: TranslationMode?.SelectedValue as string != "editor-scope");
+    }
     private async void ResumeTranslation(object sender, RoutedEventArgs e) => await Translate(resume: true);
 
     private async Task Translate(IReadOnlyList<Unit>? selection = null, int? maximumUnits = null,
@@ -563,7 +570,7 @@ public partial class MainWindow
             if (update.Tokens is { TotalTokens: > 0 } live)
             {
                 LiveTokensTotal.Text = live.TotalTokens.ToString("N0");
-                LiveTokensBreakdown.Text = $"دخل: {live.InputTokens:N0} · خرج: {live.OutputTokens:N0}";
+                LiveTokensBreakdown.Text = FormatTokenBreakdown(live.InputTokens, live.OutputTokens, live.TotalTokens, live.CachedInputTokens);
             }
         });
         await Run(async cancellation =>

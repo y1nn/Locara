@@ -13,6 +13,8 @@ public partial class MainWindow:Window
     private string? projectPath;
     private string? packagePath;
     private CancellationTokenSource? work;
+    private CancellationTokenSource? drainTeamCts;
+    private bool isDrainingTeam;
     private int offset;
     private int lastEditorTotalCount;
     private string currentScanVersion = "";
@@ -130,13 +132,15 @@ public partial class MainWindow:Window
                 var projSettings = new ProjectSettings(project);
                 var unityDisplay = projSettings.ResolveUnityDisplayOptions();
                 var team = new TranslationTeam(project);
-                string worldBrief = team.Latest is { } lp ? team.WorldBrief(lp) : "";
+                string worldBrief = team.Latest is { } lp ? team.WorldBrief(lp) : projSettings.WorldBrief;
+                PlayerAddressMode playerAddress = projSettings.PlayerAddress;
                 var botEntries = project.BotGlossaryEntries();
                 var summary = ProjectStore.ReadRecentSummary(project.DirectoryPath);
                 return (project.DirectoryPath, Info: info, View: view, Page: ReadEditorPage(project, view),
                     Terms: project.Glossary().OrderBy(pair => pair.Key).ToList(),
                     BotEntries: botEntries,
                     WorldBrief: worldBrief,
+                    PlayerAddress: playerAddress,
                     Summary: summary,
                     TeamSettings: team.Settings,
                     DisplayFont: projSettings.DisplayFont,
@@ -159,6 +163,7 @@ public partial class MainWindow:Window
             capability = null;
             ResetGlossaryAuditState();
             ResetQaGateState();
+            ResetBotNotesState();
             ResetEditorCategoryFilterUi();
             loadingSharedMemoryPref = true;
             try
@@ -202,7 +207,7 @@ public partial class MainWindow:Window
             ApplyEditorPage(opened.Page, opened.View.Offset);
             TermSource.Clear();
             TermTarget.Clear();
-            ApplyLoreAndGlossaryData(opened.WorldBrief, opened.BotEntries, opened.Terms);
+            ApplyLoreAndGlossaryData(opened.WorldBrief, opened.BotEntries, opened.Terms, opened.PlayerAddress);
             FilesPage.IsEnabled = EditorPage.IsEnabled = TranslationPage.IsEnabled = PackagesPage.IsEnabled = true;
             NavFiles.IsEnabled = NavTranslation.IsEnabled = NavEditor.IsEnabled = NavPackages.IsEnabled = true;
             routeOnProjectOpen = true;
@@ -277,6 +282,7 @@ public partial class MainWindow:Window
     {
         "glossary" => glossaryViolationsById.Keys.ToHashSet(StringComparer.Ordinal),
         "length" => new HashSet<string>(lengthWarningUnitIds, StringComparer.Ordinal),
+        "bot-notes" => new HashSet<string>(botNoteUnitIds, StringComparer.Ordinal),
         _ => null
     };
 
@@ -338,6 +344,7 @@ public partial class MainWindow:Window
         if (cacheHit == null)
             InvalidateEditorCategoryCache();
         int cacheGen = editorCategoryCacheGeneration;
+        bool saveView = rememberView && work == null && !IsUnitIdSetFilter(view.Filter);
         int request = ++editorRequest;
         Rows.IsEnabled = false;
         if (EditorPrevBtn != null) EditorPrevBtn.IsEnabled = false;
@@ -358,7 +365,7 @@ public partial class MainWindow:Window
                 {
                     using var project = new ProjectStore(path);
                     var hydrated = pageIds.Count == 0 ? [] : project.UnitsByExactIds(pageIds);
-                    if (rememberView && !IsUnitIdSetFilter(view.Filter))
+                    if (saveView)
                         new ProjectSettings(project).SetEditorViewRaw(JsonSerializer.Serialize(view));
                     return hydrated;
                 });
@@ -370,7 +377,7 @@ public partial class MainWindow:Window
                 {
                     using var project = new ProjectStore(path);
                     var data = ReadEditorPage(project, view, filterUnitIds, categoryFilter, idsKey);
-                    if (rememberView && !IsUnitIdSetFilter(view.Filter))
+                    if (saveView)
                         new ProjectSettings(project).SetEditorViewRaw(JsonSerializer.Serialize(view));
                     return data;
                 });
@@ -466,6 +473,8 @@ public partial class MainWindow:Window
         IReadOnlySet<Unit>? approveUnits = null)
     {
         if (projectPath == null) return true;
+        if (work != null)
+            return selected == null && !approve && !approvePage && approveUnits == null;
         if (commit)
         {
             Rows.CommitEdit();
@@ -603,20 +612,46 @@ public partial class MainWindow:Window
         RoutingPanel.IsEnabled = !running;
         if (GlossaryEditControls != null) GlossaryEditControls.IsEnabled = !running;
         if (ClearBotTermsBtn != null) ClearBotTermsBtn.IsEnabled = !running && botTermRows.Count > 0;
+        if (WorldBriefText != null) WorldBriefText.IsEnabled = !running;
+        if (SaveWorldBriefBtn != null) SaveWorldBriefBtn.IsEnabled = !running;
+        if (PlayerAddressSelector != null) PlayerAddressSelector.IsEnabled = !running;
         if (BotGlossaryAuditBtn != null) BotGlossaryAuditBtn.IsEnabled = !running;
         if (BotGlossaryAuditBanner != null) BotGlossaryAuditBanner.IsEnabled = !running;
         foreach (var termRow in botTermRows) termRow.CanMutate = !running;
+
+        // Read-only Editor browsing during active bot runs
+        if (Rows != null) Rows.IsReadOnly = running;
+        if (InspectorTargetBox != null) InspectorTargetBox.IsEnabled = !running && Rows?.SelectedItem is Unit;
+        if (DraftsActionPanel != null) DraftsActionPanel.IsEnabled = !running;
+        if (GlossaryAuditBanner != null) GlossaryAuditBanner.IsEnabled = !running;
+        if (LengthAuditBanner != null) LengthAuditBanner.IsEnabled = !running;
+        if (EditorGlossaryAuditBtn != null) EditorGlossaryAuditBtn.IsEnabled = !running;
+        if (EditorToolsMenu != null) EditorToolsMenu.IsEnabled = !running;
+        if (InspectorEditActionsPanel != null) InspectorEditActionsPanel.IsEnabled = !running;
+        if (InspectorQuickGlossaryCard != null) InspectorQuickGlossaryCard.IsEnabled = !running;
+        if (EditorApplyBotNotesBtn != null) EditorApplyBotNotesBtn.IsEnabled = !running;
+        if (EditorRetryBotNotesBtn != null) EditorRetryBotNotesBtn.IsEnabled = !running;
+        if (EditorTrial != null) EditorTrial.IsEnabled = !running;
+        if (DashboardTrial != null) DashboardTrial.IsEnabled = !running;
+        if (PackageTrial != null) PackageTrial.IsEnabled = !running;
+        if (running && DashboardPreview != null) DashboardPreview.IsEnabled = false;
+        if (EditorReadOnlyRunBanner != null) EditorReadOnlyRunBanner.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        if (Primary != null) Primary.IsEnabled = !running && projectPath != null;
+
         HeaderNewButton.IsEnabled = !running;
         HeaderOpenButton.IsEnabled = !running;
         NavLibrary.IsEnabled = !running;
         NavFiles.IsEnabled = !running && projectPath != null;
-        NavEditor.IsEnabled = !running && projectPath != null;
+        NavEditor.IsEnabled = projectPath != null;
         NavPackages.IsEnabled = !running && projectPath != null;
         NavSettings.IsEnabled = !running;
+        StopTranslationButton.Content = drainTeamCts != null ? "إيقاف مؤقت آمن" : "إيقاف العملية";
         StopTranslationButton.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         foreach (TabItem tab in Tabs.Items)
         {
-            if (tab != TranslationPage) tab.IsEnabled = !running && (tab == LibraryPage || tab == SettingsPage || projectPath != null);
+            if (tab == TranslationPage) continue;
+            if (tab == EditorPage) tab.IsEnabled = projectPath != null;
+            else tab.IsEnabled = !running && (tab == LibraryPage || tab == SettingsPage || projectPath != null);
         }
     }
 
@@ -1171,12 +1206,29 @@ public partial class MainWindow:Window
             BuildLog.Text = restored == 0 ? "الملفات مطابقة للنسخة الأصلية." : $"استُعيدت النسخة الأصلية لـ {restored} ملفات.";
         });
     }
-    private void CancelWork(object sender,RoutedEventArgs e)=>work?.Cancel();
+    private void CancelWork(object sender, RoutedEventArgs e)
+    {
+        if (drainTeamCts != null && !isDrainingTeam)
+        {
+            isDrainingTeam = true;
+            drainTeamCts.Cancel();
+            if (StopTranslationButton != null)
+                StopTranslationButton.Content = "فرض الإيقاف الفوري";
+            if (LiveMonitorTitle != null)
+                LiveMonitorTitle.Text = "جارٍ إنهاء الدفعات الجارية وحفظها بأمان…";
+            Status.Text = "فُعّل الإيقاف اللطيف — ستكتمل الدفعات الجارية وتُحفظ دون هدر التوكنز (اضغط مرة أخرى للإيقاف الفوري).";
+            AppendLiveEvent("طلب إيقاف لطيف — بانتظار اكتمال الدفعات الجارية فقط…");
+            return;
+        }
+        drainTeamCts?.Cancel();
+        work?.Cancel();
+    }
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
         inspectorDebounceTimer?.Stop();
         if (work != null)
         {
+            drainTeamCts?.Cancel();
             work.Cancel();
             e.Cancel = true;
             Status.Text = "جارٍ إلغاء العملية؛ أعد إغلاق التطبيق بعد اكتمالها.";

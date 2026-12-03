@@ -1,13 +1,13 @@
 # Locara — Maintainer & Developer Reference
 
-Concise engineering reference for maintaining and extending **Locara** (`v1.6.2` baseline, December 2026).
+Concise engineering reference for maintaining and extending **Locara** (`v1.7.0` baseline, December 2026).
 
 ---
 
 ## 1. Build, Test, CI & Publish Commands
 
 - **SDK:** `.NET 10.0.404` pinned in [global.json](../global.json) (`TreatWarningsAsErrors=true`, `RestorePackagesWithLockFile=true`).
-- **Build & Test (`397` xUnit tests):**
+- **Build & Test (`457` xUnit tests):**
   ```powershell
   dotnet restore Locara.slnx --locked-mode
   dotnet build Locara.slnx -c Release --no-restore -p:TreatWarningsAsErrors=true
@@ -47,8 +47,8 @@ All files remain in `namespace Locara.Core;` and are organized into domain subdi
 | `Engines/Godot/GodotTranslationFormat.cs` | Pure-C# Godot 3 & 4 `RSRC` and compressed `RSCC` (`FastLZ`, `Zlib/Deflate`, `Zstd`, `Gzip`) `.translation` (`OptimizedTranslation` / `PHashTranslation` with SMAZ + `Translation`) |
 | `Engines/GameMaker/GameMakerDataWinFormat.cs` | Streamed GameMaker IFF `FORM` (`data.win` / `game.unx` / `game.ios`) `STRG` reader and rebuilder with structural human-string filtering and 128-byte aligned `TXTR`/`AUDO` pointer shifting; optional `gamemaker_shape_arabic` setting (default `false`) |
 | `Arabic/ArabicTextEngine.cs` / `Arabic/ArabicPreviewFormatter.cs` / `Arabic/ArabicFontCatalog.cs` / `Arabic/StarTruckerDisplay.cs` | Standalone `ArabicTextEngine` (native Windows `icu.dll` Arabic shaping, UAX #9 BiDi, DP tag-safe `WrapArabicParagraph`, token validation), live in-game Arabic preview (`PreShaped` with LRM `\u200E` isolation in `DisplayText` only vs `Logical`), bundled OFL 1.1 fonts & bilingual font resolution, and thin `StarTruckerDisplay` wrapper |
-| `Translation/Translation.cs` / `Translation/ApiProvider.Models.cs` / `Translation/ApiProvider.Tls.cs` | Token masking/validation, multi-turn `ChatTurn[]` API providers, TLS/model discovery helpers, and `ProviderHttpException` honoring HTTP `Retry-After` |
-| `Translation/TranslationBots.cs` / `Translation/TranslationTeam.cs` / `Translation/TranslationTeam.Persistence.cs` / `Translation/TranslationTeam.Batch.cs` | Autonomous 3-bot pipeline (`GameTermMiner`, `SceneLaneBuilder`, `SceneSessionState`, `LiveGlossary`, `SmartQaEvaluator`), `RouteCooldownGate`, `DraftRevision` resume protection, proactive `maxChars` hints, single-pass guarded `ShortenLength` shortening, and decomposed persistence/batch execution |
+| `Translation/Translation.cs` / `Translation/ApiProvider.Models.cs` / `Translation/ApiProvider.Tls.cs` | Token masking/validation, multi-turn `ChatTurn[]` API providers, Anthropic ephemeral prompt caching, `TokenUsage` (`CachedInputTokens`, `ReasoningTokens`, `ExtraThinkingTokens`), `SupportsCustomTemperature` reasoning-model guard, TLS/model discovery helpers, and `ProviderHttpException` honoring HTTP `Retry-After` |
+| `Translation/TranslationBots.cs` / `Translation/TranslationTeam.cs` / `Translation/TranslationTeam.Persistence.cs` / `Translation/TranslationTeam.Batch.cs` / `Translation/TranslationTeam.Preview.cs` | Autonomous 3-bot pipeline (`GameTermMiner`, `SceneLaneBuilder`, speaker-aware `SceneSessionState`, `LiveGlossary`, `LiveTranslationMemory`, `BotQualityGuard`, `SmartQaEvaluator`), persistent `WorldBrief` & `PlayerAddressMode`, `RouteCooldownGate`, `DraftRevision` resume protection, partial-batch salvage, graceful pause-after-batch (`drainAfterCurrentBatch`), pre-run `ScoutLoreOnlyAsync`, real-bot `PreviewSampleAsync`, `ApplyValidNoteSuggestions`/`CarryForwardNotes`, proactive `maxChars` hints, and single-pass guarded `ShortenLength` shortening |
 | `Quality/PreBuildQaGate.cs` / `Quality/GlossaryConsistencyChecker.cs` / `Quality/UiLengthGuard.cs` | Pre-Build QA Gate (`issues` via `ClassifyScanErrors`, `glossary`, `pending`, `length` with `LengthOverflowUnitIds`), `CompiledGlossary` consistency audit & exact-match fixer, and UI length overflow guard |
 | `Quality/GlossaryExchange.cs` / `Quality/LocaraPatchExchange.cs` / `Quality/ReviewExchange.cs` | Glossary JSON/CSV (`locara-glossary-v1`), `.locara-patch.json` (`locara-patch-v1`), and bilingual review exchange |
 | `Deployment/PackageInstaller.cs` / `Deployment/SteamLibrary.cs` / `Deployment/SteamGameTrial.cs` / `Deployment/StarTruckerTrial.cs` / `Deployment/GameRuntime.cs` | Explicit `InPlaceInstallHealth` / `InspectInPlaceStatus`, transactional `DeployInPlace` with SHA-256 backup/restore & companion `.uexp` support, Steam library discovery & auto-restore trials, and game runtime launch/monitor helpers |

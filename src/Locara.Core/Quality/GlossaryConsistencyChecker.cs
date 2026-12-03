@@ -169,7 +169,7 @@ public static class GlossaryConsistencyChecker
                 && ((startMaskLo & entry.StartBitLo) | (startMaskHi & entry.StartBitHi)) == 0)
                 continue;
 
-            if (!LiveGlossary.ContainsWholeTerm(maskedSource, entry.TermSource))
+            if (!LiveGlossary.ContainsWholeTerm(maskedSource, entry.TermSource, allowEnglishPlurals: false))
                 continue;
 
             trimmedTarget ??= target.Trim();
@@ -285,8 +285,15 @@ public static class GlossaryConsistencyChecker
 
         foreach (string stem in stems)
         {
-            if (!arabicDraft.Contains(stem, StringComparison.Ordinal))
-                return false;
+            if (arabicDraft.Contains(stem, StringComparison.Ordinal))
+                continue;
+            if (stem.Length >= 3 && stem[^1] is 'ه' or 'ة')
+            {
+                string taStem = string.Concat(stem.AsSpan(0, stem.Length - 1), "ت");
+                if (arabicDraft.Contains(taStem, StringComparison.Ordinal))
+                    continue;
+            }
+            return false;
         }
         return true;
     }

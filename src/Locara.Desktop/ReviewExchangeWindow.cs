@@ -8,8 +8,10 @@ namespace Locara.Desktop;
 internal sealed class ReviewExchangeWindow : Window
 {
     internal int SelectedIndex { get; private set; } = -1;
+    internal bool OpenAllNotesFilter { get; private set; }
+    internal bool ApplyValidSuggestions { get; private set; }
 
-    internal ReviewExchangeWindow(IReadOnlyList<ReviewChange> changes, bool notes = false)
+    internal ReviewExchangeWindow(IReadOnlyList<ReviewChange> changes, bool notes = false, int validSuggestionsCount = 0, bool canMutate = true)
     {
         Title = notes ? "ملاحظات التدقيق" : "مراجعة تغييرات CSV";
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -62,6 +64,34 @@ internal sealed class ReviewExchangeWindow : Window
             Margin = new Thickness(0, 12, 0, 0)
         };
         actions.Children.Add(apply);
+        if (notes)
+        {
+            var openAllBtn = new Button
+            {
+                Content = "عرض الكل في فلتر المحرّر",
+                IsEnabled = changes.Any(c => !string.IsNullOrEmpty(c.Source))
+            };
+            openAllBtn.Click += (_, _) =>
+            {
+                OpenAllNotesFilter = true;
+                DialogResult = true;
+            };
+            actions.Children.Add(openAllBtn);
+
+            if (validSuggestionsCount > 0 && canMutate)
+            {
+                var applyValidBtn = new Button
+                {
+                    Content = $"تطبيق المقترحات السليمة ({validSuggestionsCount:N0})"
+                };
+                applyValidBtn.Click += (_, _) =>
+                {
+                    ApplyValidSuggestions = true;
+                    DialogResult = true;
+                };
+                actions.Children.Add(applyValidBtn);
+            }
+        }
         actions.Children.Add(new Button { Content = "إلغاء", IsCancel = true });
         DockPanel.SetDock(actions, Dock.Bottom);
         layout.Children.Add(actions);

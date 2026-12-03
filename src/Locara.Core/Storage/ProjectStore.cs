@@ -668,7 +668,7 @@ public sealed class ProjectStore : IDisposable
         return result;
     }
 
-    public static bool IsUnitIdSetFilter(string? statusFilter) => statusFilter is "glossary" or "length";
+    public static bool IsUnitIdSetFilter(string? statusFilter) => statusFilter is "glossary" or "length" or "bot-notes";
 
     private int CountUnits(string search = "", string status = "")
     {
