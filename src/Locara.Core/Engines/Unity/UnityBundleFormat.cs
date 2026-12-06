@@ -437,6 +437,7 @@ internal sealed class UnitySerializedFile
     public long DataOffset { get; init; }
     public IReadOnlyList<SerializedType> Types { get; init; } = [];
     public IReadOnlyList<ObjectEntry> Objects { get; init; } = [];
+    public IReadOnlyList<string> Externals { get; init; } = [];
     public byte[] RawBytes { get; init; } = [];
 
     private static readonly Dictionary<int, string> CommonStrings = new()
@@ -583,12 +584,52 @@ internal sealed class UnitySerializedFile
             objects.Add(new ObjectEntry(pathId, byteStart, byteSize, typeIndex, recOff));
         }
 
+        var externals = new List<string>();
+        if (pos + 4 <= dataOff)
+        {
+            int scriptCount = BinaryPrimitives.ReadInt32LittleEndian(cab.AsSpan(pos));
+            pos += 4;
+            if (scriptCount >= 0 && scriptCount <= 100_000)
+            {
+                bool scriptsOk = true;
+                for (int i = 0; i < scriptCount; i++)
+                {
+                    if (pos + 4 > dataOff) { scriptsOk = false; break; }
+                    pos += 4; // localSerializedFileIndex
+                    pos = (pos + 3) & ~3;
+                    if (pos + 8 > dataOff) { scriptsOk = false; break; }
+                    pos += 8; // localIdentifierInFile
+                }
+                if (scriptsOk && pos + 4 <= dataOff)
+                {
+                    int extCount = BinaryPrimitives.ReadInt32LittleEndian(cab.AsSpan(pos));
+                    pos += 4;
+                    if (extCount >= 0 && extCount <= 4096)
+                    {
+                        for (int i = 0; i < extCount; i++)
+                        {
+                            int z1 = Array.IndexOf<byte>(cab, 0, pos);
+                            if (z1 < 0 || z1 >= dataOff) { externals.Clear(); break; }
+                            pos = z1 + 1; // tempEmpty
+                            if (pos + 20 > dataOff) { externals.Clear(); break; }
+                            pos += 20; // guid (16) + type (4)
+                            int z2 = Array.IndexOf<byte>(cab, 0, pos);
+                            if (z2 < 0 || z2 >= dataOff) { externals.Clear(); break; }
+                            externals.Add(Encoding.UTF8.GetString(cab, pos, z2 - pos));
+                            pos = z2 + 1;
+                        }
+                    }
+                }
+            }
+        }
+
         return new UnitySerializedFile
         {
             Format = format,
             DataOffset = dataOff,
             Types = types,
             Objects = objects,
+            Externals = externals,
             RawBytes = cab
         };
     }

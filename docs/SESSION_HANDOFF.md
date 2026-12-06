@@ -1,13 +1,13 @@
 # Locara — Maintainer & Developer Reference
 
-Concise engineering reference for maintaining and extending **Locara** (`v1.7.0` baseline, December 2026).
+Concise engineering reference for maintaining and extending **Locara** (`v1.7.1` baseline, December 2026).
 
 ---
 
 ## 1. Build, Test, CI & Publish Commands
 
 - **SDK:** `.NET 10.0.404` pinned in [global.json](../global.json) (`TreatWarningsAsErrors=true`, `RestorePackagesWithLockFile=true`).
-- **Build & Test (`457` xUnit tests):**
+- **Build & Test (`460` xUnit tests):**
   ```powershell
   dotnet restore Locara.slnx --locked-mode
   dotnet build Locara.slnx -c Release --no-restore -p:TreatWarningsAsErrors=true
@@ -35,12 +35,12 @@ All files remain in `namespace Locara.Core;` and are organized into domain subdi
 | `Discovery/LocalizationProviders.cs` / `Discovery/LocaleClassifier.cs` | Unified `ILocalizationProvider` registry (`FormatMetadata`, content probing, streamed disk extraction) and BCP-47 / localization-directory `LocaleClassifier` |
 | `Discovery/FieldSemantics.cs` / `Discovery/TextQualityClassifier.cs` / `Discovery/SchemaClusterer.cs` | Key semantic classifier, Layer 1 quality classifier & `HumanOnlyFilter`, and `FileSchemaCluster` structural template grouping |
 | `Discovery/ContentCategoryClassifier.cs` | Zero-token, O(1)-per-unit local content category classifier (`DialogueAndSubtitles`, `UiAndSettings`, `LoreQuestsAndItems`, `GeneralOther`) powering project-wide CLI + Desktop category scope, Stage 2 selective translation, Stage 3 editor filter/badge, and `PreBuildQaGate` |
-| `Discovery/TargetLanguageSlotService.cs` | Non-English target language slot discovery (`DiscoverFromPaths`), `O(n)` `TargetSlotPathIndex`, and sibling path resolution (`ResolveSiblingTargetPath`) for non-destructive secondary-language Arabic injection with clean English fallback |
+| `Discovery/TargetLanguageSlotService.cs` | Non-English target language slot discovery (`DiscoverFromPaths`, including neutral English template files in explicit localization directories with bare-locale-stem siblings), `O(n)` `TargetSlotPathIndex`, and sibling path resolution (`ResolveSiblingTargetPath`) for non-destructive secondary-language Arabic injection with clean English fallback |
 | `Discovery/LocalizationScout.cs` / `Discovery/DeploymentAdvisor.cs` | Layer 2 token-budgeted AI schema analyzer with anti-hallucination validation + Layer 3 engine-aware deployment advisor |
-| `Project/ProjectService.cs` / `Project/ProjectService.Scan.cs` / `Project/ProjectService.Build.cs` | Modularized source/package discovery, two-pass scan with composite `.uasset+.uexp` fingerprinting, unified `ClassifyScanErrors` & `ResolveTargetLanguageSlot`, file catalog & AI Scout application, Gettext `.pot -> .po` delivery, target language slot routing, and verified builds |
-| `Project/BuildContext.cs` / `Project/EngineBuildHandlers.cs` | Short-lock `BuildDbSnapshot` loader, shared build context, decoupled engine-specific binary build handlers (Unity, Unreal standalone/pak, Godot, GameMaker, loose/archive), and streamed deferred fallbacks |
+| `Project/ProjectService.cs` / `Project/ProjectService.Scan.cs` / `Project/ProjectService.Build.cs` | Modularized source/package discovery, two-pass scan with composite `.uasset+.uexp` fingerprinting, implicit English template detection in explicit localization directories (auto-excluding locale-named and non-English-content siblings), unified `ClassifyScanErrors` & `ResolveTargetLanguageSlot`, file catalog & AI Scout application, Gettext `.pot -> .po` delivery, target language slot routing, and verified builds |
+| `Project/BuildContext.cs` / `Project/EngineBuildHandlers.cs` | Short-lock `BuildDbSnapshot` loader, shared build context, decoupled engine-specific binary build handlers (Unity single & split TMP hosts, Unreal standalone/pak, Godot, GameMaker, loose/archive), and streamed deferred fallbacks |
 | `Formats/Formats.cs` / `Formats/CatalogFormats.cs` / `Formats/StructuredTextFormats.cs` / `Formats/StarTruckerCatalog.cs` | `JSON`/`JSONC`, `CSV`/`TSV`, `XML`/`XLIFF`, repeated-key `INI`, `YAML`, `TOML`, `.strings`, `Lua`, `LocalizationTextFormat` (`loc-txt`), `PO`/`POT`, `XLSX`, `Ren’Py`, `StarTruckerCatalog` |
-| `Engines/Unity/UnityI2Format.cs` | `UnityFsStream`, `UnitySerializedFile` (v17–v26), `UnityI2Format`, `UnityArabicDisplayOptions`, generalized `UnityTmpArabicPatcher` (TMP fallback prepend, runtime OpenType `'kern'` feature neutralization, SDF `_FaceDilate` boost) |
+| `Engines/Unity/UnityI2Format.cs` | `UnityFsStream`, `UnitySerializedFile` (v17–v26 + external file references), `UnityI2Format`, `UnityArabicDisplayOptions`, generalized `UnityTmpArabicPatcher` (single-file & split `resources.assets` + `sharedassets*.assets` TMP 3.0/3.2 fallback prepend, stale pre-baked glyph/character/kerning table reset + multi-atlas enablement, runtime OpenType `'kern'` neutralization, SDF `_FaceDilate` boost) |
 | `Engines/Unity/UnityBundleFormat.cs` / `Engines/Unity/UnityAssetsFormat.cs` | `Lz4Block`, `UnityFsBundle` (128 KiB block invariant), `UnityBundleFormat`, `UnityAddressablesCatalog` (`catalog.bin`/`catalog.json` CRC sync), and universal Unity `TextAsset` (`classId=49`) extractor/rewriter |
 | `Engines/Unity/XUnityAutoTranslator.cs` / `Engines/Unity/UnityClassicRtlReflow.cs` / `Engines/Unity/UnityClassicRtlPlugin.cs` | `XUnityTranslationFormat` + `BepInEx/` overlay exporter; shared `netstandard2.0` + `net10.0` classic Unity multi-line Arabic RTL reflow engine (linked by `src/Locara.UnityRtlFix/`) + embedded MIT BepInEx 5 runtime plugin (`Locara.UnityRtlFix.dll`) |
 | `Engines/Unreal/UnrealLocresFormat.cs` / `Engines/Unreal/UnrealStringTableFormat.cs` / `Engines/Unreal/UnrealPakCodec.cs` | Pure-C# UE4/UE5 `.locres` v0–v3 (UTF-16LE), standalone and split `.uasset` + `.uexp` `UStringTable` pairs (composite fingerprint & pair delivery), `.pak` v4–v12 reader/writer (None/Zlib/Gzip/LZ4/Oodle + AES-256 ECB), UE5 IoStore streaming `PatchExistingPak`, and `.ufont`/`.ttf` patching |

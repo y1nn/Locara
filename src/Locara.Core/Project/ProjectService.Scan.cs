@@ -216,6 +216,21 @@ public sealed partial class ProjectService
                 && (p.Contains("(en)", StringComparison.OrdinalIgnoreCase)
                     || p.Contains("english", StringComparison.OrdinalIgnoreCase)));
         bool hasPrimaryPathLocale = seen.Any(p => LocaleClassifier.IsPrimaryLocaleSource(p));
+        var sampleSourcesByPath = changes.ToDictionary(
+            c => c.Path,
+            c => (IReadOnlyList<string>)c.Slots.Select(s => s.Source).Take(40).ToList(),
+            StringComparer.Ordinal);
+        foreach (string path in seen)
+        {
+            if (sampleSourcesByPath.ContainsKey(path)) continue;
+            if (!LocaleClassifier.IsExplicitLocalizationDirectory(path) || LocaleClassifier.ExtractPathLocale(path) != null) continue;
+            var prevSamples = store.Query(
+                "SELECT source FROM units WHERE path=$p AND active IN (1, 2) ORDER BY locator LIMIT 40",
+                r => r.GetString(0), ("$p", path));
+            if (prevSamples.Count > 0)
+                sampleSourcesByPath[path] = prevSamples;
+        }
+        var implicitEnglishLocDirs = FindImplicitEnglishLocalizationDirectories(seen, sampleSourcesByPath);
 
         var changedPaths = new HashSet<string>(changes.Count, StringComparer.Ordinal);
         int changedDedicatedHumanUnits = 0;
@@ -347,12 +362,23 @@ public sealed partial class ProjectService
                     advisories.Add(new(change.Path,
                         $"حزمة لغة أخرى ({change.BundleLocale}) — استُبعدت تلقائياً للاكتفاء باللغة الإنجليزية وتوفير رصيدك؛ يمكنك تفعيلها من تبويب «الملفات»."));
                 }
-                else if (change.Format is not UnityBundleFormat && hasPrimaryPathLocale
+                else if (change.Format is not UnityBundleFormat
+                    && (hasPrimaryPathLocale || implicitEnglishLocDirs.Contains(GetNormalizedParentDirectory(change.Path)))
                     && pathLocale != null && !LocaleClassifier.IsEnglishLocaleCode(pathLocale))
                 {
                     included = false;
                     advisories.Add(new(change.Path,
                         $"ملف لغة أخرى ({pathLocale}) — استُبعد تلقائياً للاكتفاء باللغة الإنجليزية وتوفير رصيدك؛ يمكنك تفعيله من تبويب «الملفات»."));
+                }
+                else if (change.Format is not UnityBundleFormat
+                    && pathLocale == null
+                    && implicitEnglishLocDirs.Contains(GetNormalizedParentDirectory(change.Path))
+                    && sampleSourcesByPath.TryGetValue(change.Path, out var neutralSamples)
+                    && LooksLikeNonEnglishSample(neutralSamples))
+                {
+                    included = false;
+                    advisories.Add(new(change.Path,
+                        "ملف لغة أخرى (محتوى غير إنجليزي) — استُبعد تلقائياً للاكتفاء باللغة الإنجليزية وتوفير رصيدك؛ يمكنك تفعيله من تبويب «الملفات»."));
                 }
                 else if (quality.Verdict == FileQualityVerdict.Technical)
                 {
@@ -541,6 +567,13 @@ public sealed partial class ProjectService
         bool hasEnglishBundle = files.Any(f => f.Format == "unity-bundle"
             && LocaleClassifier.IsEnglishLocaleCode(ExtractBundleLocale(f.Path, unitsByFile.GetValueOrDefault(f.Path) ?? [])));
         bool hasPrimaryPathLocale = files.Any(f => f.Format != "unity-bundle" && LocaleClassifier.IsPrimaryLocaleSource(f.Path));
+        var sampleSourcesByPath = unitsByFile.ToDictionary(
+            kv => kv.Key,
+            kv => (IReadOnlyList<string>)kv.Value.Select(r => r.Source).Take(40).ToList(),
+            StringComparer.Ordinal);
+        var implicitEnglishLocDirs = FindImplicitEnglishLocalizationDirectories(
+            files.Where(f => f.Format != "unity-bundle").Select(f => f.Path),
+            sampleSourcesByPath);
 
         var classifications = new Dictionary<string, FileClassification>(files.Count, StringComparer.Ordinal);
         int primaryDedicatedHumanUnits = 0;
@@ -585,11 +618,21 @@ public sealed partial class ProjectService
                 verdict = FileQualityVerdict.SecondaryLanguage;
                 reason = $"حزمة لغة إضافية ({bundleLoc}) — مستبعدة افتراضياً للاكتفاء بالإنجليزية وتوفير رصيدك.";
             }
-            else if (format != "unity-bundle" && hasPrimaryPathLocale
+            else if (format != "unity-bundle"
+                && (hasPrimaryPathLocale || implicitEnglishLocDirs.Contains(GetNormalizedParentDirectory(filePath)))
                 && LocaleClassifier.ExtractPathLocale(filePath) is { } pathLocale && !LocaleClassifier.IsEnglishLocaleCode(pathLocale))
             {
                 verdict = FileQualityVerdict.SecondaryLanguage;
                 reason = $"ملف لغة إضافية ({pathLocale}) — مستبعد افتراضياً للاكتفاء بالإنجليزية وتوفير رصيدك.";
+            }
+            else if (format != "unity-bundle"
+                && LocaleClassifier.ExtractPathLocale(filePath) == null
+                && implicitEnglishLocDirs.Contains(GetNormalizedParentDirectory(filePath))
+                && sampleSourcesByPath.TryGetValue(filePath, out var neutralSamples)
+                && LooksLikeNonEnglishSample(neutralSamples))
+            {
+                verdict = FileQualityVerdict.SecondaryLanguage;
+                reason = "ملف لغة إضافية (محتوى غير إنجليزي) — مستبعد افتراضياً للاكتفاء بالإنجليزية وتوفير رصيدك.";
             }
             else if ((verdict != FileQualityVerdict.Technical || total == 0)
                 && hasPrimaryDedicatedLoc
@@ -894,5 +937,136 @@ public sealed partial class ProjectService
             """, ("$id", id), ("$path", path), ("$loc", slot.Locator), ("$src", slot.Source),
             ("$ctx", slot.Context), ("$target", target), ("$state", status), ("$warning", warning), ("$import", imported),
             ("$active", active), ("$ambiguous", ambiguous));
+    }
+
+    private static string GetNormalizedParentDirectory(string resourcePath)
+    {
+        string norm = LocaleClassifier.StripContainerPrefix(resourcePath);
+        int slash = norm.LastIndexOf('/');
+        return slash > 0 ? norm[..slash] : "";
+    }
+
+    private static HashSet<string> FindImplicitEnglishLocalizationDirectories(
+        IEnumerable<string> resourcePaths,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> sampleSourcesByPath)
+    {
+        var nonEnglishCountByDir = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var neutralPathsByDir = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (string path in resourcePaths)
+        {
+            if (!LocaleClassifier.IsExplicitLocalizationDirectory(path)) continue;
+            string dir = GetNormalizedParentDirectory(path);
+            string? loc = LocaleClassifier.ExtractPathLocale(path);
+            if (loc != null)
+            {
+                if (!LocaleClassifier.IsEnglishLocaleCode(loc))
+                    nonEnglishCountByDir[dir] = nonEnglishCountByDir.GetValueOrDefault(dir) + 1;
+            }
+            else
+            {
+                if (!neutralPathsByDir.TryGetValue(dir, out var list))
+                {
+                    list = [];
+                    neutralPathsByDir[dir] = list;
+                }
+                list.Add(path);
+            }
+        }
+
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (dir, nonEnglishCount) in nonEnglishCountByDir)
+        {
+            if (nonEnglishCount < 2 || !neutralPathsByDir.TryGetValue(dir, out var neutralPaths))
+                continue;
+            foreach (string neutralPath in neutralPaths)
+            {
+                if (sampleSourcesByPath.TryGetValue(neutralPath, out var samples) && LooksLikeEnglishSample(samples))
+                {
+                    result.Add(dir);
+                    break;
+                }
+            }
+        }
+        return result;
+    }
+
+    private static readonly HashSet<string> NonEnglishAutonyms = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Magyar", "Deutsch", "Français", "Español", "Italiano", "Polski", "Türkçe",
+        "Português", "Nederlands", "Čeština", "Svenska", "Dansk", "Suomi", "Norsk",
+        "Română", "Русский", "Українська", "Български", "Ελληνικά", "日本語", "한국어",
+        "中文", "简体中文", "繁體中文", "中国人", "العربية", "עברית", "ไทย", "हिन्दी",
+        "Tiếng Việt", "Bahasa Indonesia", "Bahasa Melayu", "Slovenčina", "Hrvatski", "Srpski"
+    };
+
+    private static bool LooksLikeEnglishSample(IReadOnlyList<string> samples)
+    {
+        int checkedCount = 0;
+        int asciiLatinOnly = 0;
+        foreach (string raw in samples)
+        {
+            string s = (raw ?? "").Trim();
+            if (s.Length == 0) continue;
+            if (checkedCount == 0)
+            {
+                if (s.Equals("English", StringComparison.OrdinalIgnoreCase)
+                    || s.StartsWith("English (", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (NonEnglishAutonyms.Contains(s))
+                    return false;
+            }
+            bool hasAsciiLetter = false;
+            bool hasNonAsciiLetter = false;
+            foreach (char c in s)
+            {
+                if (char.IsLetter(c))
+                {
+                    if (c <= 0x7F) hasAsciiLetter = true;
+                    else { hasNonAsciiLetter = true; break; }
+                }
+            }
+            if (!hasAsciiLetter && !hasNonAsciiLetter) continue;
+            checkedCount++;
+            if (hasAsciiLetter && !hasNonAsciiLetter)
+                asciiLatinOnly++;
+            if (checkedCount >= 40) break;
+        }
+        return checkedCount >= 3 && asciiLatinOnly * 10 >= checkedCount * 8;
+    }
+
+    private static bool LooksLikeNonEnglishSample(IReadOnlyList<string> samples)
+    {
+        int checkedCount = 0;
+        int nonAsciiLetterLines = 0;
+        foreach (string raw in samples)
+        {
+            string s = (raw ?? "").Trim();
+            if (s.Length == 0) continue;
+            if (checkedCount == 0)
+            {
+                if (s.Equals("English", StringComparison.OrdinalIgnoreCase)
+                    || s.StartsWith("English (", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                if (NonEnglishAutonyms.Contains(s))
+                    return true;
+            }
+            bool hasAsciiLetter = false;
+            bool hasNonAsciiLetter = false;
+            foreach (char c in s)
+            {
+                if (char.IsLetter(c))
+                {
+                    if (c <= 0x7F) hasAsciiLetter = true;
+                    else { hasNonAsciiLetter = true; break; }
+                }
+            }
+            if (!hasAsciiLetter && !hasNonAsciiLetter) continue;
+            checkedCount++;
+            if (hasNonAsciiLetter)
+                nonAsciiLetterLines++;
+            if (checkedCount >= 40) break;
+        }
+        return checkedCount >= 3 && nonAsciiLetterLines * 10 > checkedCount * 2;
     }
 }

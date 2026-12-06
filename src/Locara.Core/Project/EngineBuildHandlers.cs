@@ -10,8 +10,10 @@ public sealed partial class ProjectService
         private readonly IEngineProfile profile;
         private readonly BuildPreparationState state;
         private readonly CancellationToken cancellation;
+        private sealed record StandaloneTmpHost(ResourceEntry SettingsEntry, ResourceEntry? FontEntry = null, int FallbackFileId = 0);
+
         private readonly bool hasI2InIndex;
-        private readonly ResourceEntry? standaloneUnityTmpHost;
+        private readonly StandaloneTmpHost? standaloneUnityTmpHost;
         private readonly List<ResourceEntry> looseUnityFonts;
         private readonly List<string> allIndexPaths;
         private readonly Dictionary<string, ResourceEntry> indexEntriesByPath = new(StringComparer.OrdinalIgnoreCase);
@@ -161,8 +163,8 @@ public sealed partial class ProjectService
             else
             {
                 state.Changes.Add(new(input.Entry.Path, beforeI2, beforeI2 + ":pending"));
-                if (hasArabicI2 && standaloneUnityTmpHost != null
-                    && input.Entry.Path.Equals(standaloneUnityTmpHost.Path, StringComparison.OrdinalIgnoreCase))
+                if (hasArabicI2 && standaloneUnityTmpHost is { FontEntry: null }
+                    && input.Entry.Path.Equals(standaloneUnityTmpHost.SettingsEntry.Path, StringComparison.OrdinalIgnoreCase))
                     state.UnityTmpPatchedInResource = true;
             }
             if (HasTargetSlot) state.TargetSlotApplied = true;
@@ -200,8 +202,8 @@ public sealed partial class ProjectService
             else
             {
                 state.Changes.Add(new(input.Entry.Path, beforeAssets, beforeAssets + ":pending"));
-                if (hasArabicAsset && standaloneUnityTmpHost != null
-                    && input.Entry.Path.Equals(standaloneUnityTmpHost.Path, StringComparison.OrdinalIgnoreCase))
+                if (hasArabicAsset && standaloneUnityTmpHost is { FontEntry: null }
+                    && input.Entry.Path.Equals(standaloneUnityTmpHost.SettingsEntry.Path, StringComparison.OrdinalIgnoreCase))
                     state.UnityTmpPatchedInResource = true;
             }
             if (hasArabicAsset) state.UnityAssetsArabicUpdated = true;
@@ -759,31 +761,79 @@ public sealed partial class ProjectService
 
         private void ApplyStandaloneTmpHost()
         {
-            if (!source.IsArchive && state.AnyNonI2UnityArabic && !state.UnityTmpPatchedInResource && standaloneUnityTmpHost != null
-                && !state.HasRecordedChange(standaloneUnityTmpHost.Path))
+            if (source.IsArchive || !state.AnyNonI2UnityArabic || state.UnityTmpPatchedInResource || standaloneUnityTmpHost == null)
+                return;
+
+            var settingsEntry = standaloneUnityTmpHost.SettingsEntry;
+            var fontEntry = standaloneUnityTmpHost.FontEntry;
+            if (fontEntry == null)
             {
-                string hostFullPath = Path.Combine(source.Path, standaloneUnityTmpHost.Path);
-                string beforeHost = standaloneUnityTmpHost.Hash(cancellation);
+                if (state.HasRecordedChange(settingsEntry.Path)) return;
+                string hostFullPath = Path.Combine(source.Path, settingsEntry.Path);
+                string beforeHost = settingsEntry.Hash(cancellation);
                 if (state.ReserveStreamedRewrite != null && state.CommitStreamedRewrite != null)
                 {
-                    string stagedPath = state.ReserveStreamedRewrite(standaloneUnityTmpHost);
+                    string stagedPath = state.ReserveStreamedRewrite(settingsEntry);
                     if (UnityTmpArabicPatcher.PatchFile(hostFullPath, stagedPath, db.DisplayFont, db.UnityDisplay, cancellation))
                     {
                         string afterHost = PackageInstaller.FileHash(stagedPath, cancellation);
                         if (beforeHost != afterHost)
                         {
-                            state.ExpectedHashes[standaloneUnityTmpHost.Path] = afterHost;
-                            state.Changes.Add(new(standaloneUnityTmpHost.Path, beforeHost, afterHost));
-                            state.CommitStreamedRewrite(standaloneUnityTmpHost, stagedPath);
+                            state.ExpectedHashes[settingsEntry.Path] = afterHost;
+                            state.Changes.Add(new(settingsEntry.Path, beforeHost, afterHost));
+                            state.CommitStreamedRewrite(settingsEntry, stagedPath);
                             state.UnityTmpStandalonePatched = true;
                         }
                     }
                 }
                 else
                 {
-                    state.Changes.Add(new(standaloneUnityTmpHost.Path, beforeHost, beforeHost + ":pending"));
+                    state.Changes.Add(new(settingsEntry.Path, beforeHost, beforeHost + ":pending"));
                     state.UnityTmpStandalonePatched = true;
                 }
+                return;
+            }
+
+            if (state.HasRecordedChange(settingsEntry.Path) || state.HasRecordedChange(fontEntry.Path))
+                return;
+
+            string settingsFullPath = Path.Combine(source.Path, settingsEntry.Path);
+            string fontFullPath = Path.Combine(source.Path, fontEntry.Path);
+            string beforeSettings = settingsEntry.Hash(cancellation);
+            string beforeFont = fontEntry.Hash(cancellation);
+            if (state.ReserveStreamedRewrite != null && state.CommitStreamedRewrite != null)
+            {
+                string stagedSettings = state.ReserveStreamedRewrite(settingsEntry);
+                string stagedFont = state.ReserveStreamedRewrite(fontEntry);
+                if (UnityTmpArabicPatcher.PatchSplitFiles(
+                    settingsFullPath, stagedSettings, fontFullPath, stagedFont,
+                    standaloneUnityTmpHost.FallbackFileId, db.DisplayFont, db.UnityDisplay, cancellation))
+                {
+                    string afterSettings = PackageInstaller.FileHash(stagedSettings, cancellation);
+                    string afterFont = PackageInstaller.FileHash(stagedFont, cancellation);
+                    if (beforeSettings != afterSettings || beforeFont != afterFont)
+                    {
+                        if (beforeSettings != afterSettings)
+                        {
+                            state.ExpectedHashes[settingsEntry.Path] = afterSettings;
+                            state.Changes.Add(new(settingsEntry.Path, beforeSettings, afterSettings));
+                            state.CommitStreamedRewrite(settingsEntry, stagedSettings);
+                        }
+                        if (beforeFont != afterFont)
+                        {
+                            state.ExpectedHashes[fontEntry.Path] = afterFont;
+                            state.Changes.Add(new(fontEntry.Path, beforeFont, afterFont));
+                            state.CommitStreamedRewrite(fontEntry, stagedFont);
+                        }
+                        state.UnityTmpStandalonePatched = true;
+                    }
+                }
+            }
+            else
+            {
+                state.Changes.Add(new(settingsEntry.Path, beforeSettings, beforeSettings + ":pending"));
+                state.Changes.Add(new(fontEntry.Path, beforeFont, beforeFont + ":pending"));
+                state.UnityTmpStandalonePatched = true;
             }
         }
 
@@ -903,7 +953,7 @@ public sealed partial class ProjectService
             return nonCjk.Count > 0 ? nonCjk : all;
         }
 
-        private static ResourceEntry? FindPatchableUnityTmpHost(Source source, ResourceIndex index)
+        private static StandaloneTmpHost? FindPatchableUnityTmpHost(Source source, ResourceIndex index)
         {
             if (source.IsArchive || !Directory.Exists(source.Path)) return null;
             foreach (string targetName in new[] { "resources.assets", "data.unity3d" })
@@ -912,8 +962,24 @@ public sealed partial class ProjectService
                 {
                     if (!Path.GetFileName(entry.Path).Equals(targetName, StringComparison.OrdinalIgnoreCase)) continue;
                     string full = Path.Combine(source.Path, entry.Path);
-                    if (UnityTmpArabicPatcher.CanPatchFile(full)) return entry;
+                    if (UnityTmpArabicPatcher.CanPatchFile(full)) return new StandaloneTmpHost(entry);
                 }
+            }
+
+            foreach (var entry in index.Entries)
+            {
+                if (!Path.GetFileName(entry.Path).Equals("resources.assets", StringComparison.OrdinalIgnoreCase)) continue;
+                string full = Path.Combine(source.Path, entry.Path);
+                if (!UnityTmpArabicPatcher.TryFindSplitSibling(full, out string? siblingName, out int externalFileId)
+                    || string.IsNullOrWhiteSpace(siblingName))
+                    continue;
+
+                string entryDir = (Path.GetDirectoryName(entry.Path.Replace('\\', '/')) ?? "").Replace('\\', '/');
+                string expectedRel = entryDir.Length == 0 ? siblingName : $"{entryDir}/{siblingName}";
+                var fontEntry = index.Entries.FirstOrDefault(e =>
+                    e.Path.Replace('\\', '/').Equals(expectedRel, StringComparison.OrdinalIgnoreCase));
+                if (fontEntry != null)
+                    return new StandaloneTmpHost(entry, fontEntry, externalFileId);
             }
             return null;
         }
