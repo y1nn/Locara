@@ -61,7 +61,10 @@ public sealed class TargetSlotPathIndex
         bool IsGettextTemplate,
         string ContainerAndDirectory,
         bool HasLocaleDirectory,
-        string PrefixBeforeLocaleDir);
+        string PrefixBeforeLocaleDir,
+        string Extension,
+        bool IsExplicitLocDir,
+        string BareLocaleDirExtKey);
 
     public static TargetSlotPathIndex Empty { get; } = new(
         sourceCount: 0,
@@ -75,6 +78,7 @@ public sealed class TargetSlotPathIndex
         bySkeleton: new Dictionary<string, List<IndexedLocalePath>>(StringComparer.OrdinalIgnoreCase),
         byBundleSkeleton: new Dictionary<string, List<IndexedLocalePath>>(StringComparer.OrdinalIgnoreCase),
         poByDirectory: new Dictionary<string, List<IndexedLocalePath>>(StringComparer.OrdinalIgnoreCase),
+        bareLocaleStemByDirAndExt: new Dictionary<string, List<IndexedLocalePath>>(StringComparer.OrdinalIgnoreCase),
         directoryLocalesByPrefix: new Dictionary<string, List<(string DirLocale, string NormalizedKey)>>(StringComparer.OrdinalIgnoreCase));
 
     private readonly Dictionary<string, string> exactPaths;
@@ -93,6 +97,7 @@ public sealed class TargetSlotPathIndex
     internal Dictionary<string, List<IndexedLocalePath>> BySkeleton { get; }
     internal Dictionary<string, List<IndexedLocalePath>> ByBundleSkeleton { get; }
     internal Dictionary<string, List<IndexedLocalePath>> PoByDirectory { get; }
+    internal Dictionary<string, List<IndexedLocalePath>> BareLocaleStemByDirAndExt { get; }
 
     public int Count => exactPaths.Count;
     public IReadOnlyDictionary<string, string> ExactPaths => exactPaths;
@@ -113,6 +118,7 @@ public sealed class TargetSlotPathIndex
         Dictionary<string, List<IndexedLocalePath>> bySkeleton,
         Dictionary<string, List<IndexedLocalePath>> byBundleSkeleton,
         Dictionary<string, List<IndexedLocalePath>> poByDirectory,
+        Dictionary<string, List<IndexedLocalePath>> bareLocaleStemByDirAndExt,
         Dictionary<string, List<(string DirLocale, string NormalizedKey)>> directoryLocalesByPrefix)
     {
         SourceCount = sourceCount;
@@ -126,7 +132,37 @@ public sealed class TargetSlotPathIndex
         BySkeleton = bySkeleton;
         ByBundleSkeleton = byBundleSkeleton;
         PoByDirectory = poByDirectory;
+        BareLocaleStemByDirAndExt = bareLocaleStemByDirAndExt;
         this.directoryLocalesByPrefix = directoryLocalesByPrefix;
+    }
+
+    internal bool TryGetBareLocaleSiblings(CachedSourcePathInfo active, [NotNullWhen(true)] out List<IndexedLocalePath>? siblings)
+    {
+        siblings = null;
+        if (!string.IsNullOrWhiteSpace(active.ActiveLocale)
+            || active.Skeleton != null
+            || active.BundleSkeleton != null
+            || active.IsGettextTemplate
+            || !active.IsExplicitLocDir
+            || active.Extension.Length == 0)
+        {
+            return false;
+        }
+        if (!BareLocaleStemByDirAndExt.TryGetValue(active.BareLocaleDirExtKey, out var list) || list.Count < 2)
+            return false;
+
+        string? firstSubtag = null;
+        foreach (var entry in list)
+        {
+            if (entry.IsEnglish || entry.PrimarySubtag.Length == 0) continue;
+            if (firstSubtag == null) firstSubtag = entry.PrimarySubtag;
+            else if (!string.Equals(firstSubtag, entry.PrimarySubtag, StringComparison.Ordinal))
+            {
+                siblings = list;
+                return true;
+            }
+        }
+        return false;
     }
 
     public bool TryGetExactPath(string path, [NotNullWhen(true)] out string? indexedPath)
@@ -282,6 +318,7 @@ public static class TargetLanguageSlotService
         var bySkeleton = new Dictionary<string, List<TargetSlotPathIndex.IndexedLocalePath>>(StringComparer.OrdinalIgnoreCase);
         var byBundleSkeleton = new Dictionary<string, List<TargetSlotPathIndex.IndexedLocalePath>>(StringComparer.OrdinalIgnoreCase);
         var poByDirectory = new Dictionary<string, List<TargetSlotPathIndex.IndexedLocalePath>>(StringComparer.OrdinalIgnoreCase);
+        var bareLocaleStemByDirAndExt = new Dictionary<string, List<TargetSlotPathIndex.IndexedLocalePath>>(StringComparer.OrdinalIgnoreCase);
         var directoryLocalesByPrefix = new Dictionary<string, List<(string DirLocale, string NormalizedKey)>>(StringComparer.OrdinalIgnoreCase);
         var seenDirLocalesByPrefix = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
 
@@ -322,6 +359,10 @@ public static class TargetLanguageSlotService
             string? bundleSkeleton = locale != null ? BuildBundleSkeleton(path) : null;
             string dirKey = GetContainerAndDirectory(path);
             bool isGettextPot = LocaleClassifier.IsGettextTemplate(path);
+            string innerPath = LocaleClassifier.StripContainerPrefix(path);
+            string ext = Path.GetExtension(innerPath);
+            bool isExplicitLocDir = LocaleClassifier.IsExplicitLocalizationDirectory(path);
+            string bareDirExtKey = dirKey + "\0" + ext;
 
             sourceInfoByPath.TryAdd(path, new TargetSlotPathIndex.CachedSourcePathInfo(
                 path,
@@ -333,7 +374,10 @@ public static class TargetLanguageSlotService
                 isGettextPot,
                 dirKey,
                 hasLocaleDir,
-                prefixBeforeLocale));
+                prefixBeforeLocale,
+                ext,
+                isExplicitLocDir,
+                bareDirExtKey));
 
             if (string.IsNullOrWhiteSpace(locale))
                 continue;
@@ -342,8 +386,11 @@ public static class TargetLanguageSlotService
             string primarySubtag = LocaleClassifier.GetPrimaryLanguageSubtag(locale);
             string normLocaleKey = LocaleClassifier.NormalizeLocaleKey(locale);
             string baseLangCode = LocaleClassifier.GetBaseLanguageCode(locale);
-            bool isPo = Path.GetExtension(LocaleClassifier.StripContainerPrefix(path))
-                .Equals(".po", StringComparison.OrdinalIgnoreCase);
+            bool isPo = ext.Equals(".po", StringComparison.OrdinalIgnoreCase);
+            bool isBareLocaleStemInLocDir = !isEnglish
+                && isExplicitLocDir
+                && ext.Length > 0
+                && LocaleClassifier.IsKnownLocaleToken(Path.GetFileNameWithoutExtension(innerPath));
 
             var entry = new TargetSlotPathIndex.IndexedLocalePath(
                 order++,
@@ -386,6 +433,9 @@ public static class TargetLanguageSlotService
 
             if (isPo)
                 AddToBucket(poByDirectory, dirKey, entry);
+
+            if (isBareLocaleStemInLocDir)
+                AddToBucket(bareLocaleStemByDirAndExt, bareDirExtKey, entry);
         }
 
         if (sourceCount == 0)
@@ -403,6 +453,7 @@ public static class TargetLanguageSlotService
             bySkeleton,
             byBundleSkeleton,
             poByDirectory,
+            bareLocaleStemByDirAndExt,
             directoryLocalesByPrefix);
     }
 
@@ -512,6 +563,20 @@ public static class TargetLanguageSlotService
             if (active.IsGettextTemplate && index.PoByDirectory.TryGetValue(active.ContainerAndDirectory, out var poEntries))
             {
                 foreach (var entry in poEntries)
+                {
+                    if (!entry.IsEnglish
+                        && entry.PrimarySubtag.Length > 0
+                        && !string.Equals(active.NormalizedPath, entry.NormalizedPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchedPairs.Add((entry.Order, i, entry));
+                    }
+                }
+            }
+
+            // 4b. Neutral template file in explicit localization dir (e.g. Languages/sample.txt) -> bare-locale-stem siblings of same extension
+            if (index.TryGetBareLocaleSiblings(active, out var bareEntries))
+            {
+                foreach (var entry in bareEntries)
                 {
                     if (!entry.IsEnglish
                         && entry.PrimarySubtag.Length > 0
@@ -634,9 +699,11 @@ public static class TargetLanguageSlotService
         // 2. Equivalent locale spelling match in index (e.g. "de" <-> "de-DE", "de_DE", or hashed Addressables bundle)
         if (index is not null && index.HasAnyPaths)
         {
+            bool hasBareLocaleSiblings = index.TryGetBareLocaleSiblings(active, out var bareEntries);
             bool canMatchSiblings = active.Skeleton != null
                 || active.BundleSkeleton != null
                 || active.IsGettextTemplate
+                || hasBareLocaleSiblings
                 || !string.IsNullOrWhiteSpace(active.ActiveLocale);
 
             string targetBaseCode = canMatchSiblings ? LocaleClassifier.GetBaseLanguageCode(target) : "";
@@ -709,6 +776,13 @@ public static class TargetLanguageSlotService
                         Consider(entry);
                 }
 
+                // 2d-b. Neutral template file -> bare-locale-stem siblings of same extension in same explicit localization directory
+                if (hasBareLocaleSiblings && bareEntries != null)
+                {
+                    foreach (var entry in bareEntries)
+                        Consider(entry);
+                }
+
                 // 2e. Fallback: candidate rewritten to active's locale
                 if (!string.IsNullOrWhiteSpace(active.ActiveLocale)
                     && index.GetReversedMapForBaseLanguage(targetBaseCode, active.ActiveLocale).TryGetValue(active.NormalizedPath, out var revEntries))
@@ -741,6 +815,9 @@ public static class TargetLanguageSlotService
     internal static TargetSlotPathIndex.CachedSourcePathInfo BuildSourcePathInfo(string src)
     {
         bool hasLocaleDir = TrySplitAtLocaleDirectory(src, out string prefixBeforeLocale, out _);
+        string dirKey = GetContainerAndDirectory(src);
+        string inner = LocaleClassifier.StripContainerPrefix(src);
+        string ext = Path.GetExtension(inner);
         return new TargetSlotPathIndex.CachedSourcePathInfo(
             src,
             NormalizePath(src),
@@ -749,9 +826,12 @@ public static class TargetLanguageSlotService
             BuildSiblingSkeleton(src),
             BuildBundleSkeleton(src),
             LocaleClassifier.IsGettextTemplate(src),
-            GetContainerAndDirectory(src),
+            dirKey,
             hasLocaleDir,
-            prefixBeforeLocale);
+            prefixBeforeLocale,
+            ext,
+            LocaleClassifier.IsExplicitLocalizationDirectory(src),
+            dirKey + "\0" + ext);
     }
 
     internal static bool TryRewriteWithCachedSkeleton(
