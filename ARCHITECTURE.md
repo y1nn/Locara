@@ -13,7 +13,7 @@ Locara is a local-first PC-game Arabic localization workbench built on **.NET 10
 | `checks/Locara.Checks` | `net10.0` | xUnit test suite (`460` tests) |
 
 Build settings (`Directory.Build.props`, `global.json`, `.github/workflows/ci.yml`):
-- .NET SDK `10.0.404` (`rollForward: latestPatch`), `<Version>1.7.1</Version>`, `Nullable=enable`, `TreatWarningsAsErrors=true`, `RestorePackagesWithLockFile=true`.
+- .NET SDK `10.0.404` (`rollForward: latestPatch`), `<Version>1.8.0</Version>`, `Nullable=enable`, `TreatWarningsAsErrors=true`, `RestorePackagesWithLockFile=true`.
 - CI runs privacy checks, locked restore, Release build, xUnit tests, tagged Windows x64 zip packaging, and automated GitHub Release publishing (`publish-release` job scoped to `v*` tags).
 
 ## 2. Project Storage (`project.db`)

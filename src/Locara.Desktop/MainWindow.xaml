@@ -2037,7 +2037,7 @@
            </Grid.ColumnDefinitions>
            <TextBlock Grid.Column="0" Text="تحديثات Locara والإصدار" FontSize="16" FontWeight="Bold" VerticalAlignment="Center"/>
            <Border Grid.Column="1" Background="{DynamicResource AccentSoft}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="9,2.5" VerticalAlignment="Center">
-            <TextBlock x:Name="AppCurrentVersionText" Text="v1.7.1" FlowDirection="LeftToRight" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource AccentIndicator}"/>
+            <TextBlock x:Name="AppCurrentVersionText" Text="v1.8.0" FlowDirection="LeftToRight" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource AccentIndicator}"/>
            </Border>
           </Grid>
           <TextBlock Text="يتحقّق Locara بهدوء عند التشغيل من أحدث إصدار رسمي عبر GitHub Releases (y1nn/Locara) بمهلة قصيرة وبدون أي تتبّع أو خوادم خارجية." FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,8"/>

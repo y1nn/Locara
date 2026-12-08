@@ -1,6 +1,6 @@
 # Locara — Maintainer & Developer Reference
 
-Concise engineering reference for maintaining and extending **Locara** (`v1.7.1` baseline, December 2026).
+Concise engineering reference for maintaining and extending **Locara** (`v1.8.0` baseline, December 2026).
 
 ---
 
