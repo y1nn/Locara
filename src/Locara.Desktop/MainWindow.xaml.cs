@@ -52,7 +52,9 @@ public partial class MainWindow:Window
             CertificateSha256.Clear();
             JsonMode.IsChecked = false;
             RefreshSavedKeyIndicator();
+            UpdateLocalEndpointUiHints();
             RefreshProviderSummary();
+            SchedulePreRunCostEstimate();
         };
         ApiUrl.TextChanged += (_, _) =>
         {
@@ -61,7 +63,25 @@ public partial class MainWindow:Window
             CertificateSha256.Text = ReadSavedCertificate();
             ResetModelCatalog();
             RefreshSavedKeyIndicator();
+            UpdateLocalEndpointUiHints();
+            SchedulePreRunCostEstimate();
         };
+        Model.SelectionChanged += (_, _) =>
+        {
+            if (loadingProfile) return;
+            Dispatcher.BeginInvoke(() =>
+            {
+                RefreshProviderSummary();
+                SchedulePreRunCostEstimate();
+            });
+        };
+        Model.AddHandler(System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent,
+            new TextChangedEventHandler((_, _) =>
+            {
+                if (loadingProfile) return;
+                RefreshProviderSummary();
+                SchedulePreRunCostEstimate();
+            }));
         CertificateSha256.TextChanged += (_, _) => { if (!loadingProfile) ResetModelCatalog(); };
         ApiKey.PasswordChanged += (_, _) => { if (!loadingProfile) ResetModelCatalog(); };
         LoadCustomPricing();
@@ -75,6 +95,7 @@ public partial class MainWindow:Window
         Closed += (_, _) =>
         {
             inspectorDebounceTimer?.Stop();
+            costEstimateTimer?.Stop();
             InvalidateEditorCategoryCache();
             recoveryLifetime.Cancel();
         };
@@ -196,6 +217,7 @@ public partial class MainWindow:Window
             RefreshDirectInstallStatus();
             RefreshScannedFiles();
             RefreshContentCategoriesAsync();
+            SchedulePreRunCostEstimate();
             PackageChoices.ItemsSource = null;
             ZipPassword.Clear();
             UnrealAesKey.Text = opened.UnrealAesKey;
@@ -993,6 +1015,7 @@ public partial class MainWindow:Window
             ScanLogExpander.IsExpanded = scan.Diagnostics.Count > 0 || scan.Units == 0;
             RefreshScannedFiles();
             RefreshContentCategoriesAsync();
+            SchedulePreRunCostEstimate();
             if (openEditor && scan.Units > 0)
             {
                 ApplyEditorView(result.View!);

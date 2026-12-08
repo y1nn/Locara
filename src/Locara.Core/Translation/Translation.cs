@@ -122,7 +122,7 @@ public sealed record TokenUsage(long InputTokens = 0, long OutputTokens = 0, lon
 }
 public sealed record ChatTurn(string Role, string Content);
 public sealed record StructuredResponse(string Content, TokenUsage Tokens);
-public record ProviderOptions(string Provider,string Model,string ApiKey,string? BaseUrl=null,string? Region=null,int BatchSize=15,int MaxCharacters=50000,int MaxRequests=100,int? MaxUnits=null,string? CertificateSha256=null,bool JsonMode=false);
+public record ProviderOptions(string Provider,string Model,string ApiKey,string? BaseUrl=null,string? Region=null,int BatchSize=15,int MaxCharacters=50000,int MaxRequests=100,int? MaxUnits=null,string? CertificateSha256=null,bool JsonMode=false,int TimeoutSeconds=0);
 public record TranslationProgress(int Completed,int Total,string Message,TokenUsage? Tokens=null);
 public record TranslationJob(string Id, string Label, string SourceScope, string Package, string Connection,
     Dictionary<string, long> Rows);
@@ -142,12 +142,21 @@ public sealed class ProviderHttpException(string message, System.Net.HttpStatusC
 
 public sealed partial class ApiProvider : ITranslationProvider
 {
+    public const int DefaultTimeoutSeconds = 180;
+    public const int MinTimeoutSeconds = 15;
+    public const int MaxTimeoutSeconds = 1800;
+
     private const double DefaultTemperature = 0.2;
-    private static readonly HttpClient Client=new(new HttpClientHandler { AllowAutoRedirect = false }){Timeout=TimeSpan.FromSeconds(180)};
+    private static readonly HttpClient Client=new(new HttpClientHandler { AllowAutoRedirect = false }){Timeout=Timeout.InfiniteTimeSpan};
     private readonly ProviderOptions options;
     private readonly string engine;
     public Uri Endpoint { get; }
     public TokenUsage LastTokens { get; private set; } = new();
+
+    public static TimeSpan ResolveRequestTimeout(ProviderOptions options) =>
+        TimeSpan.FromSeconds(options.TimeoutSeconds > 0
+            ? Math.Clamp(options.TimeoutSeconds, MinTimeoutSeconds, MaxTimeoutSeconds)
+            : DefaultTimeoutSeconds);
 
     public ApiProvider(ProviderOptions options, string engine = "")
     {

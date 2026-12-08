@@ -38,11 +38,19 @@ public sealed partial class ApiProvider
                     observedFingerprint = certificate.GetCertHashString(HashAlgorithmName.SHA256);
                 return false;
             }
-        }) { Timeout = Client.Timeout };
+        }) { Timeout = Timeout.InfiniteTimeSpan };
+
+        var requestTimeout = ResolveRequestTimeout(options);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeoutCts.CancelAfter(requestTimeout);
 
         try
         {
-            return await (requestClient ?? Client).SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellation);
+            return await (requestClient ?? Client).SendAsync(request, HttpCompletionOption.ResponseContentRead, timeoutCts.Token);
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && timeoutCts.IsCancellationRequested)
+        {
+            throw new TaskCanceledException($"انتهت مهلة انتظار استجابة الخادم ({(int)requestTimeout.TotalSeconds} ثانية).");
         }
         catch (HttpRequestException error) when (error.HttpRequestError == HttpRequestError.SecureConnectionError)
         {

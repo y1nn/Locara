@@ -292,12 +292,20 @@ public partial class MainWindow
         finally { loadingRouting = false; }
         RefreshProviderSummary();
         UpdateBotAdvancedSummary();
+        SchedulePreRunCostEstimate();
+    }
+
+    private void SpeedModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || loadingRouting) return;
+        SchedulePreRunCostEstimate();
     }
 
     private void BatchSizeChoiceChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!IsLoaded || loadingRouting) return;
         UpdateBotAdvancedSummary();
+        SchedulePreRunCostEstimate();
     }
 
     private void AutoApproveReviewedChanged(object sender, RoutedEventArgs e)
@@ -357,6 +365,7 @@ public partial class MainWindow
         ProviderSummary.Text = overrides.Count == 0
             ? baseSummary
             : $"{baseSummary}  |  {string.Join(" · ", overrides)}";
+        SchedulePreRunCostEstimate();
     }
 
     private void LoadTeamRoleSettings(TeamSettings settings)
@@ -463,6 +472,7 @@ public partial class MainWindow
             using var project = new ProjectStore(projectPath);
             new TranslationTeam(project).Settings = ReadInlineTeamSettings(reviewDrafts: false);
             RefreshProviderSummary();
+            SchedulePreRunCostEstimate();
             Status.Text = "حُفظ توزيع النماذج وإعدادات الأدوار لهذا المشروع.";
         }
         catch (Exception error) { Status.Text = error.Message; }
@@ -484,6 +494,7 @@ public partial class MainWindow
         }
         finally { loadingRouting = false; }
         RefreshProviderSummary();
+        SchedulePreRunCostEstimate();
         Status.Text = "أُعيد توزيع النماذج إلى الاتصال الافتراضي للجميع.";
     }
 
