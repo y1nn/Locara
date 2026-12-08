@@ -44,81 +44,103 @@ internal static class ThemeManager
         {
             if (dark)
             {
-                SetBrush(res, "BgCanvas", "#0B1014");
-                SetBrush(res, "BgSidebar", "#070B0E");
-                SetBrush(res, "BgSurface", "#121A20");
-                SetBrush(res, "BgSubtle", "#0E151A");
-                SetBrush(res, "BgElevated", "#1A242C");
-                SetBrush(res, "BgHover", "#23313C");
-                SetBrush(res, "BgInput", "#0B1116");
-                SetBrush(res, "BorderSubtle", "#263642");
-                SetBrush(res, "CardBorder", "#263642");
-                SetBrush(res, "BorderStrong", "#394F60");
-                SetBrush(res, "TextPrimary", "#F0F6F5");
-                SetBrush(res, "Ink", "#F0F6F5");
-                SetBrush(res, "TextSecondary", "#A8BDC4");
-                SetBrush(res, "TextMuted", "#7E969F");
+                SetBrush(res, "BgCanvas", "#171820");
+                SetBrush(res, "BgSidebar", "#13141B");
+                SetBrush(res, "BgSurface", "#20212B");
+                SetBrush(res, "BgSubtle", "#23242F");
+                SetBrush(res, "BgElevated", "#2B2C39");
+                SetBrush(res, "BgHover", "#383948");
+                SetBrush(res, "NavActiveBg", "#2E3040");
+                SetBrush(res, "NavHoverBg", "#292A35");
+                SetBrush(res, "MenuBg", "#252633");
+                SetBrush(res, "MenuBorder", "#484756");
+                SetBrush(res, "MenuHoverBg", "#333546");
+                SetBrush(res, "MenuSelectedBg", "#413138");
+                SetBrush(res, "BgInput", "#191A23");
+                SetBrush(res, "BorderSubtle", "#363640");
+                SetBrush(res, "CardBorder", "#363640");
+                SetBrush(res, "BorderStrong", "#494855");
+                SetBrush(res, "TextPrimary", "#F7F3ED");
+                SetBrush(res, "Ink", "#F7F3ED");
+                SetBrush(res, "TextSecondary", "#C0BAC5");
+                SetBrush(res, "TextMuted", "#A29BA8");
 
-                // Targeted Locara Jade (10% focal rule)
-                SetBrush(res, "Accent", "#109876");
-                SetBrush(res, "AccentHover", "#15B58D");
-                SetBrush(res, "AccentSoft", "#112F27");
-                SetBrush(res, "AccentIndicator", "#2AD4A2");
-                SetBrush(res, "OnAccent", "#FFFFFF");
+                SetBrush(res, "Accent", "#F3B58F");
+                SetBrush(res, "AccentHover", "#FFCAA7");
+                SetBrush(res, "AccentSoft", "#403035");
+                SetBrush(res, "AccentIndicator", "#F5BA95");
+                SetBrush(res, "OnAccent", "#2D1E21");
 
-                SetBrush(res, "SuccessFg", "#2ED6A3");
-                SetBrush(res, "SuccessBg", "#0F2D24");
-                SetBrush(res, "WarningFg", "#F2B441");
-                SetBrush(res, "WarningBg", "#2E220E");
-                SetBrush(res, "Danger", "#D94646");
-                SetBrush(res, "DangerFg", "#F47272");
-                SetBrush(res, "DangerBg", "#2F1417");
-                SetBrush(res, "InfoFg", "#4DC3FA");
-                SetBrush(res, "InfoBg", "#0F2533");
+                SetBrush(res, "SuccessFg", "#99D8BB");
+                SetBrush(res, "SuccessBg", "#263A33");
+                SetBrush(res, "WarningFg", "#E9C47D");
+                SetBrush(res, "WarningBg", "#3B3428");
+                SetBrush(res, "Danger", "#BA4B56");
+                SetBrush(res, "DangerFg", "#F69C9C");
+                SetBrush(res, "DangerBg", "#402A31");
+                SetBrush(res, "InfoFg", "#ADBAF5");
+                SetBrush(res, "InfoBg", "#2D3247");
+                SetBrush(res, "FocusRing", "#C9B5FF");
+                SetBrush(res, "HudBg", "#111218");
+                SetBrush(res, "HudBorder", "#343542");
+                SetBrush(res, "HudText", "#F7F3ED");
+                SetBrush(res, "HudTitle", "#F6C86E");
+                SetBrush(res, "HudSubtle", "#AEA8B5");
             }
             else
             {
-                SetBrush(res, "BgCanvas", "#E7EEEC");
-                SetBrush(res, "BgSidebar", "#DCE6E4");
-                SetBrush(res, "BgSurface", "#FFFFFF");
-                SetBrush(res, "BgSubtle", "#F4F8F7");
-                SetBrush(res, "BgElevated", "#E4ECEA");
-                SetBrush(res, "BgHover", "#D4E2DF");
-                SetBrush(res, "BgInput", "#FFFFFF");
-                SetBrush(res, "BorderSubtle", "#C2D2CE");
-                SetBrush(res, "CardBorder", "#C2D2CE");
-                SetBrush(res, "BorderStrong", "#98B0AB");
-                SetBrush(res, "TextPrimary", "#0D1C20");
-                SetBrush(res, "Ink", "#0D1C20");
-                SetBrush(res, "TextSecondary", "#364F56");
-                SetBrush(res, "TextMuted", "#536C73");
+                SetBrush(res, "BgCanvas", "#F4F0E9");
+                SetBrush(res, "BgSidebar", "#EFEAE2");
+                SetBrush(res, "BgSurface", "#FFFDF9");
+                SetBrush(res, "BgSubtle", "#F6F2EE");
+                SetBrush(res, "BgElevated", "#EBE5E1");
+                SetBrush(res, "BgHover", "#E3DBD6");
+                SetBrush(res, "NavActiveBg", "#FFFDF9");
+                SetBrush(res, "NavHoverBg", "#EFEAE5");
+                SetBrush(res, "MenuBg", "#FFFDF9");
+                SetBrush(res, "MenuBorder", "#CFC5BE");
+                SetBrush(res, "MenuHoverBg", "#F3ECE6");
+                SetBrush(res, "MenuSelectedBg", "#F6E2D5");
+                SetBrush(res, "BgInput", "#FFFEF9");
+                SetBrush(res, "BorderSubtle", "#DAD3CF");
+                SetBrush(res, "CardBorder", "#DAD3CF");
+                SetBrush(res, "BorderStrong", "#BDB2B1");
+                SetBrush(res, "TextPrimary", "#2B252E");
+                SetBrush(res, "Ink", "#2B252E");
+                SetBrush(res, "TextSecondary", "#584F5A");
+                SetBrush(res, "TextMuted", "#6D6371");
 
-                // Targeted Deep Jade for Light Mode
-                SetBrush(res, "Accent", "#0B7C60");
-                SetBrush(res, "AccentHover", "#09664F");
-                SetBrush(res, "AccentSoft", "#CFECE3");
-                SetBrush(res, "AccentIndicator", "#096951");
-                SetBrush(res, "OnAccent", "#FFFFFF");
+                SetBrush(res, "Accent", "#974A35");
+                SetBrush(res, "AccentHover", "#7B3627");
+                SetBrush(res, "AccentSoft", "#F4DED1");
+                SetBrush(res, "AccentIndicator", "#8C402D");
+                SetBrush(res, "OnAccent", "#FFFAF4");
 
-                SetBrush(res, "SuccessFg", "#0B6B52");
-                SetBrush(res, "SuccessBg", "#D7F2E9");
-                SetBrush(res, "WarningFg", "#8F5700");
-                SetBrush(res, "WarningBg", "#FFF0CE");
-                SetBrush(res, "Danger", "#C0362C");
-                SetBrush(res, "DangerFg", "#B22828");
-                SetBrush(res, "DangerBg", "#FCE4E4");
-                SetBrush(res, "InfoFg", "#036296");
-                SetBrush(res, "InfoBg", "#DCEFFC");
+                SetBrush(res, "SuccessFg", "#326B50");
+                SetBrush(res, "SuccessBg", "#DEEEE3");
+                SetBrush(res, "WarningFg", "#845D23");
+                SetBrush(res, "WarningBg", "#F5E8CA");
+                SetBrush(res, "Danger", "#B34248");
+                SetBrush(res, "DangerFg", "#9B333D");
+                SetBrush(res, "DangerBg", "#F7DEDD");
+                SetBrush(res, "InfoFg", "#465D9B");
+                SetBrush(res, "InfoBg", "#E2E6F5");
+                SetBrush(res, "FocusRing", "#563B88");
+                SetBrush(res, "HudBg", "#171820");
+                SetBrush(res, "HudBorder", "#3A3A47");
+                SetBrush(res, "HudText", "#F7F3ED");
+                SetBrush(res, "HudTitle", "#F6C86E");
+                SetBrush(res, "HudSubtle", "#C0BAC5");
             }
 
             // Override SystemColors inside App resources so native popups/menus never render white-on-white
-            res[SystemColors.WindowBrushKey] = res["BgElevated"];
+            res[SystemColors.WindowBrushKey] = res["MenuBg"];
             res[SystemColors.ControlBrushKey] = res["BgSurface"];
             res[SystemColors.WindowTextBrushKey] = res["TextPrimary"];
             res[SystemColors.ControlTextBrushKey] = res["TextPrimary"];
-            res[SystemColors.HighlightBrushKey] = res["AccentSoft"];
+            res[SystemColors.HighlightBrushKey] = res["MenuSelectedBg"];
             res[SystemColors.HighlightTextBrushKey] = res["TextPrimary"];
-            res[SystemColors.InactiveSelectionHighlightBrushKey] = res["BgHover"];
+            res[SystemColors.InactiveSelectionHighlightBrushKey] = res["MenuHoverBg"];
             res[SystemColors.InactiveSelectionHighlightTextBrushKey] = res["TextPrimary"];
         }
 
@@ -144,6 +166,9 @@ internal static class ThemeManager
         window.SetResourceReference(ControlForegroundProperty, "TextPrimary");
         if (Application.Current?.Resources["StudioFont"] is FontFamily studioFont)
             window.FontFamily = studioFont;
+
+        if (window.Icon == null && Application.Current?.MainWindow?.Icon is { } icon)
+            window.Icon = icon;
 
         if (AttachedWindows.Add(window))
         {
@@ -197,14 +222,30 @@ internal static class ThemeManager
         dict[key] = brush;
     }
 
+    private static int ToColorRef(string hex)
+    {
+        var c = (Color)ColorConverter.ConvertFromString(hex);
+        return c.R | (c.G << 8) | (c.B << 16);
+    }
+
     private static void ApplyTitleBarTheme(Window window, bool dark)
     {
+        if (SystemParameters.HighContrast) return;
         try
         {
             IntPtr hwnd = new WindowInteropHelper(window).Handle;
             if (hwnd == IntPtr.Zero) return;
+            int roundedCorners = 2; // DWMWCP_ROUND; Windows suppresses rounding when maximized.
+            _ = DwmSetWindowAttribute(hwnd, 33, ref roundedCorners, sizeof(int));
             int useDark = dark ? 1 : 0;
             _ = DwmSetWindowAttribute(hwnd, 20, ref useDark, sizeof(int));
+
+            int captionColor = ToColorRef(dark ? "#13141B" : "#EFEAE2");
+            int textColor = ToColorRef(dark ? "#F7F3ED" : "#2B252E");
+            int borderColor = ToColorRef(dark ? "#363640" : "#DAD3CF");
+            _ = DwmSetWindowAttribute(hwnd, 35, ref captionColor, sizeof(int));
+            _ = DwmSetWindowAttribute(hwnd, 36, ref textColor, sizeof(int));
+            _ = DwmSetWindowAttribute(hwnd, 34, ref borderColor, sizeof(int));
         }
         catch { }
     }

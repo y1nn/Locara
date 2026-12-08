@@ -104,7 +104,7 @@ public partial class MainWindow
             DirectInstallStatusDetail.Text = string.IsNullOrWhiteSpace(destination)
                 ? "اختر مجلد اللعبة المصدر أولاً ليتم التعرّف على مسار التثبيت تلقائياً."
                 : $"المسار المكتشف تلقائياً: {destination}{engineLabel}";
-            DirectInstallButton.Content = "ثبّت التعريب داخل اللعبة (مع نسخة احتياطية)";
+            DirectInstallButton.Content = "ثبّت التعريب في اللعبة";
             DirectRestoreButton.Visibility = Visibility.Collapsed;
             AcceptGameUpdateButton.Visibility = Visibility.Collapsed;
         }
@@ -117,7 +117,7 @@ public partial class MainWindow
             DirectInstallStatusDetail.Text =
                 $"المسار: {state.Destination}\n" +
                 "اضغط «اعتماد تحديث اللعبة الجديد» ثم أعد فحص الملفات لمزامنة التحديث الجديد، وبعدها ثبّت الترجمة من جديد.";
-            DirectInstallButton.Content = "ثبّت التعريب داخل اللعبة (مع نسخة احتياطية)";
+            DirectInstallButton.Content = "ثبّت التعريب في اللعبة";
             DirectRestoreButton.Visibility = Visibility.Collapsed;
             AcceptGameUpdateButton.Visibility = Visibility.Visible;
         }

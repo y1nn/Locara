@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Documents;
 
 namespace Locara.Desktop;
 
@@ -17,43 +18,32 @@ internal sealed class SourcePickerWindow : Window
         MinWidth = 480;
         MinHeight = 320;
         FlowDirection = FlowDirection.RightToLeft;
+        UseLayoutRounding = true;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ThemeManager.AttachWindow(this);
 
-        var layout = new DockPanel { Margin = new Thickness(20, 18, 20, 18) };
+        var layout = DialogLayout.Create(Title, "ابحث بالاسم ثم اختر العنصر المطلوب.");
 
-        var headerPanel = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
-        headerPanel.Children.Add(new TextBlock
-        {
-            Text = title,
-            FontSize = 18,
-            FontWeight = FontWeights.Bold,
-            Margin = new Thickness(0, 0, 0, 8)
-        });
         var search = new TextBox { ToolTip = "ابحث بالاسم…" };
         System.Windows.Automation.AutomationProperties.SetName(search, "بحث");
-        headerPanel.Children.Add(search);
-        DockPanel.SetDock(headerPanel, Dock.Top);
-        layout.Children.Add(headerPanel);
+        search.Margin = new Thickness(0, 0, 0, 10);
+        DockPanel.SetDock(search, Dock.Top);
+        layout.Children.Add(search);
 
-        var actions = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 12, 0, 0)
-        };
+        var actions = DialogLayout.AddFooter(layout);
         var confirm = new Button
         {
             Content = "اختيار المحدد",
             IsDefault = true,
-            IsEnabled = false,
-            Style = (Style)Application.Current.FindResource("PrimaryButtonStyle")
+            IsEnabled = false
         };
+        confirm.SetResourceReference(StyleProperty, "PrimaryButtonStyle");
         confirm.Click += (_, _) => DialogResult = true;
         actions.Children.Add(confirm);
-        actions.Children.Add(new Button { Content = "إلغاء", IsCancel = true });
-        DockPanel.SetDock(actions, Dock.Bottom);
-        layout.Children.Add(actions);
+        actions.Children.Add(DialogLayout.CancelButton());
 
+        items.FlowDirection = FlowDirection.LeftToRight;
+        items.SetResourceReference(FontFamilyProperty, "MonoFont");
         items.DisplayMemberPath = displayProperty;
         items.ItemsSource = choices;
         items.SelectionChanged += (_, _) => confirm.IsEnabled = items.SelectedItem != null;
@@ -81,4 +71,69 @@ internal sealed class SourcePickerWindow : Window
         Core.LanguageSource source => source.Display,
         _ => item.ToString() ?? ""
     };
+}
+
+internal static class DialogLayout
+{
+    internal static DockPanel Create(string title, string subtitle)
+    {
+        var layout = new DockPanel { Margin = new Thickness(20, 18, 20, 18) };
+        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
+        header.Children.Add(new TextBlock { Text = title, FontSize = 18, FontWeight = FontWeights.Bold });
+        var hint = new TextBlock { Text = subtitle, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) };
+        hint.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+        header.Children.Add(hint);
+        DockPanel.SetDock(header, Dock.Top);
+        layout.Children.Add(header);
+        return layout;
+    }
+
+    internal static WrapPanel AddFooter(DockPanel layout)
+    {
+        var actions = new WrapPanel();
+        var divider = new Border
+        {
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Margin = new Thickness(0, 12, 0, 0),
+            Padding = new Thickness(0, 12, 0, 0),
+            Child = actions
+        };
+        divider.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
+        DockPanel.SetDock(divider, Dock.Bottom);
+        layout.Children.Add(divider);
+        return actions;
+    }
+
+    internal static Button CancelButton()
+    {
+        var cancel = new Button { Content = "إلغاء", IsCancel = true };
+        cancel.SetResourceReference(FrameworkElement.StyleProperty, "GhostButtonStyle");
+        return cancel;
+    }
+
+    internal static void SetMetrics(TextBlock text, params (string Label, string Value)[] metrics)
+    {
+        text.Inlines.Clear();
+        foreach (var (label, value) in metrics)
+        {
+            if (text.Inlines.Count > 0) text.Inlines.Add("   ·   ");
+            text.Inlines.Add(label + " ");
+            var run = new Run(value) { FlowDirection = FlowDirection.LeftToRight };
+            run.SetResourceReference(TextElement.FontFamilyProperty, "MonoFont");
+            Typography.SetNumeralAlignment(run, FontNumeralAlignment.Tabular);
+            text.Inlines.Add(run);
+        }
+    }
+
+    internal static Style SourceCellStyle()
+    {
+        var style = new Style(typeof(TextBlock));
+        style.Setters.Add(new Setter(TextBlock.FontFamilyProperty, new DynamicResourceExtension("MonoFont")));
+        style.Setters.Add(new Setter(Typography.NumeralAlignmentProperty, FontNumeralAlignment.Tabular));
+        style.Setters.Add(new Setter(FrameworkElement.FlowDirectionProperty, FlowDirection.LeftToRight));
+        style.Setters.Add(new Setter(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center));
+        style.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis));
+        style.Setters.Add(new Setter(TextBlock.PaddingProperty, new Thickness(8, 0, 8, 0)));
+        return style;
+    }
 }

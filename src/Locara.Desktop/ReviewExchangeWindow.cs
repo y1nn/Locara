@@ -16,35 +16,32 @@ internal sealed class ReviewExchangeWindow : Window
         Title = notes ? "ملاحظات التدقيق" : "مراجعة تغييرات CSV";
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         FlowDirection = FlowDirection.RightToLeft;
+        UseLayoutRounding = true;
         Width = 1080;
         Height = 620;
         MinWidth = 680;
         ThemeManager.AttachWindow(this);
 
-        var layout = new DockPanel { Margin = new Thickness(20, 18, 20, 18) };
+        var layout = DialogLayout.Create(Title, notes
+            ? "اختر سطراً لفتح ملاحظة المدقّق في المحرّر."
+            : "راجع المقترحات وحدّد السطور التي تريد حفظها كمسودات.");
         int blocked = changes.Count(change => change.Issue.Length > 0);
-        var summaryCard = new Border
-        {
-            Style = (Style)Application.Current.FindResource("SubtleCardBorderStyle"),
-            Margin = new Thickness(0, 0, 0, 12),
-            Child = new TextBlock
-            {
-                Text = notes
-                    ? $"ملاحظات البوت المدقق — {changes.Count:N0} سطر (اختر سطراً لفتحه في المحرّر)"
-                    : $"تغييرات قابلة للتطبيق: {changes.Count - blocked:N0}   ·   تحتاج إلى مراجعة: {blocked:N0}",
-                FontWeight = FontWeights.SemiBold
-            }
-        };
-        DockPanel.SetDock(summaryCard, Dock.Top);
-        layout.Children.Add(summaryCard);
+        var summary = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
+        if (notes)
+            DialogLayout.SetMetrics(summary, ("سطور بملاحظات", changes.Count.ToString("N0")));
+        else
+            DialogLayout.SetMetrics(summary, ("تغييرات قابلة للتطبيق", (changes.Count - blocked).ToString("N0")),
+                ("تحتاج إلى مراجعة", blocked.ToString("N0")));
+        DockPanel.SetDock(summary, Dock.Top);
+        layout.Children.Add(summary);
 
         var rows = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, RowHeight = 40, ItemsSource = changes };
         var apply = new Button
         {
             Content = notes ? "فتح السطر في المحرّر" : "حفظ المحدد كمسودات",
-            IsEnabled = !notes && blocked < changes.Count,
-            Style = (Style)Application.Current.FindResource("PrimaryButtonStyle")
+            IsEnabled = !notes && blocked < changes.Count
         };
+        apply.SetResourceReference(StyleProperty, "PrimaryButtonStyle");
         if (notes)
         {
             rows.SelectionMode = DataGridSelectionMode.Single;
@@ -58,11 +55,7 @@ internal sealed class ReviewExchangeWindow : Window
             SelectedIndex = rows.SelectedIndex;
             DialogResult = true;
         };
-        var actions = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 12, 0, 0)
-        };
+        var actions = DialogLayout.AddFooter(layout);
         actions.Children.Add(apply);
         if (notes)
         {
@@ -92,9 +85,7 @@ internal sealed class ReviewExchangeWindow : Window
                 actions.Children.Add(applyValidBtn);
             }
         }
-        actions.Children.Add(new Button { Content = "إلغاء", IsCancel = true });
-        DockPanel.SetDock(actions, Dock.Bottom);
-        layout.Children.Add(actions);
+        actions.Children.Add(DialogLayout.CancelButton());
 
         if (!notes) rows.Columns.Add(new DataGridCheckBoxColumn { Header = "تطبيق", Binding = new Binding(nameof(ReviewChange.Include)), Width = 62 });
         foreach (var (title, property) in new[]
@@ -102,10 +93,14 @@ internal sealed class ReviewExchangeWindow : Window
             ("الأصل", nameof(ReviewChange.Source)), ("المسودة الحالية", nameof(ReviewChange.Current)),
             ("المقترح", nameof(ReviewChange.Proposed)), ("التنبيه", nameof(ReviewChange.Issue))
         })
-            rows.Columns.Add(new DataGridTextColumn
+        {
+            var column = new DataGridTextColumn
             {
                 Header = title, Binding = new Binding(property), IsReadOnly = true, Width = new DataGridLength(1, DataGridLengthUnitType.Star)
-            });
+            };
+            if (property == nameof(ReviewChange.Source)) column.ElementStyle = DialogLayout.SourceCellStyle();
+            rows.Columns.Add(column);
+        }
         layout.Children.Add(rows);
         Content = layout;
     }

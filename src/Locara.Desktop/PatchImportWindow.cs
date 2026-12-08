@@ -95,11 +95,11 @@ internal sealed class PatchImportWindow : Window
         ArgumentNullException.ThrowIfNull(preview);
         ConfigureWindow("معاينة استيراد القاموس", 980, 620, 680, 420);
 
-        var layout = new DockPanel { Margin = new Thickness(20, 18, 20, 18) };
+        var layout = DialogLayout.Create(Title, "اختر طريقة دمج المصطلحات بعد مراجعة الترجمات الحالية والمستوردة.");
 
         var summaryText = new TextBlock
         {
-            FontWeight = FontWeights.SemiBold,
+            FontWeight = FontWeights.Medium,
             TextWrapping = TextWrapping.Wrap,
             FontSize = 13
         };
@@ -116,13 +116,15 @@ internal sealed class PatchImportWindow : Window
             Content = "إضافة الجديد فقط",
             IsChecked = true,
             GroupName = "GlossaryImportMode",
-            Margin = new Thickness(0, 0, 18, 0)
+            Margin = new Thickness(0, 0, 6, 0)
         };
         var overwriteRadio = new RadioButton
         {
             Content = "تحديث المصطلحات المتعارضة",
             GroupName = "GlossaryImportMode"
         };
+        addMissingRadio.SetResourceReference(StyleProperty, "SegmentedRadioStyle");
+        overwriteRadio.SetResourceReference(StyleProperty, "SegmentedRadioStyle");
         var modePanel = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -131,15 +133,13 @@ internal sealed class PatchImportWindow : Window
         modePanel.Children.Add(addMissingRadio);
         modePanel.Children.Add(overwriteRadio);
 
-        var headerStack = new StackPanel();
+        var headerStack = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
         headerStack.Children.Add(summaryText);
         headerStack.Children.Add(modeHint);
         headerStack.Children.Add(modePanel);
 
-        var summaryCard = new Border { Margin = new Thickness(0, 0, 0, 12), Child = headerStack };
-        summaryCard.SetResourceReference(StyleProperty, "SubtleCardBorderStyle");
-        DockPanel.SetDock(summaryCard, Dock.Top);
-        layout.Children.Add(summaryCard);
+        DockPanel.SetDock(headerStack, Dock.Top);
+        layout.Children.Add(headerStack);
 
         var applyButton = new Button
         {
@@ -149,15 +149,9 @@ internal sealed class PatchImportWindow : Window
         applyButton.SetResourceReference(StyleProperty, "PrimaryButtonStyle");
         applyButton.Click += (_, _) => DialogResult = true;
 
-        var actions = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 12, 0, 0)
-        };
+        var actions = DialogLayout.AddFooter(layout);
         actions.Children.Add(applyButton);
-        actions.Children.Add(new Button { Content = "إلغاء", IsCancel = true });
-        DockPanel.SetDock(actions, Dock.Bottom);
-        layout.Children.Add(actions);
+        actions.Children.Add(DialogLayout.CancelButton());
 
         void RefreshGlossaryState()
         {
@@ -168,15 +162,13 @@ internal sealed class PatchImportWindow : Window
             int applicable = preview.NewCount
                 + (SelectedGlossaryMode == GlossaryImportMode.OverwriteExisting ? preview.ConflictCount : 0);
 
-            summaryText.Text = string.Format(
-                CultureInfo.InvariantCulture,
-                "المصدر: {0}   ·   جديد: {1:N0}   ·   تعارض: {2:N0}   ·   مطابق: {3:N0}   ·   مكرر: {4:N0}   ·   غير صالح: {5:N0}",
-                preview.SourceFormat.ToUpperInvariant(),
-                preview.NewCount,
-                preview.ConflictCount,
-                preview.IdenticalCount,
-                preview.DuplicateCount,
-                preview.InvalidCount);
+            DialogLayout.SetMetrics(summaryText,
+                ("المصدر", preview.SourceFormat.ToUpperInvariant()),
+                ("جديد", Count(preview.NewCount)),
+                ("تعارض", Count(preview.ConflictCount)),
+                ("مطابق", Count(preview.IdenticalCount)),
+                ("مكرر", Count(preview.DuplicateCount)),
+                ("غير صالح", Count(preview.InvalidCount)));
 
             modeHint.Text = SelectedGlossaryMode == GlossaryImportMode.OverwriteExisting
                 ? $"سيُضاف {preview.NewCount:N0} مصطلح جديد ويُحدَّث {preview.ConflictCount:N0} مصطلح متعارض."
@@ -206,7 +198,7 @@ internal sealed class PatchImportWindow : Window
             Header = "المصطلح",
             Binding = new Binding(nameof(GlossaryRowView.Source)),
             Width = new DataGridLength(1.1, DataGridLengthUnitType.Star),
-            ElementStyle = CreateLtrCellStyle()
+            ElementStyle = DialogLayout.SourceCellStyle()
         });
         grid.Columns.Add(new DataGridTextColumn
         {
@@ -251,11 +243,11 @@ internal sealed class PatchImportWindow : Window
         CurrentPatchPreview = initialPreview;
         SelectedPatchMode = initialPreview.Mode;
 
-        var layout = new DockPanel { Margin = new Thickness(20, 18, 20, 18) };
+        var layout = DialogLayout.Create(Title, "راجع السطور الجاهزة واختر ما تريد تطبيقه على المشروع.");
 
         var summaryText = new TextBlock
         {
-            FontWeight = FontWeights.SemiBold,
+            FontWeight = FontWeights.Medium,
             TextWrapping = TextWrapping.Wrap,
             FontSize = 13
         };
@@ -272,7 +264,7 @@ internal sealed class PatchImportWindow : Window
             Content = "ملء الفارغ فقط",
             IsChecked = initialPreview.Mode == PatchMergeMode.FillEmptyOnly,
             GroupName = "PatchMergeMode",
-            Margin = new Thickness(0, 0, 18, 0)
+            Margin = new Thickness(0, 0, 6, 0)
         };
         var updateAllRadio = new RadioButton
         {
@@ -280,10 +272,13 @@ internal sealed class PatchImportWindow : Window
             IsChecked = initialPreview.Mode == PatchMergeMode.UpdateAll,
             GroupName = "PatchMergeMode"
         };
+        fillEmptyRadio.SetResourceReference(StyleProperty, "SegmentedRadioStyle");
+        updateAllRadio.SetResourceReference(StyleProperty, "SegmentedRadioStyle");
         if (reloadPreview == null)
         {
             fillEmptyRadio.IsEnabled = initialPreview.Mode == PatchMergeMode.FillEmptyOnly;
             updateAllRadio.IsEnabled = initialPreview.Mode == PatchMergeMode.UpdateAll;
+            (fillEmptyRadio.IsEnabled ? updateAllRadio : fillEmptyRadio).Opacity = 0.5;
         }
 
         var modePanel = new StackPanel
@@ -303,16 +298,14 @@ internal sealed class PatchImportWindow : Window
         approveCheckBox.Checked += (_, _) => ApproveImportedDirectly = true;
         approveCheckBox.Unchecked += (_, _) => ApproveImportedDirectly = false;
 
-        var headerStack = new StackPanel();
+        var headerStack = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
         headerStack.Children.Add(summaryText);
         headerStack.Children.Add(metaText);
         headerStack.Children.Add(modePanel);
         headerStack.Children.Add(approveCheckBox);
 
-        var summaryCard = new Border { Margin = new Thickness(0, 0, 0, 12), Child = headerStack };
-        summaryCard.SetResourceReference(StyleProperty, "SubtleCardBorderStyle");
-        DockPanel.SetDock(summaryCard, Dock.Top);
-        layout.Children.Add(summaryCard);
+        DockPanel.SetDock(headerStack, Dock.Top);
+        layout.Children.Add(headerStack);
 
         var grid = new DataGrid
         {
@@ -351,15 +344,13 @@ internal sealed class PatchImportWindow : Window
             CurrentPatchPreview = preview;
             SelectedPatchMode = preview.Mode;
 
-            summaryText.Text = string.Format(
-                CultureInfo.InvariantCulture,
-                "جاهز: {0:N0}   ·   مترجم مسبقاً: {1:N0}   ·   مطابق: {2:N0}   ·   خطأ رموز: {3:N0}   ·   تغيّر الأصل: {4:N0}   ·   غير موجود: {5:N0}",
-                preview.ReadyCount,
-                preview.SkippedExistingCount,
-                preview.IdenticalCount,
-                preview.TokenErrorCount,
-                preview.SourceMismatchCount,
-                preview.NotFoundCount);
+            DialogLayout.SetMetrics(summaryText,
+                ("جاهز", Count(preview.ReadyCount)),
+                ("مترجم مسبقاً", Count(preview.SkippedExistingCount)),
+                ("مطابق", Count(preview.IdenticalCount)),
+                ("خطأ رموز", Count(preview.TokenErrorCount)),
+                ("تغيّر الأصل", Count(preview.SourceMismatchCount)),
+                ("غير موجود", Count(preview.NotFoundCount)));
 
             var metaParts = new List<string>();
             if (!string.IsNullOrWhiteSpace(preview.PatchEngine))
@@ -407,19 +398,13 @@ internal sealed class PatchImportWindow : Window
             UpdateApplyButton();
         };
 
-        var actions = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 12, 0, 0)
-        };
+        var actions = DialogLayout.AddFooter(layout);
         actions.Children.Add(applyButton);
         actions.Children.Add(selectReadyButton);
         actions.Children.Add(clearAllButton);
-        actions.Children.Add(new Button { Content = "إلغاء", IsCancel = true });
-        DockPanel.SetDock(actions, Dock.Bottom);
-        layout.Children.Add(actions);
+        actions.Children.Add(DialogLayout.CancelButton());
 
-        var checkBoxStyle = new Style(typeof(CheckBox));
+        var checkBoxStyle = new Style(typeof(CheckBox), (Style)FindResource(typeof(CheckBox)));
         checkBoxStyle.Setters.Add(new Setter(HorizontalAlignmentProperty, HorizontalAlignment.Center));
         checkBoxStyle.Setters.Add(new Setter(VerticalAlignmentProperty, VerticalAlignment.Center));
         var disableTrigger = new DataTrigger
@@ -444,7 +429,7 @@ internal sealed class PatchImportWindow : Window
             Binding = new Binding(nameof(PatchRowView.Path)),
             IsReadOnly = true,
             Width = new DataGridLength(0.9, DataGridLengthUnitType.Star),
-            ElementStyle = CreateLtrCellStyle()
+            ElementStyle = DialogLayout.SourceCellStyle()
         });
         grid.Columns.Add(new DataGridTextColumn
         {
@@ -452,7 +437,7 @@ internal sealed class PatchImportWindow : Window
             Binding = new Binding(nameof(PatchRowView.Source)),
             IsReadOnly = true,
             Width = new DataGridLength(1.1, DataGridLengthUnitType.Star),
-            ElementStyle = CreateLtrCellStyle()
+            ElementStyle = DialogLayout.SourceCellStyle()
         });
         grid.Columns.Add(new DataGridTextColumn
         {
@@ -501,19 +486,12 @@ internal sealed class PatchImportWindow : Window
         MinWidth = minWidth;
         MinHeight = minHeight;
         FlowDirection = FlowDirection.RightToLeft;
+        UseLayoutRounding = true;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ThemeManager.AttachWindow(this);
     }
 
-    private static Style CreateLtrCellStyle()
-    {
-        var style = new Style(typeof(TextBlock));
-        style.Setters.Add(new Setter(FlowDirectionProperty, FlowDirection.LeftToRight));
-        style.Setters.Add(new Setter(VerticalAlignmentProperty, VerticalAlignment.Center));
-        style.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis));
-        style.Setters.Add(new Setter(TextBlock.PaddingProperty, new Thickness(8, 0, 8, 0)));
-        return style;
-    }
+    private static string Count(int value) => value.ToString("N0", CultureInfo.InvariantCulture);
 
     private static Style CreateRtlCellStyle()
     {
@@ -527,7 +505,7 @@ internal sealed class PatchImportWindow : Window
     private static Style CreateGlossaryStateStyle()
     {
         var style = new Style(typeof(TextBlock));
-        style.Setters.Add(new Setter(TextBlock.FontWeightProperty, FontWeights.SemiBold));
+        style.Setters.Add(new Setter(TextBlock.FontWeightProperty, FontWeights.Medium));
         style.Setters.Add(new Setter(VerticalAlignmentProperty, VerticalAlignment.Center));
         style.Setters.Add(new Setter(TextBlock.PaddingProperty, new Thickness(8, 0, 8, 0)));
         style.Triggers.Add(CreateColorTrigger(nameof(GlossaryRowView.State), GlossaryEntryState.New, "SuccessFg"));
@@ -541,7 +519,7 @@ internal sealed class PatchImportWindow : Window
     private static Style CreatePatchStatusStyle()
     {
         var style = new Style(typeof(TextBlock));
-        style.Setters.Add(new Setter(TextBlock.FontWeightProperty, FontWeights.SemiBold));
+        style.Setters.Add(new Setter(TextBlock.FontWeightProperty, FontWeights.Medium));
         style.Setters.Add(new Setter(VerticalAlignmentProperty, VerticalAlignment.Center));
         style.Setters.Add(new Setter(TextBlock.PaddingProperty, new Thickness(8, 0, 8, 0)));
         style.Triggers.Add(CreateColorTrigger(nameof(PatchRowView.Status), PatchEntryStatus.Ready, "SuccessFg"));

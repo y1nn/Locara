@@ -95,7 +95,7 @@ public partial class MainWindow
     private async void UpdateOverview(bool includeSections = false)
     {
         overviewRequest++;
-        loadOverviewSections = includeSections || (BotTabSections?.IsChecked == true);
+        loadOverviewSections = includeSections || (BotTabLore?.IsChecked == true && BotTabSections?.IsExpanded == true);
         if (loadingOverview || projectPath == null) return;
         loadingOverview = true;
         try
@@ -138,7 +138,7 @@ public partial class MainWindow
 
         double pct = total == 0 ? 0 : approved * 100.0 / total;
         ApprovalProgress.Value = pct;
-        ApprovalPercent.Text = total == 0 ? "" : $"{approved:N0} / {total:N0} ({pct:0.0}%)";
+        ApprovalPercent.Text = $"{pct:0.#}%";
 
         if (work == null)
         {
@@ -150,11 +150,12 @@ public partial class MainWindow
 
         if (ScanFilesPrimaryBtn != null)
         {
-            ScanFilesPrimaryBtn.Content = !data.Scanned ? "افحص ملفات اللعبة" : "إعادة فحص الملفات";
+            ScanFilesPrimaryBtn.Content = "فحص الملفات";
             ScanFilesPrimaryBtn.Style = (Style)FindResource(!data.Scanned ? "PrimaryButtonStyle" : typeof(Button));
         }
 
-        DraftsActionPanel.Visibility = drafts > 0 ? Visibility.Visible : Visibility.Collapsed;
+        editorDraftCount = drafts;
+        UpdateEditorAttention();
         DraftsActionTitle.Text = $"لديك {drafts:N0} مسودة جاهزة للتدقيق أو الاعتماد";
         ApproveTeamDraftsButton.Visibility = drafts > 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -330,7 +331,11 @@ public partial class MainWindow
 
     private void ShowSections(object sender, RoutedEventArgs e) => UpdateOverview(includeSections: true);
 
-    private async void OpenStatus(object sender, RoutedEventArgs e) => await OpenEditorFilter((string)((Button)sender).Tag);
+    private async void OpenStatus(object sender, RoutedEventArgs e)
+    {
+        ProgressPill.IsChecked = false;
+        await OpenEditorFilter((string)((Button)sender).Tag);
+    }
     private void GoEditor(object sender, RoutedEventArgs e) => SelectStage(EditorPage);
     private void GoFiles(object sender, RoutedEventArgs e) => SelectStage(FilesPage);
     private void GoTranslation(object sender, RoutedEventArgs e) => SelectStage(TranslationPage);

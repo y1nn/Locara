@@ -457,7 +457,7 @@ public partial class MainWindow
 
     private void SaveTeamRoleSettings(object sender, RoutedEventArgs e)
     {
-        if (projectPath == null) return;
+        if (!SaveBudgetSettings() || projectPath == null) return;
         try
         {
             using var project = new ProjectStore(projectPath);
@@ -1120,8 +1120,8 @@ public partial class MainWindow
         LiveSavedText.Text = "0";
         SavedTeamSummary.Text = "جارٍ تشغيل الوكلاء…";
         LiveNotesCountText.Text = "ملاحظات: 0";
-        TeamNotesButton.Content = "ملاحظات المدقق";
-        ActivityFeedExpander.IsExpanded = true;
+        TeamNotesButton.Header = "ملاحظات المدقق";
+        ActivityFeedExpander.IsExpanded = false;
     }
 
     private void OpenLiveLog(object sender, RoutedEventArgs e)
@@ -1192,6 +1192,7 @@ public partial class MainWindow
             UpdateLiveTelemetry(value, workers, clock.Elapsed, initialSaved, initialCompleted, sessionCachedInputTokens);
         });
 
+        BotTabLive.IsChecked = true;
         drainTeamCts?.Dispose();
         drainTeamCts = new CancellationTokenSource();
         isDrainingTeam = false;
@@ -1237,7 +1238,7 @@ public partial class MainWindow
                 ApplyBotNotesState(result.flaggedIds, result.validSuggestions, result.notes);
                 LiveActiveAgentsText.Text = $"0 / {workers}";
                 LiveNotesCountText.Text = $"ملاحظات التدقيق: {result.notes:N0}";
-                TeamNotesButton.Content = result.notes > 0 ? $"ملاحظات المدقق ({result.notes:N0})" : "ملاحظات المدقق";
+                TeamNotesButton.Header = result.notes > 0 ? $"ملاحظات المدقق ({result.notes:N0})" : "ملاحظات المدقق";
                 TeamStatus.Text = FormatTeamStatus(result.status) + (result.notes > 0 ? $" · ملاحظات {result.notes:N0}" : "");
 
                 if (completedAllBatches)
@@ -1382,7 +1383,9 @@ public partial class MainWindow
             LiveActiveAgentsText.Text = "0";
             LiveModeBadge.Text = "في وضع الانتظار";
             ResumeTeamPrimary.Visibility = Visibility.Collapsed;
-            TeamNotesButton.Content = "ملاحظات المدقق";
+            StartTranslationPrimary.Content = "تشغيل البوتات الآن";
+            StartTranslationPrimary.Style = (Style)FindResource("PrimaryButtonStyle");
+            TeamNotesButton.Header = "ملاحظات المدقق";
             return;
         }
 
@@ -1407,7 +1410,7 @@ public partial class MainWindow
             : plan.Settings.ReviewDrafts ? "مراجعة مسودات"
             : plan.Settings.FastMode ? "وضع سريع"
             : plan.Settings.SmartReview ? "بوتات ذكية مترابطة" : "مراجعة شاملة";
-        TeamNotesButton.Content = notesCount > 0 ? $"ملاحظات المدقق ({notesCount:N0})" : "ملاحظات المدقق";
+        TeamNotesButton.Header = notesCount > 0 ? $"ملاحظات المدقق ({notesCount:N0})" : "ملاحظات المدقق";
 
         bool canResume = progress.Completed < progress.Total;
         ResumeTeamPrimary.Visibility = canResume ? Visibility.Visible : Visibility.Collapsed;

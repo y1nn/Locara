@@ -2,16 +2,12 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
-using System.Windows.Media;
 using Locara.Core;
 
 namespace Locara.Desktop;
 
 internal sealed class ScoutPlanWindow : Window
 {
-    private static Brush LookupBrush(string key, Color fallback) =>
-        Application.Current?.Resources[key] as Brush ?? new SolidColorBrush(fallback);
-
     private sealed class ScoutRow : INotifyPropertyChanged
     {
         private bool selected = true;
@@ -20,7 +16,7 @@ internal sealed class ScoutPlanWindow : Window
         public string ClusterId { get; }
         public string GroupSummary { get; }
         public string ActionLabel { get; }
-        public Brush ActionBrush { get; }
+        public string Action { get; }
         public string FieldsSummary { get; }
         public string ConfidenceLabel { get; }
         public string Reason { get; }
@@ -40,11 +36,12 @@ internal sealed class ScoutPlanWindow : Window
         {
             ClusterId = rec.ClusterId;
             GroupSummary = $"{cluster.DirectoryGroup} [{cluster.Format}] · {cluster.FileCount:N0} ملف ({cluster.TotalUnits:N0} نص)";
-            (ActionLabel, ActionBrush) = rec.Action switch
+            Action = rec.Action;
+            ActionLabel = rec.Action switch
             {
-                "include_all" => ("تضمين الكل", LookupBrush("SuccessFg", Color.FromRgb(0x28, 0xCE, 0x9B))),
-                "include_fields" => ("حقول محددة فقط", LookupBrush("InfoFg", Color.FromRgb(0x47, 0xBD, 0xF8))),
-                _ => ("استبعاد", LookupBrush("DangerFg", Color.FromRgb(0xF0, 0x6A, 0x6A)))
+                "include_all" => "تضمين الكل",
+                "include_fields" => "حقول محددة فقط",
+                _ => "استبعاد"
             };
             FieldsSummary = rec.FieldPatterns.Count == 0 ? "—" : string.Join("، ", rec.FieldPatterns);
             ConfidenceLabel = rec.Confidence switch
@@ -69,6 +66,7 @@ internal sealed class ScoutPlanWindow : Window
         MinWidth = 680;
         MinHeight = 380;
         FlowDirection = FlowDirection.RightToLeft;
+        UseLayoutRounding = true;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ThemeManager.AttachWindow(this);
 
@@ -78,38 +76,29 @@ internal sealed class ScoutPlanWindow : Window
             .Select(r => new ScoutRow(r, byId[r.ClusterId]))
             .ToList();
 
-        var layout = new DockPanel { Margin = new Thickness(20, 18, 20, 18) };
+        var layout = DialogLayout.Create(Title, "اختر المجموعات التي تريد تطبيق توصيات الكشّاف عليها.");
 
         int totalFiles = plan.Recommendations.Where(r => byId.ContainsKey(r.ClusterId)).Sum(r => byId[r.ClusterId].FileCount);
-        string tokenNote = plan.Tokens.TotalTokens > 0
-            ? $" · استهلاك التحليل: {plan.Tokens.TotalTokens:N0} توكن ({plan.Provider} / {plan.Model})"
-            : $" · المزوّد: {plan.Provider} / {plan.Model}";
-        var headerCard = new Border
+        var summary = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
+        var metrics = new List<(string, string)>
         {
-            Style = (Style)Application.Current.FindResource("SubtleCardBorderStyle"),
-            Margin = new Thickness(0, 0, 0, 12),
-            Child = new TextBlock
-            {
-                Text = $"راجع توصيات كشّاف الذكاء الاصطناعي لـ {rows.Count:N0} مجموعة هيكلية ({totalFiles:N0} ملف){tokenNote}\nلن تُطبّق أي قاعدة أو استبعاد إلا على الصفوف المحددة أدناه.",
-                TextWrapping = TextWrapping.Wrap,
-                FontSize = 13
-            }
+            ("مجموعات هيكلية", rows.Count.ToString("N0")),
+            ("ملفات", totalFiles.ToString("N0"))
         };
-        DockPanel.SetDock(headerCard, Dock.Top);
-        layout.Children.Add(headerCard);
+        if (plan.Tokens.TotalTokens > 0) metrics.Add(("توكنات التحليل", plan.Tokens.TotalTokens.ToString("N0")));
+        metrics.Add(("المزوّد والنموذج", $"{plan.Provider} / {plan.Model}"));
+        DialogLayout.SetMetrics(summary, metrics.ToArray());
+        DockPanel.SetDock(summary, Dock.Top);
+        layout.Children.Add(summary);
 
-        var buttons = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 12, 0, 0)
-        };
+        var buttons = DialogLayout.AddFooter(layout);
         var apply = new Button
         {
             Content = "تطبيق التوصيات المحددة",
             IsDefault = true,
-            Style = (Style)Application.Current.FindResource("PrimaryButtonStyle"),
             IsEnabled = rows.Count > 0
         };
+        apply.SetResourceReference(StyleProperty, "PrimaryButtonStyle");
         apply.Click += (_, _) => DialogResult = true;
         buttons.Children.Add(apply);
 
@@ -121,9 +110,7 @@ internal sealed class ScoutPlanWindow : Window
         clearAll.Click += (_, _) => { foreach (var r in rows) r.Selected = false; };
         buttons.Children.Add(clearAll);
 
-        buttons.Children.Add(new Button { Content = "إلغاء", IsCancel = true });
-        DockPanel.SetDock(buttons, Dock.Bottom);
-        layout.Children.Add(buttons);
+        buttons.Children.Add(DialogLayout.CancelButton());
 
         var grid = new DataGrid
         {
@@ -141,12 +128,7 @@ internal sealed class ScoutPlanWindow : Window
             Width = 58
         });
 
-        var ltrStyle = new Style(typeof(TextBlock));
-        ltrStyle.Setters.Add(new Setter(FrameworkElement.FlowDirectionProperty, FlowDirection.LeftToRight));
-        ltrStyle.Setters.Add(new Setter(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center));
-        ltrStyle.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis));
-        ltrStyle.Setters.Add(new Setter(TextBlock.PaddingProperty, new Thickness(8, 0, 8, 0)));
-
+        var ltrStyle = DialogLayout.SourceCellStyle();
         grid.Columns.Add(new DataGridTextColumn
         {
             Header = "المجموعة الهيكلية",
@@ -157,8 +139,14 @@ internal sealed class ScoutPlanWindow : Window
         });
 
         var actionStyle = new Style(typeof(TextBlock));
-        actionStyle.Setters.Add(new Setter(TextBlock.ForegroundProperty, new Binding(nameof(ScoutRow.ActionBrush))));
-        actionStyle.Setters.Add(new Setter(TextBlock.FontWeightProperty, FontWeights.SemiBold));
+        actionStyle.Setters.Add(new Setter(TextBlock.ForegroundProperty, new DynamicResourceExtension("DangerFg")));
+        foreach (var (action, color) in new[] { ("include_all", "SuccessFg"), ("include_fields", "InfoFg") })
+        {
+            var trigger = new DataTrigger { Binding = new Binding(nameof(ScoutRow.Action)), Value = action };
+            trigger.Setters.Add(new Setter(TextBlock.ForegroundProperty, new DynamicResourceExtension(color)));
+            actionStyle.Triggers.Add(trigger);
+        }
+        actionStyle.Setters.Add(new Setter(TextBlock.FontWeightProperty, FontWeights.Medium));
         actionStyle.Setters.Add(new Setter(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center));
         actionStyle.Setters.Add(new Setter(TextBlock.PaddingProperty, new Thickness(8, 0, 8, 0)));
         grid.Columns.Add(new DataGridTextColumn

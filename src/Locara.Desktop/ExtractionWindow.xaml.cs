@@ -77,13 +77,15 @@ public partial class ExtractionWindow : Window
         TargetColumn.Text = rule?.Target ?? headers.FirstOrDefault(header => header.ToLowerInvariant() is "ar" or "arabic" or "target") ?? "target";
         Sample.Columns.Clear();
         int width = Math.Max(table.Headers.Count, table.Rows.Select(row => row.Length).DefaultIfEmpty(0).Max());
+        var sourceStyle = DialogLayout.SourceCellStyle();
         for (int i = 0; i < width; i++)
         {
             string header = i < table.Headers.Count ? table.Headers[i] : "";
             Sample.Columns.Add(new DataGridTextColumn
             {
                 Header = header.Length == 0 ? $"عمود {i + 1} بلا عنوان" : header,
-                Binding = new Binding($"[{i}]")
+                Binding = new Binding($"[{i}]"),
+                ElementStyle = sourceStyle
             });
         }
         Sample.ItemsSource = table.Rows.Select(row => row.Length == width

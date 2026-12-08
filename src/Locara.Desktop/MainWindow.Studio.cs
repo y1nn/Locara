@@ -83,6 +83,7 @@ public partial class MainWindow
         LiveTranslationFeed.ItemsSource = liveSamples;
         BotTermsList.ItemsSource = botTermRows;
         UpdateThemeToggleVisual();
+        UpdateAtlasMaximizedMargin();
         SyncSettingsProjectScope();
         UpdateBudgetCapBadge();
         UpdateBotAdvancedSummary();
@@ -141,6 +142,8 @@ public partial class MainWindow
     private void SyncNavRailSelection()
     {
         if (!IsLoaded) return;
+        if (Tabs.SelectedItem == null)
+            Tabs.SelectedItem = LibraryPage;
         var current = Tabs.SelectedItem as TabItem;
         NavLibrary.IsChecked = current == LibraryPage;
         NavFiles.IsChecked = current == FilesPage;
@@ -149,13 +152,9 @@ public partial class MainWindow
         NavPackages.IsChecked = current == PackagesPage;
         NavSettings.IsChecked = current == SettingsPage;
 
-        bool showHeader = projectPath != null && current != LibraryPage;
+        bool showHeader = projectPath != null;
+        ProjectTitle.Visibility = showHeader ? Visibility.Collapsed : Visibility.Visible;
         ProjectCommandBar.Visibility = showHeader ? Visibility.Visible : Visibility.Collapsed;
-
-        if (current == TranslationPage && BotTabLive?.IsChecked != true && BotTabLore?.IsChecked != true && BotTabSections?.IsChecked != true && BotTabLive != null)
-            BotTabLive.IsChecked = true;
-        if (current == SettingsPage && SettingsTabApi?.IsChecked != true && SettingsTabRouting?.IsChecked != true && SettingsTabUsage?.IsChecked != true && SettingsTabApi != null)
-            SettingsTabApi.IsChecked = true;
 
         SyncSettingsProjectScope();
         UpdateHeaderPrimaryVisibility();
@@ -163,36 +162,7 @@ public partial class MainWindow
 
     private void UpdateHeaderPrimaryVisibility()
     {
-        if (Primary == null) return;
-        if (projectPath == null || Tabs.SelectedItem == LibraryPage)
-        {
-            Primary.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        var current = Tabs.SelectedItem as TabItem;
-        bool filesCtaCoversTranslate = current == FilesPage
-            && ContinueToBotsBtn?.Visibility == Visibility.Visible
-            && nextAction is NextAction.Translate or NextAction.ResumeTeam;
-        bool ownedByCurrentStage =
-            (current == FilesPage && nextAction is NextAction.Scan or NextAction.Files or NextAction.Templates)
-            || filesCtaCoversTranslate
-            || (current == TranslationPage && nextAction is NextAction.Translate or NextAction.ResumeTeam or NextAction.Drafts)
-            || (current == EditorPage && nextAction is NextAction.Issues)
-            || (current == PackagesPage && nextAction is NextAction.Deploy or NextAction.Trial);
-
-        Primary.Visibility = ownedByCurrentStage ? Visibility.Collapsed : Visibility.Visible;
-
-        bool stageHasOwnPrimaryCta =
-            (current == FilesPage && ContinueToBotsBtn?.Visibility == Visibility.Visible)
-            || current == TranslationPage
-            || current == EditorPage
-            || current == PackagesPage
-            || current == SettingsPage;
-
-        string targetStyleKey = stageHasOwnPrimaryCta ? "OutlineAccentButtonStyle" : "PrimaryButtonStyle";
-        if (TryFindResource(targetStyleKey) is Style targetStyle)
-            Primary.Style = targetStyle;
+        if (Primary != null) Primary.Visibility = Visibility.Collapsed;
     }
 
     private void SyncSettingsProjectScope()
@@ -228,23 +198,34 @@ public partial class MainWindow
 
     private void SettingsSubTabChanged(object sender, RoutedEventArgs e)
     {
-        if (ConnectionPanel == null || RoutingPanel == null || UsageCostPanel == null) return;
+        if (AppUpdatesSettingsCard == null) return;
         ConnectionPanel.Visibility = SettingsTabApi.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         RoutingPanel.Visibility = SettingsTabRouting.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         UsageCostPanel.Visibility = SettingsTabUsage.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        SettingsTabUpdates.Visibility = ConnectionPanel.Visibility;
+        SettingsScroll.ScrollToTop();
     }
 
     private void BotSubTabChanged(object sender, RoutedEventArgs e)
     {
         if (BotLiveSubPanel == null || BotLoreSubPanel == null || BotSectionsSubPanel == null) return;
+        BotSetupRoom.Visibility = BotTabSetup.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        LiveMonitorCard.Visibility = BotTabLive.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        BotRoomScroll.ScrollToTop();
         BotLiveSubPanel.Visibility = BotTabLive.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         BotLoreSubPanel.Visibility = BotTabLore.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        BotSectionsSubPanel.Visibility = BotTabSections.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
 
         if (BotTabLore.IsChecked == true)
             _ = ReloadLoreAndGlossariesAsync();
-        else if (BotTabSections.IsChecked == true)
-            UpdateOverview(includeSections: true);
+
+    }
+
+    private void ShowBotSections(object sender, RoutedEventArgs e) => UpdateOverview(includeSections: true);
+
+    private void ShowWorldBrief(object sender, RoutedEventArgs e)
+    {
+        BotTabLore.IsChecked = true;
+        WorldBriefText.Focus();
     }
 
     private void OpenLoreSubTabClick(object sender, MouseButtonEventArgs e)
@@ -480,7 +461,9 @@ public partial class MainWindow
         PersistProfilesFile();
     }
 
-    private void SaveBudgetSettingsClick(object sender, RoutedEventArgs e)
+    private void SaveBudgetSettingsClick(object sender, RoutedEventArgs e) => SaveBudgetSettings();
+
+    private bool SaveBudgetSettings()
     {
         if (UnlimitedBudget.IsChecked != true)
         {
@@ -488,7 +471,7 @@ public partial class MainWindow
                 || !int.TryParse(RequestBudget.Text, out int r) || r <= 0)
             {
                 Status.Text = "أدخل حدّاً موجباً للأحرف والطلبات أو فعّل خيار «بلا سقف».";
-                return;
+                return false;
             }
         }
         PersistProfilesFile();
@@ -496,6 +479,7 @@ public partial class MainWindow
         Status.Text = UnlimitedBudget.IsChecked == true
             ? "حُفظ إعداد الميزانية: بلا سقف."
             : $"حُفظ سقف الميزانية ({CharacterBudget.Text} حرف / {RequestBudget.Text} طلب).";
+        return true;
     }
 
     private void UpdateBudgetCapBadge()
@@ -514,8 +498,27 @@ public partial class MainWindow
     private void InspectorSubTabChanged(object sender, RoutedEventArgs e)
     {
         if (InspectorPreviewSubPanel == null || InspectorContextSubPanel == null) return;
-        InspectorPreviewSubPanel.Visibility = InspectorTabPreview?.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        InspectorContextSubPanel.Visibility = InspectorTabContext?.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        InspectorPreviewSubPanel.Visibility = Visibility.Visible;
+        if (SceneContextExpander != null)
+            SceneContextExpander.IsExpanded = InspectorTabContext.IsChecked == true;
+    }
+
+    private bool editorRunLocked;
+    private int editorDraftCount;
+
+    private void UpdateEditorAttention()
+    {
+        if (BotNotesAuditBanner == null) return;
+        Border? active = editorRunLocked ? EditorReadOnlyRunBanner : ReviewStatus switch
+        {
+            "glossary" when lastGlossaryAudit is { ViolatingUnitCount: > 0 } => GlossaryAuditBanner,
+            "length" when lastQaReport is { LengthWarnings.Count: > 0 } => LengthAuditBanner,
+            "bot-notes" when botNoteUnitIds.Count > 0 => BotNotesAuditBanner,
+            _ when editorDraftCount > 0 => DraftsActionPanel,
+            _ => null
+        };
+        foreach (var panel in new[] { EditorReadOnlyRunBanner, GlossaryAuditBanner, LengthAuditBanner, BotNotesAuditBanner, DraftsActionPanel })
+            panel.Visibility = panel == active ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void EditorFilterChipClick(object sender, RoutedEventArgs e)
@@ -541,10 +544,7 @@ public partial class MainWindow
                 EditorChipLength.IsChecked = filter == "length";
             if (EditorChipBotNotes != null)
                 EditorChipBotNotes.IsChecked = filter == "bot-notes";
-            if (GlossaryAuditBanner != null)
-                GlossaryAuditBanner.Visibility = filter == "glossary" && lastGlossaryAudit is { ViolatingUnitCount: > 0 }
-                    ? Visibility.Visible
-                    : Visibility.Collapsed;
+            UpdateEditorAttention();
             UpdateLengthAuditBanner(filter);
             UpdateBotNotesAuditBanner(filter);
         }
@@ -564,6 +564,7 @@ public partial class MainWindow
     {
         inspectorDebounceTimer?.Stop();
         if (InspectorSourceText == null) return;
+        DeskRowPosition.Text = row == null ? "" : $"{offset + Rows.SelectedIndex + 1:N0} / {lastEditorTotalCount:N0}";
         updatingInspector = true;
         try
         {
@@ -724,6 +725,7 @@ public partial class MainWindow
         if (inspections.Count == 0)
         {
             InspectorTokensContainer.Visibility = Visibility.Collapsed;
+            InspectorTokensList.ItemsSource = null;
         }
         else
         {
@@ -780,22 +782,15 @@ public partial class MainWindow
 
     private void InsertTokenChipClick(object sender, RoutedEventArgs e)
     {
-        if (work != null || Rows.SelectedItem is not Unit || sender is not Button { Tag: string token }) return;
-        int caret = InspectorTargetBox.CaretIndex;
-        int selLen = InspectorTargetBox.SelectionLength;
-        string current = InspectorTargetBox.Text ?? "";
-        if (selLen > 0 && InspectorTargetBox.SelectionStart >= 0 && InspectorTargetBox.SelectionStart + selLen <= current.Length)
-        {
-            int start = InspectorTargetBox.SelectionStart;
-            InspectorTargetBox.Text = current.Remove(start, selLen).Insert(start, token);
-            InspectorTargetBox.CaretIndex = start + token.Length;
-        }
-        else
-        {
-            caret = Math.Clamp(caret, 0, current.Length);
-            InspectorTargetBox.Text = current.Insert(caret, token);
-            InspectorTargetBox.CaretIndex = caret + token.Length;
-        }
+        if (sender is Button { Tag: string token }) InsertProtectedToken(token);
+    }
+
+    private void InsertProtectedToken(string token)
+    {
+        if (work != null || Rows.SelectedItem is not Unit) return;
+        int start = InspectorTargetBox.SelectionStart;
+        InspectorTargetBox.SelectedText = token;
+        InspectorTargetBox.Select(start + token.Length, 0);
         InspectorTargetBox.Focus();
     }
 
@@ -803,7 +798,7 @@ public partial class MainWindow
 
     private void InspectorTargetKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+        if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control)
         {
             e.Handled = true;
             ApproveSelectedAndAdvance();
@@ -859,14 +854,101 @@ public partial class MainWindow
         catch (Exception error) { Status.Text = error.Message; }
     }
 
+    private TabItem? lastNonSettingsStage;
+
     private void WindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control && Tabs.SelectedItem == EditorPage)
+        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+        ModifierKeys modifiers = Keyboard.Modifiers;
+        if (modifiers == ModifierKeys.Control && key is >= Key.D0 and <= Key.D4)
+        {
+            (TabItem Page, RadioButton Button)[] stages =
+                [(LibraryPage, NavLibrary), (FilesPage, NavFiles), (TranslationPage, NavTranslation),
+                 (EditorPage, NavEditor), (PackagesPage, NavPackages)];
+            var stage = stages[key - Key.D0];
+            e.Handled = true;
+            if (Tabs.IsEnabled && stage.Button.IsEnabled) SelectStage(stage.Page);
+            return;
+        }
+        if (modifiers == ModifierKeys.Control && key == Key.OemComma)
+        {
+            e.Handled = true;
+            if (!Tabs.IsEnabled || !NavSettings.IsEnabled) return;
+            if (Tabs.SelectedItem == SettingsPage)
+                SelectStage(lastNonSettingsStage is { IsEnabled: true } prev ? prev : LibraryPage);
+            else
+            {
+                lastNonSettingsStage = Tabs.SelectedItem as TabItem;
+                SelectStage(SettingsPage);
+            }
+            return;
+        }
+        if (modifiers == ModifierKeys.None && key == Key.Escape && Tabs.SelectedItem == SettingsPage)
+        {
+            if (InputManager.Current.IsInMenuMode || HasOpenOverlay(AtlasHeader) || HasOpenOverlay(Tabs)) return;
+            e.Handled = true;
+            SelectStage(lastNonSettingsStage is { IsEnabled: true } prev ? prev : LibraryPage);
+            return;
+        }
+        if (Tabs.SelectedItem != EditorPage) return;
+        if (modifiers == ModifierKeys.Control && key == Key.F)
         {
             e.Handled = true;
             Search.Focus();
             Search.SelectAll();
         }
+        else if (Rows.IsKeyboardFocusWithin && modifiers == ModifierKeys.None && key is Key.Enter or Key.F2)
+        {
+            e.Handled = InspectorTargetBox.Focus();
+        }
+        else if (InspectorTargetBox.IsKeyboardFocused)
+        {
+            if (modifiers == ModifierKeys.Control && key == Key.Enter)
+            {
+                e.Handled = true;
+                ApproveSelectedAndAdvance();
+            }
+            else if (modifiers == ModifierKeys.Alt && key is Key.Up or Key.Down)
+            {
+                e.Handled = true;
+                StepInspectorRow(key == Key.Up ? -1 : 1);
+            }
+            else if (modifiers == ModifierKeys.Alt && key is >= Key.D1 and <= Key.D9)
+            {
+                int index = key - Key.D1;
+                e.Handled = true;
+                if (index < InspectorTokensList.Items.Count && InspectorTokensList.Items[index] is TokenChipItem chip)
+                    InsertProtectedToken(chip.Token);
+            }
+            else if (modifiers == ModifierKeys.None && key == Key.Escape)
+            {
+                e.Handled = true;
+                if (FocusWriting.IsChecked == true)
+                {
+                    FocusWriting.IsChecked = false;
+                    ToggleWritingFocus(sender, e);
+                }
+                Rows.Focus();
+            }
+        }
+    }
+
+    private async void StepInspectorRow(int step)
+    {
+        if (!Rows.IsEnabled || Rows.SelectedIndex < 0 || !SaveEdits(commit: false)) return;
+        int index = Rows.SelectedIndex + step;
+        if (index < 0 || index >= Rows.Items.Count)
+        {
+            if (step < 0 ? !EditorPrevBtn.IsEnabled : !EditorNextBtn.IsEnabled) return;
+            offset = Math.Max(0, offset + step * 100);
+            int request = editorRequest + 1;
+            await RefreshRows(rememberView: true, useCategoryCache: true);
+            if (editorRequest != request || Rows.Items.Count == 0 || Tabs.SelectedItem != EditorPage) return;
+            index = step < 0 ? Rows.Items.Count - 1 : 0;
+        }
+        Rows.SelectedIndex = index;
+        Rows.ScrollIntoView(Rows.SelectedItem);
+        InspectorTargetBox.Focus();
     }
 
     // ==================== LIBRARY RECENT CARDS ====================
@@ -1009,7 +1091,7 @@ public partial class MainWindow
         glossaryViolationsById.Clear();
         InvalidateEditorCategoryCache();
         if (BotGlossaryAuditBanner != null) BotGlossaryAuditBanner.Visibility = Visibility.Collapsed;
-        if (GlossaryAuditBanner != null) GlossaryAuditBanner.Visibility = Visibility.Collapsed;
+        UpdateEditorAttention();
         if (EditorChipGlossary != null)
         {
             EditorChipGlossary.Visibility = Visibility.Collapsed;
@@ -1095,7 +1177,7 @@ public partial class MainWindow
             GlossaryAuditBannerDetail.Text = detail;
             EditorGlossaryExactFixBtn.Visibility = report.ExactFixableCount > 0 ? Visibility.Visible : Visibility.Collapsed;
             EditorGlossaryExactFixBtn.Content = $"تحديث المطابقات التامة ({report.ExactFixableCount:N0})";
-            GlossaryAuditBanner.Visibility = hasViolations && ReviewStatus == "glossary" ? Visibility.Visible : Visibility.Collapsed;
+            UpdateEditorAttention();
         }
 
         if (EditorChipGlossary != null)
@@ -1232,8 +1314,7 @@ public partial class MainWindow
             if (result.IsUpdateAvailable)
             {
                 string tag = result.LatestVersion!.Value.ToTagString();
-                if (UpdateAvailableBadgeText != null)
-                    UpdateAvailableBadgeText.Text = $"تحديث متاح · {tag}";
+                UpdateAtlasBadge(tag);
                 if (UpdateAvailableBadge != null)
                 {
                     UpdateAvailableBadge.ToolTip = $"يتوفر إصدار رسمي أحدث ({tag}) — اضغط لفتح إعدادات التحديث (تحديث تلقائي موثّق أو صفحة GitHub)";
@@ -1300,7 +1381,7 @@ public partial class MainWindow
         botNoteValidSuggestionCount = 0;
         botNoteTotalCount = 0;
         InvalidateEditorCategoryCache();
-        if (BotNotesAuditBanner != null) BotNotesAuditBanner.Visibility = Visibility.Collapsed;
+        UpdateEditorAttention();
         if (EditorChipBotNotes != null)
         {
             EditorChipBotNotes.Visibility = Visibility.Collapsed;
@@ -1334,7 +1415,7 @@ public partial class MainWindow
         string filter = currentFilter ?? ReviewStatus;
         if (filter != "bot-notes" || botNoteUnitIds.Count == 0)
         {
-            BotNotesAuditBanner.Visibility = Visibility.Collapsed;
+            UpdateEditorAttention();
             return;
         }
 
@@ -1351,7 +1432,7 @@ public partial class MainWindow
         }
         if (EditorRetryBotNotesBtn != null)
             EditorRetryBotNotesBtn.IsEnabled = work == null;
-        BotNotesAuditBanner.Visibility = Visibility.Visible;
+        UpdateEditorAttention();
     }
 
     private async void ApplyValidBotNoteSuggestionsClick(object sender, RoutedEventArgs e) =>
