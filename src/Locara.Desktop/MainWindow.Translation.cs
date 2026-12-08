@@ -15,10 +15,10 @@ public partial class MainWindow
     private static string ProviderProfilesPath => Path.Combine(UserData, "provider-profiles.json");
 
     private sealed record ProviderSettings(string Provider, string Model, string? BaseUrl, string Region,
-        int MaxCharacters, int MaxRequests, string? CertificateSha256 = null, bool JsonMode = false);
+        int MaxCharacters, int MaxRequests, string? CertificateSha256 = null, bool JsonMode = false, int TimeoutSeconds = 0);
 
     private sealed record SavedProviderProfile(string Id, string Name, string Provider, string Model, string? BaseUrl,
-        string Region, string? CertificateSha256 = null, bool JsonMode = false, string[]? CachedModels = null);
+        string Region, string? CertificateSha256 = null, bool JsonMode = false, string[]? CachedModels = null, int TimeoutSeconds = 0);
 
     private sealed record ProviderProfilesFile(string ActiveProfileId, int MaxCharacters, int MaxRequests,
         List<SavedProviderProfile> Profiles, bool UnlimitedBudget = true);
@@ -111,6 +111,8 @@ public partial class MainWindow
             CertificateSha256.Text = cert;
             CertificateOptions.IsExpanded = cert.Length > 0;
             JsonMode.IsChecked = profile.JsonMode;
+            if (RequestTimeoutInput != null)
+                RequestTimeoutInput.Text = (profile.TimeoutSeconds > 0 ? profile.TimeoutSeconds : ApiProvider.DefaultTimeoutSeconds).ToString();
             Region.Text = profile.Region;
             ApiKey.Clear();
             Model.ItemsSource = profile.CachedModels is { Length: > 0 } ? profile.CachedModels : null;
@@ -126,9 +128,17 @@ public partial class MainWindow
             }
             DeleteProfileButton.IsEnabled = savedProfiles.Count > 1;
             RefreshSavedKeyIndicator();
+            UpdateLocalEndpointUiHints();
         }
         finally { loadingProfile = false; }
         RefreshProviderSummary();
+    }
+
+    private void UpdateLocalEndpointUiHints()
+    {
+        if (LocalApiKeyHint == null || Provider?.SelectedItem == null) return;
+        bool isLocal = LocalLlmPresets.IsLocalEndpoint(Selected(Provider), ApiUrl?.Text);
+        LocalApiKeyHint.Visibility = isLocal ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void SelectProviderProfile(object sender, SelectionChangedEventArgs e)
@@ -137,6 +147,7 @@ public partial class MainWindow
         ApplyProfileToUi(selected);
         PersistProfilesFile();
         RefreshRoutingOptions();
+        SchedulePreRunCostEstimate();
         Status.Text = $"تم التبديل إلى اتصال «{selected.Name}».";
     }
 
@@ -216,7 +227,7 @@ public partial class MainWindow
             }
             var raw = new ProviderOptions(profile.Provider, profile.Model, "", profile.BaseUrl, profile.Region,
                 BatchSize: primary.BatchSize, MaxCharacters: primary.MaxCharacters, MaxRequests: primary.MaxRequests,
-                CertificateSha256: profile.CertificateSha256, JsonMode: profile.JsonMode);
+                CertificateSha256: profile.CertificateSha256, JsonMode: profile.JsonMode, TimeoutSeconds: profile.TimeoutSeconds);
             string key = "";
             try { key = ProviderCredentials.Read(raw, profile.Id); } catch { }
             map[profile.Name] = raw with { ApiKey = key };
@@ -252,9 +263,18 @@ public partial class MainWindow
 
     private ProviderOptions ReadConnection(bool useSavedKey = true)
     {
+        int timeoutSeconds = 0;
+        if (RequestTimeoutInput != null
+            && int.TryParse((RequestTimeoutInput.Text ?? "").Trim(), out int parsedTimeout)
+            && parsedTimeout > 0)
+        {
+            timeoutSeconds = Math.Clamp(parsedTimeout, ApiProvider.MinTimeoutSeconds, ApiProvider.MaxTimeoutSeconds);
+        }
+
         var options = new ProviderOptions(Selected(Provider), Model.Text.Trim(), ApiKey.Password,
             string.IsNullOrWhiteSpace(ApiUrl.Text) ? null : ApiUrl.Text.Trim(), Region.Text.Trim(),
-            CertificateSha256: CertificateSha256.Text.Trim(), JsonMode: JsonMode.IsChecked == true);
+            CertificateSha256: CertificateSha256.Text.Trim(), JsonMode: JsonMode.IsChecked == true,
+            TimeoutSeconds: timeoutSeconds);
         ApiProvider.ResolveBaseAddress(options);
         return useSavedKey && options.ApiKey.Length == 0
             ? options with { ApiKey = ProviderCredentials.Read(options, activeProfileId) }
@@ -372,6 +392,7 @@ public partial class MainWindow
                     savedProfiles[idx] = savedProfiles[idx] with { CachedModels = models.ToArray() };
                     PersistProfilesFile();
                     RefreshRoutingOptions();
+                    SchedulePreRunCostEstimate();
                 }
             }
         });
@@ -386,8 +407,16 @@ public partial class MainWindow
     {
         try
         {
+            if (RequestTimeoutInput != null)
+            {
+                if (!int.TryParse((RequestTimeoutInput.Text ?? "").Trim(), out int parsedTimeout)
+                    || parsedTimeout < ApiProvider.MinTimeoutSeconds || parsedTimeout > ApiProvider.MaxTimeoutSeconds)
+                    throw new ArgumentException($"أدخل مهلة طلب صالحة بالثواني ({ApiProvider.MinTimeoutSeconds}–{ApiProvider.MaxTimeoutSeconds}).");
+            }
+
             bool keepKey = KeepApiKey.IsChecked == true;
             var options = ReadProvider(useSavedKey: keepKey);
+            bool isLocal = LocalLlmPresets.IsLocalEndpoint(options);
             string profileName = string.IsNullOrWhiteSpace(ProfileNameInput.Text)
                 ? (ActiveProfile.Name.Length > 0 ? ActiveProfile.Name : options.Provider)
                 : ProfileNameInput.Text.Trim();
@@ -399,12 +428,17 @@ public partial class MainWindow
                 if (ApiKey.Password.Length > 0)
                     ProviderCredentials.Write(options with { ApiKey = ApiKey.Password }, activeProfileId);
                 else if (options.ApiKey.Length == 0)
-                    throw new ArgumentException("أدخل مفتاحاً صالحاً للحفظ في Windows.");
+                {
+                    if (isLocal)
+                        KeepApiKey.IsChecked = false;
+                    else
+                        throw new ArgumentException("أدخل مفتاحاً صالحاً للحفظ في Windows.");
+                }
             }
             int cBudget = int.TryParse(CharacterBudget.Text, out int c) && c > 0 ? c : 500000;
             int rBudget = int.TryParse(RequestBudget.Text, out int r) && r > 0 ? r : 500;
             var settings = new ProviderSettings(options.Provider, options.Model, options.BaseUrl, options.Region ?? "",
-                cBudget, rBudget, options.CertificateSha256, options.JsonMode);
+                cBudget, rBudget, options.CertificateSha256, options.JsonMode, options.TimeoutSeconds);
             var address = ApiProvider.ResolveBaseAddress(options);
             if (options.Provider == "openai-compatible" && address.Scheme == Uri.UriSchemeHttps)
                 SaveCertificate(address, options.CertificateSha256);
@@ -417,7 +451,7 @@ public partial class MainWindow
 
             int idx = savedProfiles.FindIndex(p => p.Id == activeProfileId);
             var updated = new SavedProviderProfile(activeProfileId, profileName, options.Provider, options.Model,
-                options.BaseUrl, options.Region ?? "", options.CertificateSha256, options.JsonMode, cachedModels);
+                options.BaseUrl, options.Region ?? "", options.CertificateSha256, options.JsonMode, cachedModels, options.TimeoutSeconds);
             if (idx >= 0) savedProfiles[idx] = updated;
             else savedProfiles.Add(updated);
 
@@ -427,9 +461,156 @@ public partial class MainWindow
             ProfileNameInput.Text = profileName;
             RefreshRoutingOptions();
             RefreshProviderSummary();
+            UpdateLocalEndpointUiHints();
+            SchedulePreRunCostEstimate();
             Status.Text = $"حُفظ ملف الاتصال «{profileName}».";
         }
         catch (Exception error) { Status.Text = error.Message; }
+    }
+
+    private async void ApplyOllamaPresetClick(object sender, RoutedEventArgs e) =>
+        await ApplyLocalLlmPresetAsync(LocalLlmPresets.Ollama);
+
+    private async void ApplyLmStudioPresetClick(object sender, RoutedEventArgs e) =>
+        await ApplyLocalLlmPresetAsync(LocalLlmPresets.LmStudio);
+
+    private async Task ApplyLocalLlmPresetAsync(LocalLlmPreset preset)
+    {
+        if (work != null)
+        {
+            Status.Text = "أوقف المهمة الحالية قبل تبديل إعدادات المزوّد.";
+            return;
+        }
+
+        string normalizedPresetUrl = preset.BaseUrl.TrimEnd('/');
+        int existingIdx = savedProfiles.FindIndex(p =>
+            string.Equals((p.BaseUrl ?? "").TrimEnd('/'), normalizedPresetUrl, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(p.Name.Trim(), preset.ProfileName, StringComparison.OrdinalIgnoreCase));
+
+        SavedProviderProfile target;
+        if (existingIdx >= 0)
+        {
+            var prev = savedProfiles[existingIdx];
+            target = prev with
+            {
+                Provider = preset.Provider,
+                BaseUrl = preset.BaseUrl,
+                Region = "",
+                JsonMode = preset.JsonMode,
+                TimeoutSeconds = preset.DefaultTimeoutSeconds
+            };
+            savedProfiles[existingIdx] = target;
+        }
+        else
+        {
+            target = new SavedProviderProfile(
+                Id: Guid.NewGuid().ToString("N"),
+                Name: preset.ProfileName,
+                Provider: preset.Provider,
+                Model: "",
+                BaseUrl: preset.BaseUrl,
+                Region: "",
+                CertificateSha256: null,
+                JsonMode: preset.JsonMode,
+                CachedModels: null,
+                TimeoutSeconds: preset.DefaultTimeoutSeconds);
+            savedProfiles.Add(target);
+        }
+
+        activeProfileId = target.Id;
+        BindProfileSelector();
+        ApplyProfileToUi(target);
+        KeepApiKey.IsChecked = false;
+        ApiKey.Clear();
+
+        loadingRouting = true;
+        try
+        {
+            if (WorkersCount != null)
+                WorkersCount.SelectedValue = preset.DefaultWorkers.ToString();
+            if (BatchSizeChoice != null)
+                BatchSizeChoice.SelectedValue = preset.DefaultBatchSize.ToString();
+        }
+        finally { loadingRouting = false; }
+        UpdateBotAdvancedSummary();
+
+        if (projectPath is { } openProjectPath)
+        {
+            try
+            {
+                using var store = new ProjectStore(openProjectPath);
+                new TranslationTeam(store).Settings = ReadInlineTeamSettings(reviewDrafts: false);
+            }
+            catch { }
+        }
+
+        PersistProfilesFile();
+        RefreshRoutingOptions();
+        RefreshProviderSummary();
+        SchedulePreRunCostEstimate();
+        Status.Text = $"تم تفعيل {preset.ProfileName} — جارٍ البحث عن النماذج المحلية على {preset.BaseUrl}…";
+
+        try
+        {
+            var probeOptions = LocalLlmPresets.ToProviderOptions(preset, target.Model);
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(recoveryLifetime.Token);
+            probeCts.CancelAfter(TimeSpan.FromSeconds(5));
+            var models = await ApiProvider.ListModels(probeOptions, probeCts.Token);
+            if (!IsLoaded || activeProfileId != target.Id) return;
+
+            if (models.Count > 0)
+            {
+                string selectedModel = !string.IsNullOrWhiteSpace(target.Model)
+                    && models.Contains(target.Model, StringComparer.OrdinalIgnoreCase)
+                    ? target.Model
+                    : models[0];
+                loadingProfile = true;
+                try
+                {
+                    Model.ItemsSource = models;
+                    Model.Text = selectedModel;
+                }
+                finally { loadingProfile = false; }
+
+                ModelListStatus.Text = $"النماذج المتاحة من {preset.Name} · {models.Count}";
+                ModelListStatus.Visibility = Visibility.Visible;
+
+                int idx = savedProfiles.FindIndex(p => p.Id == target.Id);
+                if (idx >= 0)
+                {
+                    savedProfiles[idx] = savedProfiles[idx] with
+                    {
+                        Model = selectedModel,
+                        CachedModels = models.ToArray()
+                    };
+                    PersistProfilesFile();
+                }
+
+                RefreshRoutingOptions();
+                RefreshProviderSummary();
+                SchedulePreRunCostEstimate();
+                Status.Text = $"تم تفعيل {preset.ProfileName} · النموذج: {selectedModel} · {preset.DefaultWorkers} بوت · {preset.DefaultBatchSize} نصوص/دفعة · مهلة {preset.DefaultTimeoutSeconds}ث.";
+            }
+            else
+            {
+                Model.ItemsSource = null;
+                ModelListStatus.Text = $"متصل بـ {preset.Name} لكن لا توجد نماذج محمّلة حالياً.";
+                ModelListStatus.Visibility = Visibility.Visible;
+                Status.Text = $"تم تفعيل {preset.ProfileName} ({preset.BaseUrl}) — حمّل نموذجاً في {preset.Name} ثم اضغط «جلب النماذج».";
+            }
+        }
+        catch (OperationCanceledException) when (recoveryLifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception)
+        {
+            if (!IsLoaded || activeProfileId != target.Id) return;
+            ModelListStatus.Text = $"لم يُكتشف خادم {preset.Name} قيد التشغيل حالياً ({preset.BaseUrl}).";
+            ModelListStatus.Visibility = Visibility.Visible;
+            Status.Text = $"تم تفعيل {preset.ProfileName} ({preset.BaseUrl}) — شغّل {preset.Name} ثم اضغط «جلب النماذج».";
+            SchedulePreRunCostEstimate();
+        }
     }
 
     private void ForgetProviderKey(object sender, RoutedEventArgs e)

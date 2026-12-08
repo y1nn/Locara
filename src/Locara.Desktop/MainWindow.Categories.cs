@@ -78,6 +78,7 @@ public partial class MainWindow
         if (CatGeneralCheck != null)
             CatGeneralCheck.Content = $"نصوص عامة ({counts.GeneralOther:N0})";
         UpdateCategoryScopeSummary();
+        SchedulePreRunCostEstimate();
     }
 
     private void UpdateCategoryScopeSummary()
@@ -108,7 +109,11 @@ public partial class MainWindow
 
     private void TranslationModeChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (IsLoaded) UpdateCategoryScopeSummary();
+        if (IsLoaded)
+        {
+            UpdateCategoryScopeSummary();
+            SchedulePreRunCostEstimate();
+        }
     }
 
     private async void RefreshContentCategoriesAsync()
@@ -188,6 +193,7 @@ public partial class MainWindow
         PersistSelectedContentCategories(mask);
         UpdateCategoryScopeSummary();
         RefreshQaGate();
+        SchedulePreRunCostEstimate();
         if (Rows?.SelectedItem is Unit selectedRow && InspectorTargetBox?.IsKeyboardFocusWithin != true)
             PopulateEditorInspector(selectedRow);
     }
@@ -198,6 +204,7 @@ public partial class MainWindow
         PersistSelectedContentCategories(ContentCategory.All);
         UpdateCategoryScopeSummary();
         RefreshQaGate();
+        SchedulePreRunCostEstimate();
         if (Rows?.SelectedItem is Unit selectedRow && InspectorTargetBox?.IsKeyboardFocusWithin != true)
             PopulateEditorInspector(selectedRow);
         Status.Text = "تم تحديد جميع فئات النصوص للتعريب.";
@@ -209,6 +216,7 @@ public partial class MainWindow
         PersistSelectedContentCategories(ContentCategory.DialogueAndSubtitles);
         UpdateCategoryScopeSummary();
         RefreshQaGate();
+        SchedulePreRunCostEstimate();
         if (Rows?.SelectedItem is Unit selectedRow && InspectorTargetBox?.IsKeyboardFocusWithin != true)
             PopulateEditorInspector(selectedRow);
         Status.Text = "تم تحديد فئة «القصة والحوارات» فقط — ستبقى القوائم والإعدادات بالإنجليزية.";

@@ -199,6 +199,7 @@ public partial class MainWindow
         customModelPrices[model] = new ModelPrice(inPrice, outPrice);
         SaveCustomPricing();
         ApplyProjectUsage(lastProjectUsage);
+        SchedulePreRunCostEstimate();
         Status.Text = $"حُفظ سعر النموذج «{model}» (${inPrice:0.##} دخل / ${outPrice:0.##} خرج لكل 1M توكن).";
     }
 
@@ -209,6 +210,7 @@ public partial class MainWindow
         customModelPrices.Remove(model);
         SaveCustomPricing();
         ApplyProjectUsage(lastProjectUsage);
+        SchedulePreRunCostEstimate();
         var (suggested, _) = ResolveModelPrice(model);
         PriceInputPerMillion.Text = suggested?.InputPerMillion.ToString("0.####", CultureInfo.InvariantCulture) ?? "";
         PriceOutputPerMillion.Text = suggested?.OutputPerMillion.ToString("0.####", CultureInfo.InvariantCulture) ?? "";

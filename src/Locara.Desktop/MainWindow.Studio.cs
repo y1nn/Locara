@@ -101,6 +101,7 @@ public partial class MainWindow
         UpdateThemeToggleVisual();
         RefreshScannedFiles();
         RefreshDirectInstallStatus();
+        SchedulePreRunCostEstimate();
     }
 
     private void UpdateThemeToggleVisual()
@@ -217,6 +218,8 @@ public partial class MainWindow
 
         if (BotTabLore.IsChecked == true)
             _ = ReloadLoreAndGlossariesAsync();
+        else if (BotTabSetup.IsChecked == true)
+            SchedulePreRunCostEstimate();
 
     }
 
@@ -973,6 +976,52 @@ public partial class MainWindow
 
     // ==================== SHARED TRANSLATION MEMORY ====================
 
+    private async void OpenChatBridgeClick(object sender, RoutedEventArgs e)
+    {
+        if (work != null || projectPath is not { } path || !SaveEdits()) return;
+        string mode = TranslationMode?.SelectedValue as string ?? "all-pending";
+        ChatBridgeUnitFilter initialFilter = mode == "review-drafts"
+            ? ChatBridgeUnitFilter.DraftsForReview
+            : ChatBridgeUnitFilter.PendingOnly;
+
+        PreRunEstimateScope scope = mode == "editor-scope"
+            ? PreRunEstimateScope.ExplicitUnits
+            : PreRunEstimateScope.AllPending;
+        IReadOnlyList<Unit>? explicitUnits = null;
+        if (scope == PreRunEstimateScope.ExplicitUnits)
+        {
+            string search = Search.Text, filter = ReviewStatus;
+            ContentCategory editorCat = ReadEditorCategoryFilter();
+            HashSet<string>? editorIds = CaptureEditorUnitIdFilter(filter);
+            try
+            {
+                explicitUnits = await Task.Run(() =>
+                {
+                    using var project = new ProjectStore(path);
+                    string engine = new ProjectSettings(project).ScannedEngine;
+                    return (IReadOnlyList<Unit>)project.FilteredUnits(search, filter, editorIds, editorCat, engine, offset: 0, limit: -1);
+                });
+            }
+            catch (Exception error) { Status.Text = error.Message; return; }
+        }
+
+        if (!IsLoaded || projectPath != path || work != null) return;
+        var dialog = new ChatBridgeWindow(path, scannedEngine, scope, explicitUnits, initialFilter) { Owner = this };
+        dialog.ShowDialog();
+
+        if (dialog.TotalSavedCount > 0)
+        {
+            if (dialog.AllNewlyApprovedPairs.Count > 0)
+                RecordApprovedInSharedMemoryBackground(dialog.AllNewlyApprovedPairs, scannedEngine);
+            InvalidateEditorCategoryCache();
+            RefreshContentCategoriesAsync();
+            UpdateOverview();
+            _ = RefreshRows();
+            SchedulePreRunCostEstimate();
+            Status.Text = $"تم حفظ {dialog.TotalSavedCount:N0} ترجمة عبر جسر النسخ واللصق.";
+        }
+    }
+
     private async Task RefreshSharedMemoryBadgeAsync()
     {
         try
@@ -1002,6 +1051,7 @@ public partial class MainWindow
     {
         if (!IsLoaded || loadingSharedMemoryPref) return;
         UpdateBotAdvancedSummary();
+        SchedulePreRunCostEstimate();
         if (projectPath is not { } path) return;
         bool enabled = UseSharedMemoryPrefill?.IsChecked == true;
         try
@@ -1059,6 +1109,7 @@ public partial class MainWindow
                 ? "لا توجد نصوص معتمدة قابلة للمزامنة في المشروع الحالي."
                 : $"تمت مزامنة {count:N0} ترجمة معتمدة إلى الذاكرة المشتركة.";
             await RefreshSharedMemoryBadgeAsync();
+            SchedulePreRunCostEstimate();
         }
         catch (Exception error) { Status.Text = error.Message; }
     }
@@ -1079,6 +1130,7 @@ public partial class MainWindow
             });
             Status.Text = "مُسحت الذاكرة المشتركة بنجاح.";
             await RefreshSharedMemoryBadgeAsync();
+            SchedulePreRunCostEstimate();
         }
         catch (Exception error) { Status.Text = error.Message; }
     }

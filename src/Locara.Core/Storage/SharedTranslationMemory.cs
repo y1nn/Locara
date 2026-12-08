@@ -12,6 +12,13 @@ public sealed record SharedMemoryPrefillResult(
     int SkippedGlossaryConflicts,
     bool AutoApproved);
 
+public sealed record SharedMemoryPrefillEstimate(
+    int MatchedUnits,
+    int SavedCharacters,
+    int SkippedTokenMismatches,
+    int SkippedGlossaryConflicts,
+    HashSet<string> MatchedUnitIds);
+
 /// <summary>
 /// Cross-project SQLite WAL translation memory stored in %LOCALAPPDATA%\Locara\translation-memory.db
 /// for persisting approved translations (common menus, settings, HUD labels) and auto-prefilling
@@ -186,6 +193,48 @@ public sealed class SharedTranslationMemory : IDisposable
         return RecordApproved(approved, engine);
     }
 
+    public SharedMemoryPrefillEstimate EstimatePrefill(
+        ProjectStore store,
+        IEnumerable<Unit>? scope = null)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        var pending = (scope ?? store.Units(limit: -1, status: "pending"))
+            .Where(u => u.Status == "pending" && !string.IsNullOrWhiteSpace(u.Source))
+            .DistinctBy(u => u.Id)
+            .ToList();
+        if (pending.Count == 0)
+            return new(0, 0, 0, 0, new HashSet<string>(StringComparer.Ordinal));
+
+        string engine = new ProjectSettings(store).ScannedEngine;
+        var compiledGlossary = GlossaryConsistencyChecker.Compile(store.Glossary());
+        return EstimatePrefill(pending, engine, compiledGlossary);
+    }
+
+    public SharedMemoryPrefillEstimate EstimatePrefill(
+        IEnumerable<Unit> pendingUnits,
+        string engine,
+        CompiledGlossary compiledGlossary)
+    {
+        ArgumentNullException.ThrowIfNull(pendingUnits);
+        ArgumentNullException.ThrowIfNull(compiledGlossary);
+        var pending = pendingUnits
+            .Where(u => u.Status == "pending" && !string.IsNullOrWhiteSpace(u.Source))
+            .DistinctBy(u => u.Id)
+            .ToList();
+        var (matches, skippedTokens, skippedGlossary) = FindEligibleMatches(pending, engine ?? "", compiledGlossary);
+        if (matches.Count == 0)
+            return new(0, 0, skippedTokens, skippedGlossary, new HashSet<string>(StringComparer.Ordinal));
+
+        var ids = new HashSet<string>(matches.Count, StringComparer.Ordinal);
+        int savedChars = 0;
+        foreach (var (unit, _) in matches)
+        {
+            ids.Add(unit.Id);
+            savedChars += unit.Source.Length;
+        }
+        return new(matches.Count, savedChars, skippedTokens, skippedGlossary, ids);
+    }
+
     public SharedMemoryPrefillResult PrefillProject(
         ProjectStore store,
         IEnumerable<Unit>? scope = null,
@@ -199,37 +248,9 @@ public sealed class SharedTranslationMemory : IDisposable
         if (pending.Count == 0)
             return new(0, 0, 0, 0, autoApprove);
 
-        var memory = LookupExactMatches(pending.Select(u => u.Source));
-        if (memory.Count == 0)
-            return new(0, 0, 0, 0, autoApprove);
-
         string engine = new ProjectSettings(store).ScannedEngine;
         var compiledGlossary = GlossaryConsistencyChecker.Compile(store.Glossary());
-
-        var matches = new List<(Unit Unit, string Target)>();
-        int skippedTokens = 0;
-        int skippedGlossary = 0;
-
-        foreach (var unit in pending)
-        {
-            if (!memory.TryGetValue(unit.Source, out string? tmTarget) || string.IsNullOrWhiteSpace(tmTarget))
-                continue;
-
-            if (Tokens.Validate(unit.Source, tmTarget, engine).Length != 0)
-            {
-                skippedTokens++;
-                continue;
-            }
-
-            if (!compiledGlossary.IsEmpty
-                && GlossaryConsistencyChecker.CheckUnit(unit.Source, tmTarget, compiledGlossary, engine).Count > 0)
-            {
-                skippedGlossary++;
-                continue;
-            }
-
-            matches.Add((unit, tmTarget));
-        }
+        var (matches, skippedTokens, skippedGlossary) = FindEligibleMatches(pending, engine, compiledGlossary);
 
         if (matches.Count == 0)
             return new(0, 0, skippedTokens, skippedGlossary, autoApprove);
@@ -255,6 +276,46 @@ public sealed class SharedTranslationMemory : IDisposable
         IncrementUseCounts(applied.Select(a => a.Source));
         int savedChars = applied.Sum(a => a.Source.Length);
         return new(applied.Count, savedChars, skippedTokens, skippedGlossary, autoApprove);
+    }
+
+    private (List<(Unit Unit, string Target)> Matches, int SkippedTokens, int SkippedGlossary) FindEligibleMatches(
+        List<Unit> pending,
+        string engine,
+        CompiledGlossary compiledGlossary)
+    {
+        var matches = new List<(Unit Unit, string Target)>();
+        if (pending.Count == 0)
+            return (matches, 0, 0);
+
+        var memory = LookupExactMatches(pending.Select(u => u.Source));
+        if (memory.Count == 0)
+            return (matches, 0, 0);
+
+        int skippedTokens = 0;
+        int skippedGlossary = 0;
+
+        foreach (var unit in pending)
+        {
+            if (!memory.TryGetValue(unit.Source, out string? tmTarget) || string.IsNullOrWhiteSpace(tmTarget))
+                continue;
+
+            if (Tokens.Validate(unit.Source, tmTarget, engine).Length != 0)
+            {
+                skippedTokens++;
+                continue;
+            }
+
+            if (!compiledGlossary.IsEmpty
+                && GlossaryConsistencyChecker.CheckUnit(unit.Source, tmTarget, compiledGlossary, engine).Count > 0)
+            {
+                skippedGlossary++;
+                continue;
+            }
+
+            matches.Add((unit, tmTarget));
+        }
+
+        return (matches, skippedTokens, skippedGlossary);
     }
 
     public void Clear() => Execute("DELETE FROM shared_tm");

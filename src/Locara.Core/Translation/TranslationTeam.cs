@@ -251,7 +251,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
             TranslationRunner.Connection(options), settings, prompts, store.Glossary(), batches, Math.Min(workers, batches.Length));
     }
 
-    private static string SectionName(Unit row)
+    internal static string SectionName(Unit row)
     {
         if (StarTruckerCatalog.IsMenuContext(row.Context)) return StarTruckerCatalog.MenuContext;
         var segments = row.Locator.Split('/', 3);
@@ -281,6 +281,17 @@ public sealed partial class TranslationTeam(ProjectStore store)
     {
         var route = ResolveRoute(settings, primary, NormalizeProfiles(profiles), workerId, role, strict: false);
         return (route.ProfileName, route.Model);
+    }
+
+    internal static (string Provider, string Model, ProviderOptions Options) ResolveRoleRoute(
+        TeamSettings settings,
+        ProviderOptions primary,
+        IReadOnlyDictionary<string, ProviderOptions>? profiles,
+        string role,
+        int workerId = 0)
+    {
+        var route = ResolveRoute(settings, primary, NormalizeProfiles(profiles), workerId, role, strict: false);
+        return (route.Options.Provider, route.Model, route.Options);
     }
 
     private static ResolvedRoute ResolveRoute(TeamSettings settings, ProviderOptions primary,

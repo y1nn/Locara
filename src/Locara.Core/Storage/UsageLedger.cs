@@ -57,6 +57,50 @@ public static partial class ModelPricing
         return null;
     }
 
+    public const double AnthropicCacheWriteMultiplier = 1.25;
+    public const double AnthropicCacheReadMultiplier = 0.10;
+
+    public static ModelPrice? ResolvePrice(string? model, IReadOnlyDictionary<string, ModelPrice>? customPrices = null)
+    {
+        string key = (model ?? "").Trim();
+        if (key.Length > 0 && customPrices != null)
+        {
+            if (customPrices.TryGetValue(key, out var exact))
+                return exact;
+            foreach (var entry in customPrices)
+            {
+                if (string.Equals(entry.Key.Trim(), key, StringComparison.OrdinalIgnoreCase))
+                    return entry.Value;
+            }
+        }
+        return Suggest(key);
+    }
+
+    public static (double CachedCostUsd, double UncachedCostUsd, double SavingsUsd) EstimateAnthropicCachedInputCost(
+        long cachedSystemTokensPerCall,
+        long dynamicInputTokensPerCall,
+        int calls,
+        int workers,
+        ModelPrice price)
+    {
+        if (calls <= 0) return (0, 0, 0);
+        double inRate = Math.Max(0, price.InputPerMillion) / 1_000_000.0;
+        long safeCached = Math.Max(0, cachedSystemTokensPerCall);
+        long safeDynamic = Math.Max(0, dynamicInputTokensPerCall);
+        double uncached = calls * (safeCached + safeDynamic) * inRate;
+        int writeCalls = Math.Min(calls, Math.Max(1, workers));
+        int readCalls = Math.Max(0, calls - writeCalls);
+        if (readCalls == 0 || safeCached <= 0)
+            return (uncached, uncached, 0);
+
+        double cachedSystemCost = (writeCalls * AnthropicCacheWriteMultiplier + readCalls * AnthropicCacheReadMultiplier)
+            * safeCached * inRate;
+        double dynamicCost = calls * safeDynamic * inRate;
+        double cachedTotal = cachedSystemCost + dynamicCost;
+        double savings = Math.Max(0, uncached - cachedTotal);
+        return (cachedTotal, uncached, savings);
+    }
+
     public static double CalculateCost(ModelUsageEntry entry, ModelPrice price)
     {
         long billableOutput = entry.OutputTokens + entry.ThinkingTokens;

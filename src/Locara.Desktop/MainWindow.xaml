@@ -730,8 +730,14 @@
            </StackPanel>
            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
             <Button x:Name="ProviderSummaryBtn" Click="ToggleConnectionPanel" Padding="12,7" ToolTip="انقر لضبط اتصال الـ API والنموذج">
-             <TextBlock x:Name="ProviderSummary" FontSize="12" Foreground="{DynamicResource AccentIndicator}" FontWeight="Medium" MaxWidth="245" TextTrimming="CharacterEllipsis"/>
+             <TextBlock x:Name="ProviderSummary" FontSize="12" Foreground="{DynamicResource AccentIndicator}" FontWeight="Medium" MaxWidth="215" TextTrimming="CharacterEllipsis"/>
             </Button>
+            <Menu VerticalAlignment="Center" Margin="6,0,6,0">
+             <MenuItem Header="محلي ▾" ToolTip="إعداد وتبديل سريع إلى Ollama أو LM Studio المحلي">
+              <MenuItem Header="Ollama (localhost:11434)" Click="ApplyOllamaPresetClick"/>
+              <MenuItem Header="LM Studio (localhost:1234)" Click="ApplyLmStudioPresetClick"/>
+             </MenuItem>
+            </Menu>
             <Button Click="ToggleRoutingPanel" Style="{StaticResource GhostButtonStyle}" Margin="0" Padding="11,7">
              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
               <Path Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0" VerticalAlignment="Center" Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M4,6 L20,6 M4,12 L20,12 M4,18 L20,18 M9,4 L9,8 M15,10 L15,14 M11,16 L11,20"/>
@@ -767,7 +773,7 @@
             </StackPanel>
             <StackPanel Grid.Column="2">
              <TextBlock Text="نظام التشغيل" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,4"/>
-             <ComboBox x:Name="SpeedMode" SelectedIndex="0" SelectedValuePath="Tag">
+             <ComboBox x:Name="SpeedMode" SelectedIndex="0" SelectedValuePath="Tag" SelectionChanged="SpeedModeChanged">
               <ComboBoxItem Content="بوتات ذكية مترابطة (موصى به — سياق + مسرد حي)" Tag="smart"/>
               <ComboBoxItem Content="مراجعة شاملة (مترجم + مدقق لكل سطر)" Tag="team"/>
               <ComboBoxItem Content="وضع سريع (ترجمة متسلسلة + فحص محلي)" Tag="fast"/>
@@ -823,7 +829,8 @@
               </StackPanel>
               <StackPanel Grid.Column="2">
                <TextBlock Text="حجم الدفعة" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,4"/>
-               <ComboBox x:Name="BatchSizeChoice" SelectedIndex="1" SelectedValuePath="Tag" SelectionChanged="BatchSizeChoiceChanged">
+               <ComboBox x:Name="BatchSizeChoice" SelectedIndex="2" SelectedValuePath="Tag" SelectionChanged="BatchSizeChoiceChanged">
+                <ComboBoxItem Content="8 نصوص / دفعة (محلي)" Tag="8"/>
                 <ComboBoxItem Content="15 نصاً / دفعة" Tag="15"/>
                 <ComboBoxItem Content="30 نصاً / دفعة (موصى)" Tag="30"/>
                 <ComboBoxItem Content="45 نصاً / دفعة" Tag="45"/>
@@ -847,12 +854,66 @@
              </Grid>
             </StackPanel>
            </Expander>
+           <Border x:Name="PreRunCostCard" Style="{StaticResource SubtleCardBorderStyle}" Padding="12,9" Margin="0,0,0,10">
+            <StackPanel>
+             <Grid>
+              <Grid.ColumnDefinitions>
+               <ColumnDefinition Width="*"/>
+               <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0" Margin="0,0,12,0">
+               <WrapPanel VerticalAlignment="Center">
+                <TextBlock Text="التقدير قبل التشغيل" FontSize="12.5" FontWeight="Medium" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+                <TextBlock x:Name="CostEstimateScopeBadge" Text="" FontSize="11.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+               </WrapPanel>
+               <TextBlock x:Name="CostEstimateTokensText" Text="افحص المشروع لعرض تقدير التوكنز والتكلفة قبل البدء." FontSize="11.5" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+               <WrapPanel x:Name="CostEstimateSavingsPanel" Margin="0,5,0,0" Visibility="Collapsed">
+                <Border x:Name="CostEstimateTmPill" Background="{DynamicResource SuccessBg}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="8,2.5" Margin="0,0,6,2" Visibility="Collapsed">
+                 <TextBlock x:Name="CostEstimateTmText" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource SuccessFg}"/>
+                </Border>
+                <Border x:Name="CostEstimateCachePill" Background="{DynamicResource InfoBg}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="8,2.5" Margin="0,0,0,2" Visibility="Collapsed">
+                 <TextBlock x:Name="CostEstimateCacheText" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource InfoFg}"/>
+                </Border>
+               </WrapPanel>
+              </StackPanel>
+              <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+               <TextBlock x:Name="CostEstimateHeadline" Style="{StaticResource TabularMonoTextStyle}" Text="—" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource AccentIndicator}" HorizontalAlignment="Right"/>
+               <Button x:Name="CostEstimateSetPriceBtn" Content="حدّد السعر ←" Click="OpenUsagePanel" Style="{StaticResource GhostButtonStyle}" FontSize="11" Padding="6,2" Margin="0,2,0,0" HorizontalAlignment="Right" Visibility="Collapsed"/>
+              </StackPanel>
+             </Grid>
+             <Expander x:Name="CostEstimateDetailsExpander" Header="تفاصيل التقدير وتوزيع الأدوار" IsExpanded="False" Margin="0,6,0,0">
+              <StackPanel>
+               <ItemsControl x:Name="CostEstimateRolesList">
+                <ItemsControl.ItemTemplate>
+                 <DataTemplate>
+                  <Grid Margin="0,3">
+                   <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.2*"/>
+                    <ColumnDefinition Width="1.3*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="95"/>
+                   </Grid.ColumnDefinitions>
+                   <TextBlock Grid.Column="0" Text="{Binding RoleLabel}" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                   <TextBlock Grid.Column="1" Text="{Binding ModelSummary}" FlowDirection="LeftToRight" TextAlignment="Right" FontFamily="{StaticResource MonoFont}" FontSize="11" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="6,0"/>
+                   <TextBlock Grid.Column="2" Text="{Binding CallsAndTokensSummary}" FontSize="11" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="6,0"/>
+                   <TextBlock Grid.Column="3" Text="{Binding CostSummary}" FlowDirection="LeftToRight" TextAlignment="Left" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="Medium" Foreground="{Binding CostBrush}" VerticalAlignment="Center"/>
+                  </Grid>
+                 </DataTemplate>
+                </ItemsControl.ItemTemplate>
+               </ItemsControl>
+               <TextBlock x:Name="CostEstimateFooterNote" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+               <Button Content="تعديل أسعار النماذج ←" Click="OpenUsagePanel" Style="{StaticResource GhostButtonStyle}" FontSize="11.5" Padding="6,3" HorizontalAlignment="Left" Margin="0,4,0,0"/>
+              </StackPanel>
+             </Expander>
+            </StackPanel>
+           </Border>
            <TextBlock x:Name="ScopeSummary" Visibility="Collapsed"/>
            <WrapPanel>
             <Button x:Name="ResumeTeamPrimary" Content="استأنف الجلسة المحفوظة" Click="ResumeTeamQuick" Style="{StaticResource PrimaryButtonStyle}" Visibility="Collapsed"/>
             <Button x:Name="StartTranslationPrimary" Content="تشغيل البوتات الآن" Click="StartUnifiedTranslation" Style="{StaticResource PrimaryButtonStyle}"/>
             <Button Content="تجربة 3 نصوص" Click="PreviewBotSampleClick"/>
             <Button x:Name="ScoutLoreButton" Content="استكشاف العالم" Click="ScoutLoreOnlyClick" ToolTip="تحليل سريع بطلب واحد لبناء بطاقة العالم واكتشاف المصطلحات قبل بدء الترجمة"/>
+            <Button x:Name="ChatBridgeButton" Content="جسر الاشتراكات (ChatGPT / Claude)" Click="OpenChatBridgeClick" ToolTip="ترجمة عبر اشتراكك في ChatGPT أو Claude أو Antigravity بنسخ الدفعة أو تصدير/استيراد حزمة ملفات للوكيل (Agent Pack) مع حماية الرموز والمعجم تلقائياً"/>
            </WrapPanel>
           </StackPanel>
          </StackPanel>
@@ -1972,6 +2033,11 @@
             <Button Grid.Column="4" Content="+ اتصال جديد" Click="AddProviderProfile" VerticalAlignment="Bottom" Margin="0,0,6,2"/>
             <Button Grid.Column="5" x:Name="DeleteProfileButton" Content="حذف الاتصال" Click="DeleteProviderProfile" Style="{StaticResource GhostButtonStyle}" VerticalAlignment="Bottom" Margin="0,0,0,2"/>
            </Grid>
+           <WrapPanel Margin="0,10,0,0" VerticalAlignment="Center">
+            <TextBlock Text="إعداد سريع للنماذج المحلية (بدون مفتاح API):" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <Button x:Name="PresetOllamaSettingsBtn" Content="Ollama (محلي)" Click="ApplyOllamaPresetClick" Padding="10,4" FontSize="12" Margin="0,0,6,0" ToolTip="http://localhost:11434/v1 · 1 بوت · 8 نصوص/دفعة · مهلة 300ث"/>
+            <Button x:Name="PresetLmStudioSettingsBtn" Content="LM Studio (محلي)" Click="ApplyLmStudioPresetClick" Padding="10,4" FontSize="12" Margin="0" ToolTip="http://localhost:1234/v1 · 1 بوت · 8 نصوص/دفعة · مهلة 300ث"/>
+           </WrapPanel>
           </StackPanel>
          </Border>
          <Grid>
@@ -1998,7 +2064,10 @@
           </StackPanel>
           <StackPanel Grid.Column="2">
            <TextBlock Text="مفتاح الـ API (يُحفظ مشفّراً في خزنة Windows)" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,3"/>
-           <PasswordBox x:Name="ApiKey" Margin="0,0,0,10"/>
+           <StackPanel Margin="0,0,0,10">
+            <PasswordBox x:Name="ApiKey" Margin="0"/>
+            <TextBlock x:Name="LocalApiKeyHint" Text="خادم محلي — مفتاح API اختياري ويمكن تركه فارغاً" FontSize="11" Foreground="{DynamicResource SuccessFg}" Visibility="Collapsed" Margin="0,4,0,0"/>
+           </StackPanel>
            <StackPanel x:Name="ModelPicker" Margin="0,0,0,10">
             <TextBlock Text="النموذج الافتراضي لهذا الاتصال" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,3"/>
             <Grid>
@@ -2013,7 +2082,13 @@
            </StackPanel>
           </StackPanel>
          </Grid>
-         <CheckBox x:Name="JsonMode" Content="فرض صيغة JSON المهيكلة (response_format)" Margin="0,2,0,6"/>
+         <WrapPanel Margin="0,2,0,6" VerticalAlignment="Center">
+          <CheckBox x:Name="JsonMode" Content="فرض صيغة JSON المهيكلة (response_format)" VerticalAlignment="Center" Margin="0,0,18,0"/>
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+           <TextBlock Text="مهلة الطلب (ثانية):" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+           <TextBox x:Name="RequestTimeoutInput" Width="76" Text="180" FlowDirection="LeftToRight" FontFamily="{StaticResource MonoFont}" Padding="6,4" ToolTip="مهلة انتظار رد النموذج بالثواني (15–1800؛ الافتراضي 180 وللمحلي 300)" AutomationProperties.Name="مهلة الطلب بالثواني"/>
+          </StackPanel>
+         </WrapPanel>
          <Expander x:Name="CertificateOptions" Header="شهادة HTTPS الخاصة للخوادم الذاتية التوقيع" Margin="0,0,0,10" IsExpanded="False">
           <StackPanel>
            <TextBlock Text="بصمة SHA-256 لشهادة الخادم:" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,4"/>
@@ -2037,7 +2112,7 @@
            </Grid.ColumnDefinitions>
            <TextBlock Grid.Column="0" Text="تحديثات Locara والإصدار" FontSize="16" FontWeight="Bold" VerticalAlignment="Center"/>
            <Border Grid.Column="1" Background="{DynamicResource AccentSoft}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="9,2.5" VerticalAlignment="Center">
-            <TextBlock x:Name="AppCurrentVersionText" Text="v1.8.0" FlowDirection="LeftToRight" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource AccentIndicator}"/>
+            <TextBlock x:Name="AppCurrentVersionText" Text="v1.8.1" FlowDirection="LeftToRight" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource AccentIndicator}"/>
            </Border>
           </Grid>
           <TextBlock Text="يتحقّق Locara بهدوء عند التشغيل من أحدث إصدار رسمي عبر GitHub Releases (y1nn/Locara) بمهلة قصيرة وبدون أي تتبّع أو خوادم خارجية." FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,8"/>
