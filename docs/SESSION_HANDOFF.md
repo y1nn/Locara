@@ -12,6 +12,8 @@ Concise engineering reference for maintaining and extending **Locara** (`v1.8.0`
   dotnet restore Locara.slnx --locked-mode
   dotnet build Locara.slnx -c Release --no-restore -p:TreatWarningsAsErrors=true
   dotnet test Locara.slnx -c Release --no-build
+  # Fast local iteration (skips 7 Slow scale tests):
+  dotnet test Locara.slnx -c Release --no-build --filter "Category!=Slow"
   ```
 - **Continuous Integration:** Automated privacy guard, locked NuGet restore, Release build, xUnit suite, and tagged archive packaging run in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 - **Windows x64 Release Package (`Locara-windows-x64.zip` + `.sha256`):**

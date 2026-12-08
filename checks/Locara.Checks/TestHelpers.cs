@@ -20,8 +20,12 @@ internal sealed class TempWorkspace : IDisposable
 
     public void Dispose()
     {
-        SqliteConnection.ClearAllPools();
-        if (Directory.Exists(Root)) Directory.Delete(Root, recursive: true);
+        if (Directory.Exists(Root))
+        {
+            if (Directory.EnumerateFiles(Root, "*.db", SearchOption.AllDirectories).Any())
+                SqliteConnection.ClearAllPools();
+            Directory.Delete(Root, recursive: true);
+        }
     }
 }
 
