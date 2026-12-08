@@ -2,10 +2,21 @@ name: CI
 
 on:
   push:
-    branches: [ main, dev ]
+    branches: [ main ]
     tags: [ 'v*' ]
   pull_request:
     branches: [ main, dev ]
+    paths-ignore:
+      - 'README.md'
+      - 'ARCHITECTURE.md'
+      - 'LICENSE'
+      - 'THIRD-PARTY-LICENSES.txt'
+      - 'docs/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
   contents: read
@@ -44,6 +55,8 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
+          cache: true
+          cache-dependency-path: '**/packages*.lock.json'
 
       - name: Restore NuGet packages (locked mode)
         run: dotnet restore --locked-mode
@@ -51,8 +64,13 @@ jobs:
       - name: Build solution (Release, warnings as errors)
         run: dotnet build -c Release --no-restore -p:TreatWarningsAsErrors=true
 
-      - name: Run xUnit test suite
-        run: dotnet test -c Release --no-build --verbosity normal
+      - name: Run xUnit test suite (fast)
+        if: github.event_name == 'pull_request'
+        run: dotnet test -c Release --no-build --filter "Category!=Slow" --verbosity minimal
+
+      - name: Run xUnit test suite (full)
+        if: github.event_name != 'pull_request'
+        run: dotnet test -c Release --no-build --verbosity minimal
 
       - name: Package Windows x64 release on version tags
         if: startsWith(github.ref, 'refs/tags/v')

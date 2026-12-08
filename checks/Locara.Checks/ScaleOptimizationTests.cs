@@ -9,6 +9,7 @@ using Xunit.Abstractions;
 
 namespace Locara.Checks;
 
+[Trait("Category", "Slow")]
 public sealed class ScaleOptimizationTests(ITestOutputHelper output)
 {
     [Fact]

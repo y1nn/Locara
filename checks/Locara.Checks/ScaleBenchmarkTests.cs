@@ -188,6 +188,7 @@ public sealed record SyntheticUnitRow(
     string Status,
     ContentCategory Category);
 
+[Trait("Category", "Slow")]
 public sealed class ScaleBenchmarkTests(ScaleProjectFixture fixture, ITestOutputHelper output)
     : IClassFixture<ScaleProjectFixture>
 {
