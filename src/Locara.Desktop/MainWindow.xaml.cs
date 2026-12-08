@@ -181,8 +181,9 @@ public partial class MainWindow:Window
             Primary.IsEnabled = false;
             OpenLatest.IsEnabled = DashboardPreview.IsEnabled = false;
             PendingCount.Content = DraftCount.Content = IssueCount.Content = ApprovedCount.Content = "…";
-            ApprovalPercent.Text = "";
-            DraftsActionPanel.Visibility = Visibility.Collapsed;
+            ApprovalPercent.Text = "0%";
+            editorDraftCount = 0;
+            UpdateEditorAttention();
             OverviewTeam.Text = SavedTeamSummary.Text = OutputSummary.Text = DeploymentSummary.Text = EngineSummary.Text = "";
             ApprovalProgress.Value = 0;
             liveAgents.Clear();
@@ -542,6 +543,7 @@ public partial class MainWindow:Window
         if (work != null) { Status.Text = "انتظر اكتمال العملية أو أوقفها."; return; }
         if (!SaveEdits()) return;
         work = new();
+        StopTranslationButton.Content = drainTeamCts != null ? "إيقاف مؤقت آمن" : "إيقاف العملية";
         Busy.Visibility = Visibility.Visible;
         if (keepTranslationInteractive)
         {
@@ -620,7 +622,6 @@ public partial class MainWindow:Window
         foreach (var termRow in botTermRows) termRow.CanMutate = !running;
 
         // Read-only Editor browsing during active bot runs
-        if (Rows != null) Rows.IsReadOnly = running;
         if (InspectorTargetBox != null) InspectorTargetBox.IsEnabled = !running && Rows?.SelectedItem is Unit;
         if (DraftsActionPanel != null) DraftsActionPanel.IsEnabled = !running;
         if (GlossaryAuditBanner != null) GlossaryAuditBanner.IsEnabled = !running;
@@ -635,7 +636,8 @@ public partial class MainWindow:Window
         if (DashboardTrial != null) DashboardTrial.IsEnabled = !running;
         if (PackageTrial != null) PackageTrial.IsEnabled = !running;
         if (running && DashboardPreview != null) DashboardPreview.IsEnabled = false;
-        if (EditorReadOnlyRunBanner != null) EditorReadOnlyRunBanner.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        editorRunLocked = running;
+        UpdateEditorAttention();
         if (Primary != null) Primary.IsEnabled = !running && projectPath != null;
 
         HeaderNewButton.IsEnabled = !running;
@@ -645,7 +647,6 @@ public partial class MainWindow:Window
         NavEditor.IsEnabled = projectPath != null;
         NavPackages.IsEnabled = !running && projectPath != null;
         NavSettings.IsEnabled = !running;
-        StopTranslationButton.Content = drainTeamCts != null ? "إيقاف مؤقت آمن" : "إيقاف العملية";
         StopTranslationButton.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         foreach (TabItem tab in Tabs.Items)
         {

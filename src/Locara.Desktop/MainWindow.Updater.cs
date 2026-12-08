@@ -13,6 +13,8 @@ public partial class MainWindow
     private void UpdateBadgeClick(object sender, RoutedEventArgs e)
     {
         SelectStage(SettingsPage);
+        SettingsTabApi.IsChecked = true;
+        SettingsTabUpdates.IsExpanded = true;
         AppUpdatesSettingsCard?.BringIntoView();
     }
 

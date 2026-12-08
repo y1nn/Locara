@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
 using Locara.Core;
 
 namespace Locara.Desktop;
@@ -16,24 +15,36 @@ internal sealed class TeamSetupWindow : Window
         Height = 645;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         FlowDirection = FlowDirection.RightToLeft;
+        UseLayoutRounding = true;
         ThemeManager.AttachWindow(this);
 
-        var layout = new DockPanel { Margin = new Thickness(20) };
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
-        var start = new Button { Content = "ابدأ التعريب", IsDefault = true, Style = (Style)Application.Current.FindResource("PrimaryButtonStyle") };
+        var layout = DialogLayout.Create(Title, "يراجع الفريق النتائج ويصحّح الملاحظات ضمن سقف التشغيل.");
+        var actions = DialogLayout.AddFooter(layout);
+        var start = new Button { Content = "ابدأ التعريب", IsDefault = true };
+        start.SetResourceReference(StyleProperty, "PrimaryButtonStyle");
         actions.Children.Add(start);
-        actions.Children.Add(new Button { Content = "إلغاء", IsCancel = true });
-        DockPanel.SetDock(actions, Dock.Bottom);
-        layout.Children.Add(actions);
+        actions.Children.Add(DialogLayout.CancelButton());
         var content = new StackPanel();
         string endpoint = ApiProvider.ResolveEndpoint(options).Authority;
-        var summary = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
+        var summary = new TextBlock { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.Medium };
         content.Children.Add(summary);
-        void UpdateSummary(TeamPlan plan) => summary.Text =
-            $"{plan.Batches.Sum(batch => batch.Rows.Length)} نصاً · {plan.Batches.Select(batch => batch.Section).Distinct().Count()} أقسام · {plan.Workers} مترجم"
-            + $"\n{options.Provider} · {options.Model} · {endpoint}"
-            + $"\nسقف الفريق — {options.MaxRequests} طلباً / {options.MaxCharacters} حرفاً من مدخلات الطلبات"
-            + "\nيراجع الفريق النتائج ويعيد تصحيح الملاحظات ضمن سقف التشغيل.";
+        var route = new TextBlock
+        {
+            Text = $"{options.Provider} · {options.Model} · {endpoint}",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 4)
+        };
+        route.SetResourceReference(StyleProperty, "TabularMonoTextStyle");
+        route.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+        content.Children.Add(route);
+        var limits = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
+        DialogLayout.SetMetrics(limits, ("سقف الطلبات", options.MaxRequests.ToString("N0")),
+            ("سقف أحرف المدخلات", options.MaxCharacters.ToString("N0")));
+        content.Children.Add(limits);
+        void UpdateSummary(TeamPlan plan) => DialogLayout.SetMetrics(summary,
+            ("نصوص", plan.Batches.Sum(batch => batch.Rows.Length).ToString("N0")),
+            ("أقسام", plan.Batches.Select(batch => batch.Section).Distinct().Count().ToString("N0")),
+            ("مترجمون", plan.Workers.ToString("N0")));
         UpdateSummary(initial);
 
         var style = Field(content, "أسلوب المشروع", initial.Settings.Style, multiline: true);
@@ -53,7 +64,8 @@ internal sealed class TeamSetupWindow : Window
         reset.Click += (_, _) => { supervisor.Clear(); translator.Clear(); reviewer.Clear(); };
         advanced.Children.Add(reset);
         content.Children.Add(new Expander { Header = "الأدوار والنماذج", Content = advanced, Margin = new Thickness(0, 10, 0, 0) });
-        var issue = new TextBlock { Foreground = Application.Current.Resources["DangerFg"] as Brush ?? Brushes.IndianRed, TextWrapping = TextWrapping.Wrap };
+        var issue = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        issue.SetResourceReference(TextBlock.ForegroundProperty, "DangerFg");
         content.Children.Add(issue);
         var preview = new Button { Content = "عرض تعليمات الأدوار", HorizontalAlignment = HorizontalAlignment.Right };
         content.Children.Add(preview);
@@ -75,12 +87,27 @@ internal sealed class TeamSetupWindow : Window
         {
             string prompts = string.Join("\n\n", new[] { ("المشرف", "supervisor"), ("المترجم", "translator"), ("المراجع", "reviewer") }
                 .Select(role => role.Item1 + "\n" + TranslationTeam.PromptPreview(role.Item2, Settings())));
-            new Window
+            var promptWindow = new Window
             {
-                Owner = this, Title = "تعليمات النظام", Width = 715, Height = 525, FlowDirection = FlowDirection.RightToLeft,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                Content = new TextBox { Text = prompts, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }
-            }.ShowDialog();
+                Owner = this, Title = "تعليمات النظام", Width = 715, Height = 525,
+                FlowDirection = FlowDirection.RightToLeft, UseLayoutRounding = true,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner
+            };
+            ThemeManager.AttachWindow(promptWindow);
+            var promptLayout = DialogLayout.Create(promptWindow.Title, "تعليمات المشرف والمترجم والمراجع لهذا التشغيل.");
+            var close = new Button { Content = "إغلاق" };
+            close.SetResourceReference(StyleProperty, "GhostButtonStyle");
+            close.Click += (_, _) => promptWindow.Close();
+            DialogLayout.AddFooter(promptLayout).Children.Add(close);
+            var promptText = new TextBox
+            {
+                Text = prompts, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+            };
+            promptLayout.Children.Add(promptText);
+            promptWindow.Content = promptLayout;
+            System.Windows.Input.FocusManager.SetFocusedElement(promptWindow, promptText);
+            promptWindow.ShowDialog();
         };
         start.Click += async (_, _) =>
         {
@@ -105,6 +132,11 @@ internal sealed class TeamSetupWindow : Window
         panel.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 5, 0, 0) });
         var field = new TextBox { Text = text, AcceptsReturn = multiline, TextWrapping = TextWrapping.Wrap,
             MinHeight = multiline ? 65 : 27, VerticalScrollBarVisibility = multiline ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled };
+        if (!multiline)
+        {
+            field.FlowDirection = FlowDirection.LeftToRight;
+            field.SetResourceReference(FontFamilyProperty, "MonoFont");
+        }
         panel.Children.Add(field);
         return field;
     }

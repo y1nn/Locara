@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using Locara.Core;
 using Microsoft.Win32;
+using Microsoft.Data.Sqlite;
 
 namespace Locara.Desktop;
 
@@ -13,6 +14,47 @@ public partial class MainWindow
     private static string FontPreviewCacheDir => Path.Combine(UserData, "font-preview-cache");
     private bool loadingDisplayFont;
     private FontFamily? activePreviewFontFamily;
+
+    private const string DefaultFontSpecimen = "هل أنت مستعد لبدء الرحلة؟ تأكد من تجهيز معداتك قبل عبور البوابة الشمالية (100%).";
+    private int fontSampleRequest;
+
+    private async void FontPreviewVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is true) await RefreshFontPreviewSampleAsync();
+    }
+
+    private async Task RefreshFontPreviewSampleAsync()
+    {
+        int request = ++fontSampleRequest;
+        FontPreviewBody.Text = DefaultFontSpecimen;
+        if (projectPath is not { } path) return;
+        try
+        {
+            string? sample = await Task.Run(() =>
+            {
+                using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+                {
+                    DataSource = Path.Combine(path, "project.db"),
+                    Mode = SqliteOpenMode.ReadOnly
+                }.ToString());
+                connection.Open();
+                using var query = connection.CreateCommand();
+                query.CommandText = """
+                    SELECT target FROM units
+                    WHERE active = 1 AND status IN ('approved', 'translated', 'imported')
+                      AND target GLOB '*[ء-ي]*'
+                    LIMIT 1
+                    """;
+                return query.ExecuteScalar() as string;
+            });
+            if (request == fontSampleRequest && projectPath == path && sample != null)
+                FontPreviewBody.Text = sample;
+        }
+        catch (SqliteException)
+        {
+            // The specimen remains available if the project is temporarily unreadable.
+        }
+    }
 
     private void LoadDisplayFontSelector(string? savedFontId, string? savedUnityWrap = null, string? savedUnityScale = null, string? savedUnityShaping = null, string? savedUnityContrast = null)
     {

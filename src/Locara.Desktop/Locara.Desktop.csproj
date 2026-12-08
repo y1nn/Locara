@@ -5,6 +5,7 @@
     <ApplicationIcon>Assets\locara.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="Assets\atlas-dusk.png" />
     <Resource Include="Assets\locara.ico" />
     <Resource Include="Assets\locara-icon.png" />
   </ItemGroup>

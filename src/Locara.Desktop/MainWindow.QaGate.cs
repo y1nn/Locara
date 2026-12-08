@@ -169,7 +169,7 @@ public partial class MainWindow
         string filter = currentFilter ?? ReviewStatus;
         if (filter != "length" || lastQaReport is not { LengthWarnings.Count: > 0 } report)
         {
-            LengthAuditBanner.Visibility = Visibility.Collapsed;
+            UpdateEditorAttention();
             return;
         }
 
@@ -185,7 +185,7 @@ public partial class MainWindow
         EditorShortenOverflowBtn.Visibility = overflow > 0 && overflow < total ? Visibility.Visible : Visibility.Collapsed;
         EditorShortenAllLengthBtn.IsEnabled = work == null;
         EditorShortenOverflowBtn.IsEnabled = work == null;
-        LengthAuditBanner.Visibility = Visibility.Visible;
+        UpdateEditorAttention();
     }
 
     private async void ExitLengthFilterClick(object sender, RoutedEventArgs e)
