@@ -20,7 +20,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Privacy and credential leak guard
         run: |
@@ -41,7 +41,7 @@ jobs:
           exit 0
 
       - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
 
@@ -60,7 +60,7 @@ jobs:
 
       - name: Upload Windows x64 release artifact
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Locara-windows-x64
           path: |
@@ -78,7 +78,7 @@ jobs:
 
     steps:
       - name: Download Windows x64 release artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: Locara-windows-x64
           path: release-artifacts
