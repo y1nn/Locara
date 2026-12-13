@@ -123,6 +123,10 @@ public static partial class AppSelfUpdater
                 executablePath);
         }
 
+        if (File.Exists(executablePath + ".bak"))
+            return new(false, "توجد نسخة استعادة من تحديث سابق. تحقّق من تشغيل النسخة الحالية واحتفظ بالنسخة السابقة في مكان آمن قبل التحديث.",
+                installDir, executablePath);
+
         if (ContainsUnsafeBatchCharacters(installDir))
         {
             return new SelfUpdateEligibility(
@@ -315,6 +319,24 @@ public static partial class AppSelfUpdater
         }
     }
 
+    public const string StartupTicketVariable = "LOCARA_UPDATE_TICKET";
+
+    public static bool ConfirmStartup(string installDirectory, string? ticket)
+    {
+        if (!Guid.TryParseExact(ticket, "N", out var id)) return false;
+        string marker = Path.Combine(installDirectory, ".locara-ready-" + id.ToString("N"));
+        try
+        {
+            Identity.RequireNoLinks(marker);
+            using var signal = File.Open(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return false;
+        }
+    }
+
     public static string BuildSwapScript(
         int currentProcessId,
         string extractedDirectory,
@@ -345,6 +367,8 @@ public static partial class AppSelfUpdater
         sb.Append(CultureInfo.InvariantCulture, $"set \"DST={safeInstall}\"\r\n");
         sb.Append(CultureInfo.InvariantCulture, $"set \"EXE={safeExe}\"\r\n");
         sb.Append("set \"BAK=%DST%\\%EXE%.bak\"\r\n");
+        sb.Append($"set \"{StartupTicketVariable}={Guid.NewGuid():N}\"\r\n");
+        sb.Append($"set \"READY=%DST%\\.locara-ready-%{StartupTicketVariable}%\"\r\n");
         if (canCleanParentStage)
             sb.Append(CultureInfo.InvariantCulture, $"set \"STAGE={parentDir}\"\r\n");
 
@@ -359,14 +383,27 @@ public static partial class AppSelfUpdater
 
         sb.Append(":apply_update\r\n");
         sb.Append("if exist \"%DST%\\%EXE%\" (\r\n");
+        sb.Append("    if exist \"%BAK%\" goto end_fail\r\n");
         sb.Append("    copy /Y \"%DST%\\%EXE%\" \"%BAK%\" >nul\r\n");
         sb.Append("    if errorlevel 1 goto end_fail\r\n");
         sb.Append(")\r\n");
         sb.Append("robocopy \"%SRC%\" \"%DST%\" /E /R:3 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul\r\n");
         sb.Append("if errorlevel 8 goto rollback\r\n");
         sb.Append("if not exist \"%DST%\\%EXE%\" goto rollback\r\n");
-        sb.Append("if exist \"%BAK%\" del /F /Q \"%BAK%\" >nul 2>&1\r\n");
+        // A successful robocopy may return 1..7. Clear it before checking START's result.
+        sb.Append("ver >nul\r\n");
         sb.Append("start \"\" /D \"%DST%\" \"%DST%\\%EXE%\"\r\n");
+        sb.Append("if errorlevel 1 goto rollback\r\n");
+        sb.Append("set /a TRIES=0\r\n");
+        sb.Append(":wait_ready\r\n");
+        sb.Append("if exist \"%READY%\" goto confirmed\r\n");
+        sb.Append("set /a TRIES+=1\r\n");
+        sb.Append("if %TRIES% GEQ 60 goto rollback\r\n");
+        sb.Append("ping -n 2 127.0.0.1 >nul\r\n");
+        sb.Append("goto wait_ready\r\n");
+        sb.Append(":confirmed\r\n");
+        sb.Append("del /F /Q \"%READY%\" >nul 2>&1\r\n");
+        sb.Append("if exist \"%BAK%\" del /F /Q \"%BAK%\" >nul 2>&1\r\n");
         sb.Append("if exist \"%SRC%\" rmdir /S /Q \"%SRC%\" >nul 2>&1\r\n");
         if (canCleanParentStage)
             sb.Append("if exist \"%STAGE%\" rmdir /S /Q \"%STAGE%\" >nul 2>&1\r\n");

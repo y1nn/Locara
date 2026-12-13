@@ -407,6 +407,19 @@ public sealed class AppSelfUpdaterTests
     }
 
     [Fact]
+    public void StartupConfirmationRequiresUniqueTicketAndNeverOverwritesAnExistingMarker()
+    {
+        using var ws = new TempWorkspace();
+        string id = Guid.NewGuid().ToString("N");
+        Assert.False(AppSelfUpdater.ConfirmStartup(ws.Root, "../other"));
+        Assert.False(AppSelfUpdater.ConfirmStartup(ws.Root, null));
+        Assert.Empty(Directory.GetFiles(ws.Root));
+        Assert.True(AppSelfUpdater.ConfirmStartup(ws.Root, id));
+        Assert.True(File.Exists(ws.PathOf(".locara-ready-" + id)));
+        Assert.False(AppSelfUpdater.ConfirmStartup(ws.Root, id));
+    }
+
+    [Fact]
     public void BuildSwapScriptRejectsUnsafeInputsAndGeneratesExpectedSwapCommands()
     {
         using var ws = new TempWorkspace();
@@ -423,7 +436,12 @@ public sealed class AppSelfUpdaterTests
         Assert.Contains("set \"BAK=%DST%\\%EXE%.bak\"", script, StringComparison.Ordinal);
         Assert.Contains("copy /Y \"%DST%\\%EXE%\" \"%BAK%\"", script, StringComparison.Ordinal);
         Assert.Contains("robocopy \"%SRC%\" \"%DST%\"", script, StringComparison.Ordinal);
-        Assert.Contains("if errorlevel 8 goto rollback\r\nif not exist \"%DST%\\%EXE%\" goto rollback\r\nif exist \"%BAK%\" del", script, StringComparison.Ordinal);
+        Assert.Contains("if errorlevel 8 goto rollback\r\nif not exist \"%DST%\\%EXE%\" goto rollback", script, StringComparison.Ordinal);
+        int start = script.IndexOf("start \"\" /D", StringComparison.Ordinal);
+        int ready = script.IndexOf("if exist \"%READY%\" goto confirmed", StringComparison.Ordinal);
+        int cleanup = script.IndexOf("if exist \"%BAK%\" del", StringComparison.Ordinal);
+        Assert.True(start > 0 && ready > start && cleanup > ready);
+        Assert.Contains("if %TRIES% GEQ 60 goto rollback", script, StringComparison.Ordinal);
         Assert.Contains("copy /Y \"%BAK%\" \"%DST%\\%EXE%\" >nul\r\n    if errorlevel 1 goto end_fail\r\n    del", script, StringComparison.Ordinal);
         Assert.Contains("start \"\" /D \"%DST%\" \"%DST%\\%EXE%\"", script, StringComparison.Ordinal);
         Assert.Contains($"set \"STAGE={stageDir}\"", script, StringComparison.Ordinal);
@@ -451,6 +469,39 @@ public sealed class AppSelfUpdaterTests
 
         Assert.Throws<ArgumentOutOfRangeException>(() => AppSelfUpdater.BuildSwapScript(0, extractedDir, installDir));
         Assert.Throws<ArgumentException>(() => AppSelfUpdater.BuildSwapScript(4242, extractedDir, installDir, "..\\evil.exe"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SwapScriptRequiresStartupAcknowledgementBeforeDiscardingBackup(bool confirmed)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var ws = new TempWorkspace();
+        string source = Directory.CreateDirectory(ws.PathOf("package")).FullName;
+        string install = Directory.CreateDirectory(ws.PathOf("install")).FullName;
+        string executable = Path.Combine(install, "Locara.Desktop.exe");
+        File.WriteAllText(executable, "previous");
+        File.WriteAllText(Path.Combine(source, "Locara.Desktop.exe"), "replacement");
+        // Exercise the real swap and timeout branches without launching an application.
+        string script = AppSelfUpdater.BuildSwapScript(int.MaxValue, source, install);
+        const string launch = "start \"\" /D \"%DST%\" \"%DST%\\%EXE%\"";
+        Assert.Contains(launch, script);
+        script = script.Replace(launch, confirmed ? "type nul > \"%READY%\"" : "ver >nul")
+            .Replace("GEQ 60 goto rollback", "GEQ 1 goto rollback");
+        string path = ws.PathOf("test-swap.cmd");
+        File.WriteAllText(path, script);
+        using var process = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
+        {
+            WorkingDirectory = ws.Root, UseShellExecute = false, CreateNoWindow = true,
+            ArgumentList = { "/d", "/c", path }
+        })!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try { await process.WaitForExitAsync(timeout.Token); }
+        finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+        Assert.Equal(confirmed ? 0 : 1, process.ExitCode);
+        Assert.Equal(confirmed ? "replacement" : "previous", File.ReadAllText(executable));
+        Assert.False(File.Exists(executable + ".bak"));
     }
 
     [Theory]

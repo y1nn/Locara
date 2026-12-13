@@ -1,7 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Text;
-using System.Text.Json;
 
 namespace Locara.Core;
 
@@ -9,10 +7,9 @@ public static class StarTruckerTrial
 {
     private const string AppId = "2380050";
     private const string Executable = "Star Trucker.exe";
-    private static readonly TimeSpan LaunchTimeout = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan StartupPollInterval = TimeSpan.FromMilliseconds(750);
-    private static readonly TimeSpan ExitGracePollInterval = TimeSpan.FromMilliseconds(1000);
-    private static string Journals => Path.Combine(LocaraPaths.UserDataDirectory, "Trials");
+    private static SteamTrialJournal Journal => new(Path.Combine(LocaraPaths.UserDataDirectory, "Trials"),
+        FindRunning, (target, _) => RequireClosed(target), PackageInstaller.RestoreTrial, "Star Trucker");
+
     public static string ConfirmDestination(ProjectStore project, PackagePreview preview)
     {
         if (!preview.ChangedFiles.Contains(StarTruckerCatalog.LanguageArchive, StringComparer.Ordinal)
@@ -39,7 +36,7 @@ public static class StarTruckerTrial
 
     public static Task<BuildResult> RunAsync(string projectDirectory, string target, string output,
         PackagePreview preview, string? password, IProgress<string>? progress, CancellationToken cancellation) =>
-        RunCoreAsync(projectDirectory, target, output, preview, password, progress, cancellation, LaunchTimeout, StartSteam);
+        RunCoreAsync(projectDirectory, target, output, preview, password, progress, cancellation, SteamTrialJournal.LaunchTimeout, StartSteam);
 
     private static void StartSteam()
     {
@@ -51,7 +48,8 @@ public static class StarTruckerTrial
         TimeSpan startupWindow, Action launch)
     {
         BuildResult build;
-        using var journal = LockJournal(JournalFor(target));
+        var trial = Journal;
+        using var journal = SteamTrialJournal.LockJournal(trial.JournalFor(target));
         string directory = Path.GetDirectoryName(journal.Name)!;
         if (PackageInstaller.ReadTrial(directory) != null)
             throw new InvalidOperationException("توجد تجربة سابقة تنتظر الاستعادة.");
@@ -60,6 +58,7 @@ public static class StarTruckerTrial
 
         using (var project = new ProjectStore(projectDirectory))
         {
+            PackageInstaller.RequireNoPendingRecovery(project, cancellation);
             if (ConfirmDestination(project, preview) != target)
                 throw new InvalidOperationException("تغيّرت وجهة التجربة بعد الموافقة.");
             RequireClosed(target);
@@ -83,108 +82,15 @@ public static class StarTruckerTrial
         }
         finally
         {
-            if (PackageInstaller.ReadTrial(directory) is { } receipt)
-            {
-                sawGame = await WaitForExit(target, ReadLaunchDeadline(directory), progress, CancellationToken.None);
-                progress?.Report("جارٍ استعادة ملفات اللعبة الأصلية");
-                PackageInstaller.RestoreTrial(directory, receipt, () => RequireClosed(target));
-                File.Delete(launchRecord);
-            }
+            sawGame = await trial.Finish(directory, "Star Trucker", progress);
         }
         if (!sawGame)
             throw new InvalidOperationException("لم يبدأ Star Trucker ضمن مهلة التشغيل. استُعيدت الملفات الأصلية.");
         return build;
     }
 
-    public static async Task RecoverPending(IProgress<string>? progress, CancellationToken cancellation)
-    {
-        if (!Directory.Exists(Journals)) return;
-        Identity.RequireNoLinks(Journals);
-        foreach (string directory in Directory.EnumerateDirectories(Journals))
-        {
-            cancellation.ThrowIfCancellationRequested();
-            if (!File.Exists(Path.Combine(directory, "receipt.json"))) continue;
-            FileStream journal;
-            try { journal = LockJournal(directory); }
-            catch (IOException error) when ((error.HResult & 0xFFFF) is 32 or 33) { continue; }
-            using (journal)
-            {
-                try
-                {
-                    var receipt = PackageInstaller.ReadTrial(directory);
-                    if (receipt == null) continue;
-                    if (!StringComparer.OrdinalIgnoreCase.Equals(JournalFor(receipt.Destination), directory))
-                        throw new InvalidDataException("وجهة إيصال التجربة غير مطابقة.");
-                    progress?.Report("Locara يتابع استعادة تجربة Star Trucker السابقة");
-                    await WaitForExit(receipt.Destination, ReadLaunchDeadline(directory), progress, cancellation);
-                    cancellation.ThrowIfCancellationRequested();
-                    PackageInstaller.RestoreTrial(directory, receipt, () => RequireClosed(receipt.Destination));
-                    File.Delete(Path.Combine(directory, "launch.json"));
-                    progress?.Report("استُعيدت ملفات Star Trucker الأصلية بعد التجربة السابقة.");
-                }
-                catch (Exception error) when (error is IOException or InvalidOperationException
-                    or InvalidDataException or UnauthorizedAccessException or JsonException)
-                {
-                    progress?.Report("تحتاج تجربة Star Trucker إلى مراجعة\n" + error.Message + "\n" + directory);
-                }
-            }
-        }
-    }
-
-    private static string JournalFor(string target) => Path.Combine(Journals, Identity.Hash(
-        Encoding.UTF8.GetBytes(Path.TrimEndingDirectorySeparator(Path.GetFullPath(target)).ToUpperInvariant())));
-
-    private static FileStream LockJournal(string directory)
-    {
-        string path = Path.Combine(directory, "trial.lock");
-        Identity.RequireNoLinks(path);
-        Directory.CreateDirectory(directory);
-        return File.Open(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-    }
-
-    private static DateTimeOffset ReadLaunchDeadline(string directory)
-    {
-        string path = Path.Combine(directory, "launch.json");
-        Identity.RequireNoLinks(path);
-        return File.Exists(path) ? JsonSerializer.Deserialize<DateTimeOffset>(File.ReadAllText(path)) : DateTimeOffset.MinValue;
-    }
-
-    private static async Task<bool> WaitForExit(string target, DateTimeOffset deadline,
-        IProgress<string>? progress, CancellationToken cancellation)
-    {
-        bool observed = false;
-        DateTimeOffset? firstAbsent = null;
-        while (true)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            DateTimeOffset now = DateTimeOffset.UtcNow;
-            using Process? running = FindRunning(target);
-            if (running != null)
-            {
-                if (!observed) progress?.Report("التجربة قيد التشغيل. أغلق Star Trucker لاستعادة الملفات.");
-                observed = true;
-                firstAbsent = null;
-                try
-                {
-                    // Block on the OS process handle instead of polling Process.MainModule (EnumProcessModulesEx) while playing.
-                    await running.WaitForExitAsync(cancellation);
-                }
-                catch (Exception error) when (error is Win32Exception or InvalidOperationException)
-                {
-                    await Task.Delay(ExitGracePollInterval, cancellation);
-                }
-                continue;
-            }
-            if (observed)
-            {
-                firstAbsent ??= now;
-                if (now - firstAbsent >= TimeSpan.FromSeconds(2)) return true;
-                await Task.Delay(ExitGracePollInterval, cancellation);
-            }
-            else if (now >= deadline) return false;
-            else await Task.Delay(StartupPollInterval, cancellation);
-        }
-    }
+    public static Task RecoverPending(IProgress<string>? progress, CancellationToken cancellation) =>
+        Journal.RecoverPending(progress, cancellation);
 
     private static void RequireClosed(string target)
     {

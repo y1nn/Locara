@@ -231,11 +231,6 @@ public partial class MainWindow
         WorldBriefText.Focus();
     }
 
-    private void OpenLoreSubTabClick(object sender, MouseButtonEventArgs e)
-    {
-        BotTabLore.IsChecked = true;
-    }
-
     private async Task ReloadLoreAndGlossariesAsync()
     {
         if (projectPath is not { } path) return;
@@ -464,8 +459,6 @@ public partial class MainWindow
         PersistProfilesFile();
     }
 
-    private void SaveBudgetSettingsClick(object sender, RoutedEventArgs e) => SaveBudgetSettings();
-
     private bool SaveBudgetSettings()
     {
         if (UnlimitedBudget.IsChecked != true)
@@ -477,7 +470,7 @@ public partial class MainWindow
                 return false;
             }
         }
-        PersistProfilesFile();
+        if (!PersistProfilesFile()) return false;
         UpdateBudgetCapBadge();
         Status.Text = UnlimitedBudget.IsChecked == true
             ? "حُفظ إعداد الميزانية: بلا سقف."

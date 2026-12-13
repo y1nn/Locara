@@ -241,6 +241,16 @@ public sealed class BotPipelineHardeningTests
         Assert.Equal("Exit", Assert.Single(team.Notes(plan)).Source);
     }
 
+    private sealed class ScoutProgress : IProgress<TeamProgress>
+    {
+        public AgentActivity? Latest { get; private set; }
+
+        public void Report(TeamProgress value)
+        {
+            if (value.Activity is { WorkerId: 0 } scout) Latest = scout;
+        }
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.ServiceUnavailable, false, 3)]
     [InlineData(HttpStatusCode.Unauthorized, true, 1)]
@@ -273,7 +283,10 @@ public sealed class BotPipelineHardeningTests
         }
         else
         {
-            var result = await team.Run(plan, Options, null, send: Send);
+            var progress = new ScoutProgress();
+            var result = await team.Run(plan, Options, progress, send: Send);
+            Assert.Equal(TranslationTeam.ScoutFallbackStage, progress.Latest?.Stage);
+            Assert.Contains("تلقائياً", progress.Latest?.Detail);
             Assert.Equal(12, result.Saved);
             Assert.Equal(project.WorldBrief, team.WorldBrief(plan));
         }

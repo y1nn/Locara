@@ -106,6 +106,17 @@ public partial class MainWindow
     private bool updatingFileSelection;
     private bool updatingFiles;
     private List<ScannedFileRow> currentScannedFiles = [];
+    private UnrealAesScanNotice currentUnrealAesNotice = new(0, 0, []);
+
+    private void FocusUnrealAesKeyClick(object sender, RoutedEventArgs e)
+    {
+        if (SourceAdvancedExpander != null) SourceAdvancedExpander.IsExpanded = true;
+        if (UnrealAesKey != null)
+        {
+            UnrealAesKey.Focus();
+            UnrealAesKey.SelectAll();
+        }
+    }
 
     private void FilterScannedFilesChanged(object sender, RoutedEventArgs e)
     {
@@ -156,6 +167,7 @@ public partial class MainWindow
         if (projectPath == null)
         {
             currentScannedFiles = [];
+            currentUnrealAesNotice = new(0, 0, []);
             ScannedFilesGrid.ItemsSource = null;
             UpdateFilesSummaryAndGuards();
             UpdateSelectedFilePreview(null);
@@ -166,15 +178,17 @@ public partial class MainWindow
         int request = ++filesRefreshRequest;
         try
         {
-            var summaries = await Task.Run(() =>
+            var data = await Task.Run(() =>
             {
                 using var store = new ProjectStore(path);
-                return new ProjectService(store).ScannedFiles();
+                var service = new ProjectService(store);
+                return (Summaries: service.ScannedFiles(), AesNotice: service.GetUnrealAesScanNotice());
             });
             if (!IsLoaded || request != filesRefreshRequest || projectPath != path) return;
 
             string? previousSelected = (ScannedFilesGrid.SelectedItem as ScannedFileRow)?.Path;
-            currentScannedFiles = summaries.Select(s => new ScannedFileRow(s)).ToList();
+            currentUnrealAesNotice = data.AesNotice;
+            currentScannedFiles = data.Summaries.Select(s => new ScannedFileRow(s)).ToList();
             ApplyScannedFilesFilter(previousSelected);
             UpdateFilesSummaryAndGuards();
         }
@@ -185,10 +199,59 @@ public partial class MainWindow
         }
     }
 
+    private void UpdateUnrealAesBanner()
+    {
+        if (UnrealAesAlertBanner == null) return;
+        if (!currentUnrealAesNotice.HasIssues)
+        {
+            UnrealAesAlertBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        UnrealAesAlertBanner.Visibility = Visibility.Visible;
+        int total = currentUnrealAesNotice.TotalEncryptedPakCount;
+        int missing = currentUnrealAesNotice.MissingKeyPakCount;
+        int invalid = currentUnrealAesNotice.InvalidKeyPakCount;
+        string sampleSuffix = currentUnrealAesNotice.SamplePaths.Count == 0
+            ? ""
+            : " (" + string.Join("، ", currentUnrealAesNotice.SamplePaths)
+                + (total > currentUnrealAesNotice.SamplePaths.Count ? "…" : "") + ")";
+
+        if (invalid > 0 && missing == 0)
+        {
+            UnrealAesAlertTitle.Text = $"مفتاح Unreal AES غير مطابق لـ {invalid:N0} حزمة (.pak)";
+            UnrealAesAlertDetail.Text = $"تعذّر فك فهرس الحزم بالمفتاح المُدخل{sampleSuffix}. تحقق من مفتاح AES-256 (64 حرف Hex بصيغة 0x... أو 44 حرف Base64) ثم أعد «فحص الملفات».";
+        }
+        else if (missing > 0 && invalid == 0)
+        {
+            UnrealAesAlertTitle.Text = $"نصوص اللعبة داخل {missing:N0} حزمة Unreal (.pak) مشفّرة بمفتاح AES-256";
+            UnrealAesAlertDetail.Text = $"لا يستطيع Locara استخراج أو كسر التشفير تلقائياً{sampleSuffix}. إذا كان لديك مفتاح AES-256 الرسمي للعبة فأدخله في حقل «مفتاح Unreal AES» أعلاه ثم اضغط «فحص الملفات».";
+        }
+        else
+        {
+            UnrealAesAlertTitle.Text = $"تعذّر قراءة {total:N0} حزمة Unreal (.pak) بسبب التشفير (AES-256)";
+            UnrealAesAlertDetail.Text = $"توجد حزم بدون مفتاح ({missing:N0}) وحزم بمفتاح غير مطابق ({invalid:N0}){sampleSuffix}. أدخل المفتاح الصحيح في حقل «مفتاح Unreal AES» أعلاه ثم أعد «فحص الملفات».";
+        }
+
+        if (FocusUnrealAesKeyBtn != null)
+            FocusUnrealAesKeyBtn.Content = invalid > 0 ? "تعديل مفتاح AES" : "إدخال مفتاح AES";
+    }
+
     private void UpdateFilesSummaryAndGuards()
     {
+        UpdateUnrealAesBanner();
         if (currentScannedFiles.Count == 0)
         {
+            if (currentUnrealAesNotice.HasIssues)
+            {
+                FilesSelectionSummary.Text = $"تعذّر فتح {currentUnrealAesNotice.TotalEncryptedPakCount:N0} حزمة Unreal (.pak) لعدم توفّر مفتاح AES-256 مطابق.";
+                FilesGuardBanner.Visibility = Visibility.Collapsed;
+                TranslationFilesGuardText.Text = $"تنبيه: توجد {currentUnrealAesNotice.TotalEncryptedPakCount:N0} حزمة Unreal (.pak) مشفّرة بمفتاح AES-256 وتحتاج مفتاحاً صالحاً قبل الفحص.";
+                if (NavFiles != null) NavFiles.Tag = "!";
+                if (ContinueToBotsBtn != null) ContinueToBotsBtn.Visibility = Visibility.Collapsed;
+                UpdateHeaderPrimaryVisibility();
+                return;
+            }
             FilesSelectionSummary.Text = "لا توجد ملفات مفحوصة بعد — اضغط «افحص ملفات اللعبة» لاستعراض الملفات ومعاينة نصوصها.";
             FilesGuardBanner.Visibility = Visibility.Collapsed;
             TranslationFilesGuardText.Text = "";
@@ -224,10 +287,20 @@ public partial class MainWindow
         UpdateHeaderPrimaryVisibility();
         if (includedFiles == 0 && excludedFiles > 0)
         {
-            FilesGuardTitle.Text = $"استُبعدت جميع الملفات المكتشفة ({excludedFiles:N0} ملف تقني/مختلط) لحماية رصيدك";
-            FilesGuardTitle.SetResourceReference(TextBlock.ForegroundProperty, "WarningFg");
-            FilesGuardDetail.Text = "شغّل «تحليل ذكي (AI Scout)» أو عاين العينات أدناه وفعّل النصوص البشرية فقط.";
-            TranslationFilesGuardText.Text = $"تنبيه: لا توجد ملفات مفعّلة للترجمة حالياً ({excludedFiles:N0} ملف مستبعد).";
+            if (currentUnrealAesNotice.HasIssues)
+            {
+                FilesGuardTitle.Text = $"النصوص داخل حزم Unreal مشفّرة ({currentUnrealAesNotice.TotalEncryptedPakCount:N0} حزمة .pak بمفتاح AES-256) والملفات الظاهرة تقنية فقط";
+                FilesGuardTitle.SetResourceReference(TextBlock.ForegroundProperty, "WarningFg");
+                FilesGuardDetail.Text = $"استُبعد {excludedFiles:N0} ملف تقني لحماية رصيدك؛ لفحص نصوص اللعبة أدخل مفتاح AES في «إعدادات المصدر والاستخراج» أعلاه ثم أعد الفحص.";
+                TranslationFilesGuardText.Text = $"تنبيه: حزم اللعبة (.pak) مشفّرة بمفتاح AES-256 ولا توجد ملفات نصوص بشرية مفعّلة ({excludedFiles:N0} ملف تقني مستبعد).";
+            }
+            else
+            {
+                FilesGuardTitle.Text = $"استُبعدت جميع الملفات المكتشفة ({excludedFiles:N0} ملف تقني/مختلط) لحماية رصيدك";
+                FilesGuardTitle.SetResourceReference(TextBlock.ForegroundProperty, "WarningFg");
+                FilesGuardDetail.Text = "شغّل «تحليل ذكي (AI Scout)» أو عاين العينات أدناه وفعّل النصوص البشرية فقط.";
+                TranslationFilesGuardText.Text = $"تنبيه: لا توجد ملفات مفعّلة للترجمة حالياً ({excludedFiles:N0} ملف مستبعد).";
+            }
         }
         else if (flaggedIncluded > 0 || technicalExcluded > 0 || mixedExcluded > 0 || auxiliaryExcluded > 0 || secondaryExcluded > 0 || hasPotOnlyWithSiblingPo)
         {

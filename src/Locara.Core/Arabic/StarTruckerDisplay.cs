@@ -285,13 +285,4 @@ public static partial class StarTruckerDisplay
         return ms.ToArray();
     }
 
-    private static byte[] ReadResource(string name)
-    {
-        using var resource = typeof(StarTruckerDisplay).Assembly.GetManifestResourceStream(name)
-            ?? throw new InvalidOperationException("ملفات الخط العربي مفقودة من إصدار Locara.");
-        var bytes = new byte[checked((int)resource.Length)];
-        resource.ReadExactly(bytes);
-        return bytes;
-    }
-
 }

@@ -407,11 +407,16 @@ public sealed class ProjectStore : IDisposable
                 {
                     Execute("INSERT OR IGNORE INTO sources(path,scope) VALUES($p,$scope)", ("$p", source), ("$scope", Guid.NewGuid().ToString("N")));
                     Set(ProjectSettings.TargetLanguageSlotKey, "");
+                    // Keep a legacy project-wide key with its original source on the first switch.
+                    if (old.Length > 0 && Get(ProjectSettings.UnrealAesKeySetting) is { Length: > 0 } legacyKey)
+                        new ProjectSettings(this).UnrealAesKey = legacyKey;
                 }
                 Set("source_scope", Query("SELECT scope FROM sources WHERE path=$p", r => r.GetString(0), ("$p", source)).Single());
                 Set("source", source);
                 if (workflowOrigin != null) Set("renpy-origin-for:" + source, workflowOrigin);
                 Set("scanned_source", "");
+                Set("scan_errors", "[]");
+                Set("scan_advisories", "[]");
                 Set("scan_version", Guid.NewGuid().ToString("N"));
                 Execute("UPDATE files SET active=0 WHERE active=1; UPDATE units SET active=0,revision=revision+1 WHERE active IN (1,2)");
             }
@@ -419,11 +424,13 @@ public sealed class ProjectStore : IDisposable
         }
         catch { Execute("ROLLBACK"); throw; }
     }
-    internal void Execute(string sql, params (string Key, object? Value)[] values)
+    internal void Execute(string sql, params (string Key, object? Value)[] values) => ExecuteChanges(sql, values);
+
+    private int ExecuteChanges(string sql, params (string Key, object? Value)[] values)
     {
         using var cmd = connection.CreateCommand(); cmd.CommandText = sql;
         foreach (var (key, value) in values) cmd.Parameters.AddWithValue(key, value ?? DBNull.Value);
-        cmd.ExecuteNonQuery();
+        return cmd.ExecuteNonQuery();
     }
     internal List<T> Query<T>(string sql, Func<SqliteDataReader, T> map, params (string Key, object? Value)[] values)
     {
@@ -582,6 +589,32 @@ public sealed class ProjectStore : IDisposable
             ORDER BY selected.key
             """, ReadUnit, ("$ids", idsJson));
     }
+
+    // Only keep candidate IDs in the runner. The reader stops at the requested window,
+    // including when most rows are outside the chosen categories.
+    internal List<Unit> ReadPendingCategory(ContentCategory mask, string engine, int limit)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT id,path,locator,source,target,context,status,warning,revision,imported
+            FROM units WHERE active=1 AND status='pending' ORDER BY path,locator
+            """;
+        using var reader = cmd.ExecuteReader();
+        var result = new List<Unit>();
+        while (reader.Read())
+        {
+            var unit = ReadUnit(reader);
+            if ((ContentCategoryClassifier.ClassifyUnit(unit, engine) & mask) == 0) continue;
+            result.Add(unit);
+            if (result.Count == limit) break;
+        }
+        return result;
+    }
+
+    // data_version observes other connections, total_changes also covers this connection.
+    internal (long External, long Local) ChangeStamp() =>
+        Query("SELECT data_version,total_changes() FROM pragma_data_version",
+            row => (row.GetInt64(0), row.GetInt64(1))).Single();
 
     public List<string> FilteredUnitIds(
         string search = "",
@@ -788,18 +821,25 @@ public sealed class ProjectStore : IDisposable
         Execute("BEGIN IMMEDIATE");
         try
         {
-            foreach (var (unit, target) in matches)
+            string engine = Get("scanned_engine");
+            foreach (var batch in matches.Chunk(1024))
             {
-                var current = UnitsById(unit.Id);
-                if (current == null || current.Status != "pending" || current.Source != unit.Source)
-                    continue;
-                current.Target = target;
-                try
+                var currentRows = UnitsByExactIds(batch.Select(item => item.Unit.Id).ToArray())
+                    .ToDictionary(row => row.Id, StringComparer.Ordinal);
+                foreach (var (unit, target) in batch)
                 {
-                    commitCallbacks.Add(WriteEdit(current, approve, pendingOnly: true));
-                    applied.Add(current);
+                    if (!currentRows.TryGetValue(unit.Id, out var current) ||
+                        current.Status != "pending" || current.Source != unit.Source)
+                        continue;
+                    current.Target = target;
+                    try
+                    {
+                        commitCallbacks.Add(WriteEdit(current, approve, pendingOnly: true, engine));
+                        currentRows.Remove(unit.Id);
+                        applied.Add(current);
+                    }
+                    catch (EditConflictException) { }
                 }
-                catch (EditConflictException) { }
             }
             Execute("COMMIT");
             foreach (var cb in commitCallbacks) cb();
@@ -818,7 +858,8 @@ public sealed class ProjectStore : IDisposable
         Execute("BEGIN IMMEDIATE");
         try
         {
-            var updates = edits.Select(edit => WriteEdit(edit.Unit, edit.Approve, false)).ToList();
+            string engine = Get("scanned_engine");
+            var updates = edits.Select(edit => WriteEdit(edit.Unit, edit.Approve, false, engine)).ToList();
             Execute("COMMIT");
             foreach (var update in updates) update();
         }
@@ -851,19 +892,20 @@ public sealed class ProjectStore : IDisposable
         catch { Execute("ROLLBACK"); throw; }
     }
 
-    internal void Save(Unit unit, bool approve, bool pendingOnly) => WriteEdit(unit, approve, pendingOnly)();
+    internal void Save(Unit unit, bool approve, bool pendingOnly, string? engine = null) =>
+        WriteEdit(unit, approve, pendingOnly, engine ?? Get("scanned_engine"))();
 
-    private Action WriteEdit(Unit unit, bool approve, bool pendingOnly)
+    private Action WriteEdit(Unit unit, bool approve, bool pendingOnly, string engine)
     {
-        string warning = Tokens.Validate(unit.Source, unit.Target, Get("scanned_engine"));
+        string warning = Tokens.Validate(unit.Source, unit.Target, engine);
         bool blankAllowed = string.IsNullOrWhiteSpace(unit.Source) && unit.Target == unit.Source;
         if (approve && (warning.Length > 0 || (string.IsNullOrWhiteSpace(unit.Target) && !blankAllowed))) throw new InvalidDataException("تعذّر الاعتماد. " + warning);
         string status = approve ? "approved" : (string.IsNullOrWhiteSpace(unit.Target) && !blankAllowed) ? "pending" : "translated";
-        Execute("""
+        int changed = ExecuteChanges("""
             UPDATE units SET target=$t,status=$s,warning=$w,revision=revision+1
             WHERE id=$i AND revision=$rev AND source=$o AND active=1 AND ($pending=0 OR status='pending')
             """, ("$t", unit.Target), ("$s", status), ("$w", warning), ("$i", unit.Id), ("$rev", unit.Revision), ("$o", unit.Source), ("$pending", pendingOnly));
-        if (Query("SELECT changes()", r => r.GetInt32(0))[0] != 1)
+        if (changed != 1)
             throw new EditConflictException(unit, UnitsById(unit.Id));
         return () => { unit.Revision++; unit.Status = status; unit.Warning = warning; };
     }
@@ -1024,7 +1066,9 @@ public sealed class ProjectStore : IDisposable
 
     public void ClearUsageLedger() => Execute("DELETE FROM usage_ledger");
 
-    public void Backup(string destination)
+    public void Backup(string destination) => Backup(destination, includeSecrets: false);
+
+    public void Backup(string destination, bool includeSecrets)
     {
         destination = Path.GetFullPath(destination);
         EnsureSource(destination, Info.Source.Length > 0 ? Info.Source : DirectoryPath);
@@ -1040,6 +1084,19 @@ public sealed class ProjectStore : IDisposable
                 copy.Open();
                 connection.BackupDatabase(copy);
                 using var check = copy.CreateCommand();
+                if (!includeSecrets)
+                {
+                    check.CommandText = """
+                        PRAGMA secure_delete=ON;
+                        DELETE FROM settings WHERE key=$key OR key GLOB $scoped;
+                        VACUUM;
+                        PRAGMA wal_checkpoint(TRUNCATE);
+                        """;
+                    check.Parameters.AddWithValue("$key", ProjectSettings.UnrealAesKeySetting);
+                    check.Parameters.AddWithValue("$scoped", ProjectSettings.UnrealAesKeySetting + ":*");
+                    check.ExecuteNonQuery();
+                    check.Parameters.Clear();
+                }
                 check.CommandText = "PRAGMA quick_check";
                 if ((string?)check.ExecuteScalar() != "ok") throw new InvalidDataException("تعذّر التحقق من نسخة المشروع.");
             }

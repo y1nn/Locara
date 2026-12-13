@@ -2,6 +2,15 @@ using System.Text.Json;
 
 namespace Locara.Core;
 
+public sealed record UnrealAesScanNotice(
+    int MissingKeyPakCount,
+    int InvalidKeyPakCount,
+    IReadOnlyList<string> SamplePaths)
+{
+    public int TotalEncryptedPakCount => MissingKeyPakCount + InvalidKeyPakCount;
+    public bool HasIssues => TotalEncryptedPakCount > 0;
+}
+
 public sealed partial class ProjectService
 {
     /// <summary>
@@ -14,6 +23,42 @@ public sealed partial class ProjectService
     /// <summary>Resolves the physical disk path of a resource entry for folder sources and standalone single-file sources.</summary>
     internal static string ResolveDiskPath(string sourcePath, string entryPath) =>
         Directory.Exists(sourcePath) ? Path.Combine(sourcePath, entryPath) : sourcePath;
+
+    private static string UnitScope(string scope, string path) => scope.Length == 0 ? path : scope + "\n" + path;
+
+    private HashSet<string> ReadEditedPaths(string scope, CancellationToken cancellation)
+    {
+        // The resource key includes the selected package, but only the unit ID also includes the source.
+        // Active rows belong to the current source. Check historical edits before reusing them after a switch.
+        bool multipleSources = HasMultipleSources();
+        var paths = store.Query(
+            "SELECT DISTINCT path FROM units WHERE (target<>'' OR status<>'pending') AND ($all OR active IN (1,2))",
+            r => r.GetString(0), ("$all", !multipleSources)).ToHashSet(StringComparer.Ordinal);
+        if (!multipleSources) return paths;
+
+        // A previous source can have many translated rows. Page through them by rowid instead of
+        // retaining all their paths, IDs and locators in memory for the duration of this scan.
+        const int pageSize = 2048;
+        long cursor = 0;
+        while (true)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var page = store.Query("""
+                SELECT rowid,path,id,locator FROM units NOT INDEXED
+                WHERE rowid>$cursor AND active=0 AND (target<>'' OR status<>'pending')
+                ORDER BY rowid LIMIT $limit
+                """, r => (Row: r.GetInt64(0), Path: r.GetString(1), Id: r.GetString(2), Locator: r.GetString(3)),
+                ("$cursor", cursor), ("$limit", pageSize));
+            foreach (var row in page)
+            {
+                if (!paths.Contains(row.Path) && row.Id == Identity.UnitId(UnitScope(scope, row.Path), row.Locator))
+                    paths.Add(row.Path);
+            }
+            if (page.Count < pageSize) break;
+            cursor = page[^1].Row;
+        }
+        return paths;
+    }
 
     public ScanResult Scan(string? password = null, CancellationToken cancellation = default)
     {
@@ -38,9 +83,7 @@ public sealed partial class ProjectService
         var priorAdvisories = (sameSource ? settings.ReadScanAdvisories() : [])
             .ToLookup(item => item.Path, StringComparer.Ordinal);
         var fileSelection = settings.LoadFileSelection(input.Package);
-        var userEditedPaths = store.Query(
-            "SELECT DISTINCT path FROM units WHERE target<>'' OR status<>'pending'",
-            r => r.GetString(0)).ToHashSet(StringComparer.Ordinal);
+        var userEditedPaths = ReadEditedPaths(scope, cancellation);
         bool earlyHasPrimaryPathLocale = resources.Entries.Any(e =>
             !Engines.IsEngineInternalMetadata(e.Path)
             && Formats.For(e.Path) is { } f
@@ -49,24 +92,9 @@ public sealed partial class ProjectService
 
         var lazySkippedSecondary = new List<(string Path, string Hash, string FormatName, string Locale)>();
         var lazySkippedAuxiliary = new List<(string Path, string Hash, string FormatName)>();
-        var changes = new List<(string Path, string Hash, IFormatHandler Format, IReadOnlyList<TextSlot> Slots,
-            Dictionary<string, string>? LegacyLocators, string? BundleLocale)>();
-
-        var primaryCandidates = new List<(ResourceEntry Resource, IFormatHandler Format, string Path)>();
-        var auxiliaryCandidates = new List<(ResourceEntry Resource, IFormatHandler Format, string Path)>();
-        foreach (var resource in resources.Entries)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            var format = input.FormatFor(resource.Path);
-            if (format == null) continue;
-            string path = input.Key(resource.Path);
-            bool isPrimaryTrack = LocaleClassifier.IsDedicatedLocalizationResource(path, format.Name)
-                || LocaleClassifier.IsExplicitLocalizationDirectory(path)
-                || (fileSelection.TryGetValue(path, out bool explicitInc) && explicitInc)
-                || userEditedPaths.Contains(path);
-            if (isPrimaryTrack) primaryCandidates.Add((resource, format, path));
-            else auxiliaryCandidates.Add((resource, format, path));
-        }
+        var changes = new List<ScanChange>();
+        var (primaryCandidates, auxiliaryCandidates) = DiscoverScanCandidates(
+            input, resources, fileSelection, userEditedPaths, cancellation);
 
         void ProcessCandidate(ResourceEntry resource, IFormatHandler format, string path, bool allowLazyAuxiliary)
         {
@@ -123,7 +151,7 @@ public sealed partial class ProjectService
                         && oldFile.Format == "xml/xliff" ? StarTruckerCatalog.LegacyLocators(bytes!) : null;
                     string? bundleLocale = format is UnityBundleFormat && bytes != null
                         ? UnityBundleFormat.DetectStringTableLocale(bytes) : null;
-                    changes.Add((path, hash, format, slots, legacyLocators, bundleLocale));
+                    changes.Add(new(path, hash, format, slots, legacyLocators, bundleLocale));
                 }
                 else advisories.AddRange(priorAdvisories[path]);
                 seen.Add(path);
@@ -133,7 +161,7 @@ public sealed partial class ProjectService
                 or System.Xml.XmlException or YamlDotNet.Core.YamlException or ArgumentException
                 or ICSharpCode.SharpZipLib.Zip.ZipException or NotSupportedException)
             {
-                diagnostics.Add(new(path, error.Message));
+                diagnostics.Add(new(path, error.Message) { Code = UnrealPakCodec.GetDiagnosticCode(error) });
             }
         }
 
@@ -141,69 +169,56 @@ public sealed partial class ProjectService
         foreach (var item in primaryCandidates)
             ProcessCandidate(item.Resource, item.Format, item.Path, allowLazyAuxiliary: false);
 
-        var classifications = new Dictionary<string, FileClassification>(StringComparer.Ordinal);
-        bool earlyHasDedicatedLoc = false;
-        if (auxiliaryCandidates.Count > 0)
+        bool HasEnglishBundle() => changes.Any(c => LocaleClassifier.IsEnglishLocaleCode(c.BundleLocale))
+            || seen.Any(p => p.EndsWith(".bundle", StringComparison.OrdinalIgnoreCase)
+                && (p.Contains("(en)", StringComparison.OrdinalIgnoreCase)
+                    || p.Contains("english", StringComparison.OrdinalIgnoreCase)));
+
+        // Use the same threshold for lazy discovery and the final inclusion decision.
+        bool HasDedicatedLocalization(bool englishBundle, bool primaryLocale)
         {
-            int pass1DedicatedHuman = 0;
-            bool pass1HasEnglishBundle = changes.Any(c => LocaleClassifier.IsEnglishLocaleCode(c.BundleLocale))
-                || seen.Any(p => p.EndsWith(".bundle", StringComparison.OrdinalIgnoreCase)
-                    && (p.Contains("(en)", StringComparison.OrdinalIgnoreCase)
-                        || p.Contains("english", StringComparison.OrdinalIgnoreCase)));
-            var pass1ChangedPaths = new HashSet<string>(changes.Select(c => c.Path), StringComparer.Ordinal);
+            bool SecondaryPath(string path) => primaryLocale && LocaleClassifier.ExtractPathLocale(path) is { } loc
+                && !LocaleClassifier.IsEnglishLocaleCode(loc);
+
+            int humanCount = 0;
             foreach (var change in changes)
             {
+                cancellation.ThrowIfCancellationRequested();
                 if (!LocaleClassifier.IsDedicatedLocalizationResource(change.Path, change.Format.Name)) continue;
-                bool isSec = (change.Format is UnityBundleFormat && pass1HasEnglishBundle && change.BundleLocale != null && !LocaleClassifier.IsEnglishLocaleCode(change.BundleLocale))
-                    || (change.Format is not UnityBundleFormat && earlyHasPrimaryPathLocale && LocaleClassifier.ExtractPathLocale(change.Path) is { } loc && !LocaleClassifier.IsEnglishLocaleCode(loc));
-                if (isSec) continue;
-                var q = TextQualityClassifier.ClassifyFile(change.Path, change.Slots.Select(s => (s.Locator, s.Source)).ToArray(), change.Format.Name);
-                classifications[change.Path] = q;
-                if (q.Verdict == FileQualityVerdict.Translatable || change.Format is UnityI2Format or StarTruckerCatalog)
-                    pass1DedicatedHuman += q.HumanCount;
-                if (pass1DedicatedHuman >= DedicatedLocalizationMinHumanUnits) break;
+                bool secondary = change.Format is UnityBundleFormat
+                    ? englishBundle && change.BundleLocale != null && !LocaleClassifier.IsEnglishLocaleCode(change.BundleLocale)
+                    : SecondaryPath(change.Path);
+                if (secondary) continue;
+                if (change.Quality.Verdict == FileQualityVerdict.Translatable || change.Format is UnityI2Format or StarTruckerCatalog)
+                    humanCount += change.Quality.HumanCount;
+                if (humanCount >= DedicatedLocalizationMinHumanUnits) return true;
             }
-            if (pass1DedicatedHuman < DedicatedLocalizationMinHumanUnits)
+
+            var changedPaths = changes.Select(c => c.Path).ToHashSet(StringComparer.Ordinal);
+            foreach (var (path, info) in previous)
             {
-                foreach (var (prevPath, prevInfo) in previous)
-                {
-                    if (!seen.Contains(prevPath) || pass1ChangedPaths.Contains(prevPath)) continue;
-                    if (!LocaleClassifier.IsDedicatedLocalizationResource(prevPath, prevInfo.Format)) continue;
-                    bool isSec = prevInfo.Format != "unity-bundle"
-                        && earlyHasPrimaryPathLocale
-                        && LocaleClassifier.ExtractPathLocale(prevPath) is { } loc
-                        && !LocaleClassifier.IsEnglishLocaleCode(loc);
-                    if (isSec) continue;
-                    pass1DedicatedHuman += store.Query(
-                        "SELECT COUNT(*) FROM units WHERE path=$p AND active IN (1, 2)",
-                        r => r.GetInt32(0), ("$p", prevPath))[0];
-                    if (pass1DedicatedHuman >= DedicatedLocalizationMinHumanUnits) break;
-                }
+                cancellation.ThrowIfCancellationRequested();
+                if (!seen.Contains(path) || changedPaths.Contains(path)) continue;
+                if (!LocaleClassifier.IsDedicatedLocalizationResource(path, info.Format)) continue;
+                if (info.Format != "unity-bundle" && SecondaryPath(path)) continue;
+                humanCount += store.Query("SELECT COUNT(*) FROM units WHERE path=$p AND active IN (1, 2)",
+                    r => r.GetInt32(0), ("$p", path))[0];
+                if (humanCount >= DedicatedLocalizationMinHumanUnits) return true;
             }
-            earlyHasDedicatedLoc = pass1DedicatedHuman >= DedicatedLocalizationMinHumanUnits;
+            return false;
         }
+
+        bool earlyHasDedicatedLoc = auxiliaryCandidates.Count > 0
+            && HasDedicatedLocalization(HasEnglishBundle(), earlyHasPrimaryPathLocale);
 
         // Pass 2: Process remaining non-dedicated sidecar/script files
         foreach (var item in auxiliaryCandidates)
             ProcessCandidate(item.Resource, item.Format, item.Path, allowLazyAuxiliary: earlyHasDedicatedLoc);
 
-        if (input.FormatDiagnostics.Count > 0 && !seen.Any(p => p.EndsWith(".pak", StringComparison.OrdinalIgnoreCase)))
-        {
-            diagnostics.AddRange(input.FormatDiagnostics);
-        }
+        // Each candidate is probed independently. ClassifyScanErrors decides whether a failure blocks delivery.
+        diagnostics.AddRange(input.FormatDiagnostics);
         if (seen.Count == 0 && diagnostics.Count == 0)
-        {
-            var customArchives = profile.Name == "generic" ? FindProprietaryArchives(resources.Entries) : [];
-            string message = profile.Name switch
-            {
-                "unity" => "هذه لعبة Unity مجمّعة ولا تحتوي على ملفات نصوص مفتوحة؛ نصوصها محزومة داخل حزم ثنائية (.bundle / .assets مثل localization-string-tables-*.bundle) وتحتاج أداة فك حزم Unity أولاً. (تجاهل Locara ملفات محرك Unity الداخلية مثل RuntimeInitializeOnLoads.json تلقائياً لحماية اللعبة وتوفير رصيدك).",
-                "unreal" => "هذه لعبة Unreal Engine مجمّعة ولم يُعثر فيها على ملفات .locres أو جداول StringTable غير مشفّرة داخل حزم .pak (إذا كانت الحزم مشفّرة بمفتاح AES يمكنك إدخال المفتاح في الخيارات المتقدمة ثم إعادة الفحص).",
-                "gamemaker" => "هذه لعبة GameMaker ولم يُعثر فيها على نصوص بشرية قابلة للترجمة داخل data.win (مقطع STRG) ولا في ملفات خارجية مفتوحة (JSON/CSV/INI/PO/TOML/Lua). قد تكون نصوصها مضمّنة في الشيفرة أو مشفّرة.",
-                _ when customArchives.Count > 0 => $"لم يُعثر على ملفات ترجمة مفتوحة. يحتوي المجلد على حزم ثنائية مخصّصة ({string.Join("، ", customArchives)}) — يُرجّح أن اللعبة تستخدم محركاً خاصاً وتخزّن نصوصها داخل ملفات مجمّعة أو مشفّرة غير قياسية.",
-                _ => "لم يُعثر على موارد نصية مدعومة في المصدر المختار."
-            };
-            diagnostics.Add(new(input.Path, message));
-        }
+            diagnostics.Add(new(input.Path, EmptyScanMessage(profile.Name, resources.Entries)));
 
         cancellation.ThrowIfCancellationRequested();
         fileSelection = settings.LoadFileSelection(input.Package);
@@ -211,10 +226,7 @@ public sealed partial class ProjectService
 
         // Compute file & slot text-quality classifications outside the SQLite writer lock so large scans
         // do not block concurrent readers/writers during CPU-intensive classification.
-        bool hasEnglishBundle = changes.Any(c => LocaleClassifier.IsEnglishLocaleCode(c.BundleLocale))
-            || seen.Any(p => p.EndsWith(".bundle", StringComparison.OrdinalIgnoreCase)
-                && (p.Contains("(en)", StringComparison.OrdinalIgnoreCase)
-                    || p.Contains("english", StringComparison.OrdinalIgnoreCase)));
+        bool hasEnglishBundle = HasEnglishBundle();
         bool hasPrimaryPathLocale = seen.Any(p => LocaleClassifier.IsPrimaryLocaleSource(p));
         var sampleSourcesByPath = changes.ToDictionary(
             c => c.Path,
@@ -232,28 +244,16 @@ public sealed partial class ProjectService
         }
         var implicitEnglishLocDirs = FindImplicitEnglishLocalizationDirectories(seen, sampleSourcesByPath);
 
-        var changedPaths = new HashSet<string>(changes.Count, StringComparer.Ordinal);
-        int changedDedicatedHumanUnits = 0;
+        var policy = new ScanPolicy(fileSelection, userEditedPaths, hasEnglishBundle, hasPrimaryPathLocale,
+            HasDedicatedLocalization(hasEnglishBundle, hasPrimaryPathLocale), implicitEnglishLocDirs, sampleSourcesByPath);
+        var includedPaths = new HashSet<string>(StringComparer.Ordinal);
         var humanOnlyTechnicalByPath = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var exclusionAdvisories = new List<Diagnostic>();
         foreach (var change in changes)
         {
             cancellation.ThrowIfCancellationRequested();
-            changedPaths.Add(change.Path);
-            if (!classifications.TryGetValue(change.Path, out var quality))
-            {
-                quality = TextQualityClassifier.ClassifyFile(
-                    change.Path,
-                    change.Slots.Select(s => (s.Locator, s.Source)).ToArray(),
-                    change.Format.Name);
-                classifications[change.Path] = quality;
-            }
-            if (LocaleClassifier.IsDedicatedLocalizationResource(change.Path, change.Format.Name))
-            {
-                bool isSecondary = (change.Format is UnityBundleFormat && hasEnglishBundle && change.BundleLocale != null && !LocaleClassifier.IsEnglishLocaleCode(change.BundleLocale))
-                    || (change.Format is not UnityBundleFormat && hasPrimaryPathLocale && LocaleClassifier.ExtractPathLocale(change.Path) is { } loc && !LocaleClassifier.IsEnglishLocaleCode(loc));
-                if (!isSecondary && (quality.Verdict == FileQualityVerdict.Translatable || change.Format is UnityI2Format or StarTruckerCatalog))
-                    changedDedicatedHumanUnits += quality.HumanCount;
-            }
+            if (!policy.ShouldInclude(change, exclusionAdvisories)) continue;
+            includedPaths.Add(change.Path);
             if (fileSelectionModes.TryGetValue(change.Path, out string? preMode)
                 && string.Equals(preMode, "human", StringComparison.OrdinalIgnoreCase))
             {
@@ -280,34 +280,10 @@ public sealed partial class ProjectService
                 store.Execute("UPDATE files SET active=0 WHERE path=$p; UPDATE units SET active=0 WHERE path=$p", ("$p", path));
             }
 
-            int primaryDedicatedHumanUnits = changedDedicatedHumanUnits;
-            if (primaryDedicatedHumanUnits < DedicatedLocalizationMinHumanUnits)
-            {
-                foreach (var (prevPath, prevInfo) in previous)
-                {
-                    if (!seen.Contains(prevPath) || changedPaths.Contains(prevPath)) continue;
-                    if (!LocaleClassifier.IsDedicatedLocalizationResource(prevPath, prevInfo.Format)) continue;
-                    bool isSecondary = prevInfo.Format != "unity-bundle"
-                        && hasPrimaryPathLocale
-                        && LocaleClassifier.ExtractPathLocale(prevPath) is { } loc
-                        && !LocaleClassifier.IsEnglishLocaleCode(loc);
-                    if (isSecondary) continue;
-                    primaryDedicatedHumanUnits += store.Query(
-                        "SELECT COUNT(*) FROM units WHERE path=$p AND active IN (1, 2)",
-                        r => r.GetInt32(0), ("$p", prevPath))[0];
-                    if (primaryDedicatedHumanUnits >= DedicatedLocalizationMinHumanUnits) break;
-                }
-            }
-            bool hasPrimaryDedicatedLoc = primaryDedicatedHumanUnits >= DedicatedLocalizationMinHumanUnits;
-
             foreach (var lazy in lazySkippedSecondary)
             {
                 cancellation.ThrowIfCancellationRequested();
-                store.Execute("UPDATE units SET active=0 WHERE path=$p", ("$p", lazy.Path));
-                store.Execute("""
-                    INSERT INTO files(path,hash,format,snapshot) VALUES($p,$h,$f,X'')
-                    ON CONFLICT(path) DO UPDATE SET hash=$h,format=$f,snapshot=X'',active=1
-                    """, ("$p", lazy.Path), ("$h", LazySkippedHashPrefix + lazy.Hash), ("$f", lazy.FormatName));
+                RegisterScannedFile(lazy.Path, LazySkippedHashPrefix + lazy.Hash, lazy.FormatName);
                 advisories.Add(new(lazy.Path,
                     $"ملف لغة أخرى ({lazy.Locale}) — استُبعد تلقائياً للاكتفاء باللغة الإنجليزية وتوفير رصيدك؛ يمكنك تفعيله من تبويب «الملفات»."));
             }
@@ -315,11 +291,7 @@ public sealed partial class ProjectService
             foreach (var lazyAux in lazySkippedAuxiliary)
             {
                 cancellation.ThrowIfCancellationRequested();
-                store.Execute("UPDATE units SET active=0 WHERE path=$p", ("$p", lazyAux.Path));
-                store.Execute("""
-                    INSERT INTO files(path,hash,format,snapshot) VALUES($p,$h,$f,X'')
-                    ON CONFLICT(path) DO UPDATE SET hash=$h,format=$f,snapshot=X'',active=1
-                    """, ("$p", lazyAux.Path), ("$h", LazySkippedHashPrefix + lazyAux.Hash), ("$f", lazyAux.FormatName));
+                RegisterScannedFile(lazyAux.Path, LazySkippedHashPrefix + lazyAux.Hash, lazyAux.FormatName);
             }
             if (lazySkippedAuxiliary.Count > 0)
             {
@@ -327,133 +299,13 @@ public sealed partial class ProjectService
                     $"تم تخطي تحليل {lazySkippedAuxiliary.Count:N0} ملف بيانات/برمجة جانبي لتسريع الفحص وحماية رصيدك لوجود ملفات ترجمة رسمية؛ يمكنك تفعيل أي ملف منها من تبويب «الملفات»."));
             }
 
+            advisories.AddRange(exclusionAdvisories);
             foreach (var change in changes)
             {
                 cancellation.ThrowIfCancellationRequested();
-                store.Execute("UPDATE units SET active=0 WHERE path=$p", ("$p", change.Path));
-                store.Execute("""
-                    INSERT INTO files(path,hash,format,snapshot) VALUES($p,$h,$f,X'')
-                    ON CONFLICT(path) DO UPDATE SET hash=$h,format=$f,snapshot=X'',active=1
-                    """, ("$p", change.Path), ("$h", change.Hash), ("$f", change.Format.Name));
-                var previousUnits = store.Query("""
-                    SELECT id,path,locator,source,target,context,status,warning,revision,imported
-                    FROM units WHERE path=$p
-                    """, ProjectStore.ReadUnit, ("$p", change.Path)).ToDictionary(unit => unit.Id);
-
-                var quality = classifications[change.Path];
-                bool included;
-                string? pathLocale = LocaleClassifier.ExtractPathLocale(change.Path);
-                if (fileSelection.TryGetValue(change.Path, out bool explicitIncluded))
-                {
-                    included = explicitIncluded;
-                }
-                else if (previousUnits.Values.Any(u => u.Target.Length > 0 || u.Status != "pending"))
-                {
-                    included = true;
-                }
-                else if (change.Format is StarTruckerCatalog)
-                {
-                    included = true;
-                }
-                else if (change.Format is UnityBundleFormat && hasEnglishBundle
-                    && change.BundleLocale != null && !LocaleClassifier.IsEnglishLocaleCode(change.BundleLocale))
-                {
-                    included = false;
-                    advisories.Add(new(change.Path,
-                        $"حزمة لغة أخرى ({change.BundleLocale}) — استُبعدت تلقائياً للاكتفاء باللغة الإنجليزية وتوفير رصيدك؛ يمكنك تفعيلها من تبويب «الملفات»."));
-                }
-                else if (change.Format is not UnityBundleFormat
-                    && (hasPrimaryPathLocale || implicitEnglishLocDirs.Contains(GetNormalizedParentDirectory(change.Path)))
-                    && pathLocale != null && !LocaleClassifier.IsEnglishLocaleCode(pathLocale))
-                {
-                    included = false;
-                    advisories.Add(new(change.Path,
-                        $"ملف لغة أخرى ({pathLocale}) — استُبعد تلقائياً للاكتفاء باللغة الإنجليزية وتوفير رصيدك؛ يمكنك تفعيله من تبويب «الملفات»."));
-                }
-                else if (change.Format is not UnityBundleFormat
-                    && pathLocale == null
-                    && implicitEnglishLocDirs.Contains(GetNormalizedParentDirectory(change.Path))
-                    && sampleSourcesByPath.TryGetValue(change.Path, out var neutralSamples)
-                    && LooksLikeNonEnglishSample(neutralSamples))
-                {
-                    included = false;
-                    advisories.Add(new(change.Path,
-                        "ملف لغة أخرى (محتوى غير إنجليزي) — استُبعد تلقائياً للاكتفاء باللغة الإنجليزية وتوفير رصيدك؛ يمكنك تفعيله من تبويب «الملفات»."));
-                }
-                else if (quality.Verdict == FileQualityVerdict.Technical)
-                {
-                    included = false;
-                    if (change.Slots.Count > 0)
-                    {
-                        advisories.Add(new(change.Path,
-                            $"استُبعد تلقائياً كملف تقني/برمجي ({quality.Reason}) — يمكنك تفعيله من تبويب «الملفات» إذا أردت ترجمته."));
-                    }
-                }
-                else if (hasPrimaryDedicatedLoc
-                    && !LocaleClassifier.IsDedicatedLocalizationResource(change.Path, change.Format.Name)
-                    && !(LocaleClassifier.IsExplicitLocalizationDirectory(change.Path) && quality.Verdict == FileQualityVerdict.Translatable))
-                {
-                    included = false;
-                    if (change.Slots.Count > 0)
-                    {
-                        advisories.Add(new(change.Path,
-                            "ملف بيانات/إعدادات جانبي — توجد ملفات ترجمة رسمية مخصّصة في المشروع، لذا استُبعد تلقائياً لحماية اللعبة وتوفير رصيدك؛ يمكنك تفعيله من تبويب «الملفات»."));
-                    }
-                }
-                else if (quality.Verdict == FileQualityVerdict.Mixed)
-                {
-                    included = false;
-                    if (change.Slots.Count > 0)
-                    {
-                        advisories.Add(new(change.Path,
-                            $"استُبعد تلقائياً كملف مختلط ({quality.Reason}) — يمكنك معاينته وتفعيل نصوصه البشرية فقط من تبويب «الملفات»."));
-                    }
-                }
-                else
-                {
-                    included = true;
-                }
-
-                bool humanOnly = included
-                    && fileSelectionModes.TryGetValue(change.Path, out string? mode)
-                    && string.Equals(mode, "human", StringComparison.OrdinalIgnoreCase);
-                HashSet<string>? technicalLocators = humanOnly
-                    ? humanOnlyTechnicalByPath.GetValueOrDefault(change.Path)
-                    : null;
-                string unitScope = scope.Length == 0 ? change.Path : scope + "\n" + change.Path;
-                var matched = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var slot in change.Slots)
-                {
-                    cancellation.ThrowIfCancellationRequested();
-                    string id = Identity.UnitId(unitScope, slot.Locator);
-                    var oldUnit = previousUnits.GetValueOrDefault(id);
-                    if (oldUnit == null && change.LegacyLocators?.TryGetValue(slot.Locator, out string? legacy) == true)
-                    {
-                        oldUnit = previousUnits.GetValueOrDefault(Identity.UnitId(unitScope, legacy));
-                        if (oldUnit?.Source == slot.Source) oldUnit.Context = slot.Context;
-                        else oldUnit = null;
-                    }
-                    if (oldUnit != null) matched.Add(oldUnit.Id);
-                    bool ambiguous = change.Format is StarTruckerCatalog
-                        && slot.Locator.StartsWith("duplicate:", StringComparison.Ordinal)
-                        && previous.GetValueOrDefault(change.Path).Hash != change.Hash;
-                    int slotActive = !included
-                        ? 2
-                        : (!humanOnly
-                            || (oldUnit != null && (oldUnit.Target.Length > 0 || oldUnit.Status != "pending"))
-                            || technicalLocators == null
-                            || !technicalLocators.Contains(slot.Locator))
-                            ? 1
-                            : 2;
-                    StoreSlot(id, change.Path, slot, oldUnit, profile.Name, ambiguous, slotActive);
-                }
-                if (change.Format is StarTruckerCatalog && previous.ContainsKey(change.Path))
-                {
-                    int unmatched = previousUnits.Values.Count(unit => unit.Target.Length > 0 && !matched.Contains(unit.Id)
-                        && unit.Id == Identity.UnitId(unitScope, unit.Locator));
-                    if (unmatched > 0)
-                        advisories.Add(new(change.Path, $"احتُفظ بـ {unmatched} ترجمة في قاعدة المشروع لتعذّر مطابقة موضعها. استُبعدت من البناء."));
-                }
+                StoreScannedChange(change, scope, profile.Name, previous.GetValueOrDefault(change.Path).Hash,
+                    includedPaths.Contains(change.Path), humanOnlyTechnicalByPath.GetValueOrDefault(change.Path),
+                    advisories, cancellation);
             }
 
             if (Directory.Exists(source) && diagnostics.Count == 0 && settings.SelectedPackageRaw.Length == 0)
@@ -491,6 +343,43 @@ public sealed partial class ProjectService
         diagnostics.AddRange(advisories);
         return new(seen.Count, count, diagnostics, input.Package);
     }
+
+    // Old scan records contain only Path and Message. Limit text matching to known legacy failures.
+    private static DiagnosticCode AesCode(Diagnostic diagnostic)
+    {
+        if (diagnostic.Code != DiagnosticCode.Unspecified) return diagnostic.Code;
+        string message = diagnostic.Message ?? "";
+        if (message.StartsWith("مفتاح تشفير Unreal AES غير مطابق", StringComparison.Ordinal))
+            return DiagnosticCode.UnrealAesInvalidKey;
+        if (message.StartsWith("حزمة Unreal مشفّرة بمفتاح AES", StringComparison.Ordinal)
+            || (message.StartsWith("الملف «", StringComparison.Ordinal)
+                && message.Contains("» داخل حزمة Unreal مشفّر بمفتاح AES", StringComparison.Ordinal)))
+            return DiagnosticCode.UnrealAesMissingKey;
+        return DiagnosticCode.Unspecified;
+    }
+
+    public static UnrealAesScanNotice AnalyzeUnrealAesDiagnostics(IEnumerable<Diagnostic>? diagnostics)
+    {
+        if (diagnostics == null) return new(0, 0, []);
+        var packages = new Dictionary<string, DiagnosticCode>(StringComparer.OrdinalIgnoreCase);
+        foreach (var diagnostic in diagnostics)
+        {
+            string path = (diagnostic.Path ?? "").Trim().Replace('\\', '/');
+            if (!path.EndsWith(".pak", StringComparison.OrdinalIgnoreCase)) continue;
+            var code = AesCode(diagnostic);
+            if (code == DiagnosticCode.UnrealAesInvalidKey) packages[path] = code;
+            else if (code == DiagnosticCode.UnrealAesMissingKey) packages.TryAdd(path, code);
+        }
+        int invalid = packages.Values.Count(code => code == DiagnosticCode.UnrealAesInvalidKey);
+        var samples = packages.Keys.Select(path => Path.GetFileName(path))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Take(3).ToArray();
+        return new(packages.Count - invalid, invalid, samples);
+    }
+
+    public UnrealAesScanNotice GetUnrealAesScanNotice() =>
+        settings.ScannedSource.Length == 0 || settings.ScannedSource != settings.Source
+            ? new(0, 0, [])
+            : AnalyzeUnrealAesDiagnostics(settings.ReadScanErrors());
 
     public (bool HasActivePot, List<string> SiblingPoPaths) GetGettextPoStatus()
     {
@@ -900,6 +789,60 @@ public sealed partial class ProjectService
 
     public DeploymentAdvice AnalyzeDeployment(string? password = null, CancellationToken cancellation = default) =>
         DeploymentAdvisor.Analyze(Capabilities(password, cancellation), ScannedFiles());
+
+    private void RegisterScannedFile(string path, string hash, string format)
+    {
+        store.Execute("UPDATE units SET active=0 WHERE path=$p", ("$p", path));
+        store.Execute("""
+            INSERT INTO files(path,hash,format,snapshot) VALUES($p,$h,$f,X'')
+            ON CONFLICT(path) DO UPDATE SET hash=$h,format=$f,snapshot=X'',active=1
+            """, ("$p", path), ("$h", hash), ("$f", format));
+    }
+
+    private void StoreScannedChange(ScanChange change, string scope, string engine, string? previousHash,
+        bool included, IReadOnlySet<string>? technicalLocators, List<Diagnostic> advisories, CancellationToken cancellation)
+    {
+        RegisterScannedFile(change.Path, change.Hash, change.Format.Name);
+        var previousUnits = store.Query("""
+            SELECT id,path,locator,source,target,context,status,warning,revision,imported
+            FROM units WHERE path=$p
+            """, ProjectStore.ReadUnit, ("$p", change.Path)).ToDictionary(unit => unit.Id);
+
+        string unitScope = UnitScope(scope, change.Path);
+        var matched = change.Format is StarTruckerCatalog && previousHash != null
+            ? new HashSet<string>(StringComparer.Ordinal) : null;
+        foreach (var slot in change.Slots)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string id = Identity.UnitId(unitScope, slot.Locator);
+            var oldUnit = previousUnits.GetValueOrDefault(id);
+            if (oldUnit == null && change.LegacyLocators?.TryGetValue(slot.Locator, out string? legacy) == true)
+            {
+                oldUnit = previousUnits.GetValueOrDefault(Identity.UnitId(unitScope, legacy));
+                if (oldUnit?.Source == slot.Source) oldUnit.Context = slot.Context;
+                else oldUnit = null;
+            }
+            if (oldUnit != null) matched?.Add(oldUnit.Id);
+            bool ambiguous = change.Format is StarTruckerCatalog
+                && slot.Locator.StartsWith("duplicate:", StringComparison.Ordinal)
+                && previousHash != change.Hash;
+            int slotActive = !included
+                ? 2
+                : ((oldUnit != null && (oldUnit.Target.Length > 0 || oldUnit.Status != "pending"))
+                    || technicalLocators == null
+                    || !technicalLocators.Contains(slot.Locator))
+                    ? 1
+                    : 2;
+            StoreSlot(id, change.Path, slot, oldUnit, engine, ambiguous, slotActive);
+        }
+        if (matched != null)
+        {
+            int unmatched = previousUnits.Values.Count(unit => unit.Target.Length > 0 && !matched.Contains(unit.Id)
+                && unit.Id == Identity.UnitId(unitScope, unit.Locator));
+            if (unmatched > 0)
+                advisories.Add(new(change.Path, $"احتُفظ بـ {unmatched} ترجمة في قاعدة المشروع لتعذّر مطابقة موضعها. استُبعدت من البناء."));
+        }
+    }
 
     private void StoreSlot(string id, string path, TextSlot slot, Unit? old, string engine, bool ambiguous = false, int active = 1)
     {

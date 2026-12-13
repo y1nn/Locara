@@ -145,7 +145,7 @@ public partial class MainWindow
     {
         if (loadingProfile || ProfileSelector.SelectedItem is not SavedProviderProfile selected) return;
         ApplyProfileToUi(selected);
-        PersistProfilesFile();
+        if (!PersistProfilesFile()) return;
         RefreshRoutingOptions();
         SchedulePreRunCostEstimate();
         Status.Text = $"تم التبديل إلى اتصال «{selected.Name}».";
@@ -181,25 +181,27 @@ public partial class MainWindow
             return;
         try
         {
-            try
-            {
-                var opts = new ProviderOptions(current.Provider, current.Model, "", current.BaseUrl, current.Region,
-                    CertificateSha256: current.CertificateSha256, JsonMode: current.JsonMode);
-                ProviderCredentials.Delete(opts, current.Id, deleteLegacy: false);
-            }
-            catch { }
-            savedProfiles.RemoveAll(p => p.Id == current.Id);
+            int index = savedProfiles.IndexOf(current);
+            savedProfiles.RemoveAt(index);
             activeProfileId = savedProfiles[0].Id;
-            PersistProfilesFile();
+            if (!PersistProfilesFile())
+            {
+                savedProfiles.Insert(index, current);
+                activeProfileId = current.Id;
+                return;
+            }
             BindProfileSelector();
             ApplyProfileToUi(ActiveProfile);
             RefreshRoutingOptions();
+            var opts = new ProviderOptions(current.Provider, current.Model, "", current.BaseUrl, current.Region,
+                CertificateSha256: current.CertificateSha256, JsonMode: current.JsonMode);
+            ProviderCredentials.Delete(opts, current.Id, deleteLegacy: false);
             Status.Text = $"تم حذف ملف الاتصال «{current.Name}».";
         }
         catch (Exception error) { Status.Text = error.Message; }
     }
 
-    private void PersistProfilesFile()
+    private bool PersistProfilesFile()
     {
         try
         {
@@ -208,8 +210,13 @@ public partial class MainWindow
             bool unlimited = UnlimitedBudget?.IsChecked != false;
             var file = new ProviderProfilesFile(activeProfileId, cBudget, rBudget, savedProfiles, unlimited);
             WriteProviderSetting(ProviderProfilesPath, JsonSerializer.Serialize(file));
+            return true;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Status.Text = "تعذّر حفظ ملفات الاتصال. قد تبقى بعض التغييرات في الجلسة الحالية فقط. " + error.Message;
+            return false;
+        }
     }
 
     private Dictionary<string, ProviderOptions> BuildProviderProfiles(ProviderOptions primary)
@@ -390,7 +397,7 @@ public partial class MainWindow
                 if (idx >= 0)
                 {
                     savedProfiles[idx] = savedProfiles[idx] with { CachedModels = models.ToArray() };
-                    PersistProfilesFile();
+                    if (!PersistProfilesFile()) return;
                     RefreshRoutingOptions();
                     SchedulePreRunCostEstimate();
                 }
@@ -456,7 +463,7 @@ public partial class MainWindow
             else savedProfiles.Add(updated);
 
             WriteProviderSetting(ProviderSettingsPath, JsonSerializer.Serialize(settings));
-            PersistProfilesFile();
+            if (!PersistProfilesFile()) return;
             BindProfileSelector();
             ProfileNameInput.Text = profileName;
             RefreshRoutingOptions();
@@ -541,10 +548,14 @@ public partial class MainWindow
                 using var store = new ProjectStore(openProjectPath);
                 new TranslationTeam(store).Settings = ReadInlineTeamSettings(reviewDrafts: false);
             }
-            catch { }
+            catch (Exception error)
+            {
+                Status.Text = "تعذّر حفظ إعدادات الفريق. " + error.Message;
+                return;
+            }
         }
 
-        PersistProfilesFile();
+        if (!PersistProfilesFile()) return;
         RefreshRoutingOptions();
         RefreshProviderSummary();
         SchedulePreRunCostEstimate();
@@ -583,7 +594,7 @@ public partial class MainWindow
                         Model = selectedModel,
                         CachedModels = models.ToArray()
                     };
-                    PersistProfilesFile();
+                    if (!PersistProfilesFile()) return;
                 }
 
                 RefreshRoutingOptions();
@@ -665,17 +676,7 @@ public partial class MainWindow
         await Translate(selection: rows);
     }
 
-    private async void TranslateSection(object sender, RoutedEventArgs e) => await Translate();
     private async void TranslateAll(object sender, RoutedEventArgs e) => await Translate(all: true);
-    private async void TranslateSample(object sender, RoutedEventArgs e)
-    {
-        if (Tabs.SelectedItem == TranslationPage)
-        {
-            await PreviewBotSampleCoreAsync();
-            return;
-        }
-        await Translate(maximumUnits: 3, all: TranslationMode?.SelectedValue as string != "editor-scope");
-    }
     private async void ResumeTranslation(object sender, RoutedEventArgs e) => await Translate(resume: true);
 
     private async Task Translate(IReadOnlyList<Unit>? selection = null, int? maximumUnits = null,
@@ -838,21 +839,6 @@ public partial class MainWindow
         catch (Exception error) { Status.Text = error.Message; }
     }
 
-    private void OpenGlossary(object sender, RoutedEventArgs e)
-    {
-        if (projectPath == null || !SaveEdits()) return;
-        ReloadTerms();
-        if (Rows.SelectedItem is Unit row)
-        {
-            TermSource.Text = row.Source;
-            TermTarget.Text = "";
-        }
-        SelectStage(TranslationPage);
-        BotTabLore.IsChecked = true;
-        TermSource.Focus();
-        TermSource.SelectAll();
-    }
-
     private void ReloadTerms()
     {
         if (projectPath == null) return;
@@ -903,13 +889,17 @@ public partial class MainWindow
         if (projectPath == null || !SaveEdits()) return;
         var dialog = new SaveFileDialog { Title = "حفظ نسخة مستقلة من المشروع", Filter = "Locara|*.locara", FileName = "Locara-backup.locara" };
         if (dialog.ShowDialog(this) != true) return;
-        string path = projectPath;
+        string path = projectPath, destination = dialog.FileName;
+        var choice = MessageBox.Show(this,
+            "هل تريد تضمين مفاتيح Unreal المحفوظة في النسخة؟ ستبقى قابلة للقراءة. اختر «لا» لإنشاء نسخة من دون المفاتيح. تحتفظ النسختان بالنصوص ومسارات المصدر.",
+            "خصوصية نسخة المشروع", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.No);
+        if (choice == MessageBoxResult.Cancel) return;
         await Run(async cancellation =>
         {
             await Task.Run(() =>
             {
                 using var store = new ProjectStore(path);
-                store.Backup(dialog.FileName);
+                store.Backup(destination, includeSecrets: choice == MessageBoxResult.Yes);
             }, cancellation);
             MessageBox.Show(this, $"افتح هذه النسخة من «فتح مشروع» عند الاستعادة.\n{dialog.FileName}", "نسخة المشروع");
         });

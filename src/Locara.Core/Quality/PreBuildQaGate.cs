@@ -30,6 +30,7 @@ public sealed record PreBuildQaReport(
     int ExcludedCategoryUnits = 0,
     IReadOnlyList<string>? LengthOverflowUnitIds = null)
 {
+    public int ApprovedInScope { get; init; } = ApprovedUnits;
     public bool HasBlockers => Level == QaReadinessLevel.Blocked;
 
     public bool HasWarnings =>
@@ -59,7 +60,7 @@ public sealed record PreBuildQaReport(
         if (Level == QaReadinessLevel.Ready)
         {
             if (ExcludedCategoryUnits > 0)
-                return $"جاهز للبناء — جميع أسطر الفئات المختارة معتمدة ({ApprovedUnits}/{Math.Max(0, TotalActiveUnits - ExcludedCategoryUnits)})، مع استثناء {ExcludedCategoryUnits} سطر خارج الفئات المحددة.";
+                return $"جاهز للبناء — جميع أسطر الفئات المختارة معتمدة ({ApprovedInScope}/{Math.Max(0, TotalActiveUnits - ExcludedCategoryUnits)})، مع استثناء {ExcludedCategoryUnits} سطر خارج الفئات المحددة.";
             return $"جاهز للبناء — جميع الأسطر النشطة معتمدة ({ApprovedUnits}/{TotalActiveUnits}) وخالية من الأخطاء والتنبيهات.";
         }
 
@@ -101,7 +102,7 @@ public static class PreBuildQaGate
         var lengthOverflowIds = new List<string>();
         var lengthWarnOnlyIds = new List<string>();
 
-        int approvedUnits = 0;
+        int approvedUnits = 0, approvedInScope = 0;
         int draftUnits = 0;
         int excludedCategoryUnits = 0;
 
@@ -124,6 +125,7 @@ public static class PreBuildQaGate
             else if (string.Equals(unit.Status, "approved", StringComparison.Ordinal))
             {
                 approvedUnits++;
+                if (inSelectedCategory) approvedInScope++;
             }
             else if (hasTarget && (string.Equals(unit.Status, "translated", StringComparison.Ordinal)
                 || string.Equals(unit.Status, "imported", StringComparison.Ordinal)))
@@ -241,7 +243,7 @@ public static class PreBuildQaGate
             GlossaryAudit: glossaryAudit,
             BlockingScanErrors: blockingScanErrors,
             ExcludedCategoryUnits: excludedCategoryUnits,
-            LengthOverflowUnitIds: lengthOverflowIds);
+            LengthOverflowUnitIds: lengthOverflowIds) { ApprovedInScope = approvedInScope };
     }
 
     private static string FormatDiagnostic(Diagnostic diagnostic)

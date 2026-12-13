@@ -32,39 +32,30 @@ public partial class MainWindow
         string path = projectPath;
         string password = ZipPassword?.Password ?? "";
         RefreshQaGate();
-        var result = await Task.Run(() =>
+        InstallationOverview result;
+        try
         {
-            InPlaceInstallInspection? inspection = null;
-            try
+            result = await Task.Run(() =>
             {
                 using var project = new ProjectStore(path);
-                var projSettings = new ProjectSettings(project);
-                string destination = "";
-                try { destination = PackageInstaller.ResolveInstallDestination(project); } catch { }
-                inspection = PackageInstaller.InspectInPlaceStatus(project);
-                string engine = projSettings.ScannedEngine;
-                var svc = new ProjectService(project);
-                var (hasActivePot, siblingPos) = svc.GetGettextPoStatus();
-                string savedPoTarget = projSettings.GettextPoTarget;
-                IReadOnlyList<TargetLanguageSlot> languageSlots = [TargetLanguageSlot.DefaultOriginal];
-                try { languageSlots = svc.DiscoverTargetLanguageSlots(password); } catch { }
-                string savedLanguageSlot = projSettings.TargetLanguageSlot;
-                var rtlInspection = engine.Equals("unity", StringComparison.OrdinalIgnoreCase)
-                    ? UnityClassicRtlPlugin.Inspect(project)
-                    : null;
-                bool includeRtlPlugin = projSettings.IncludeClassicUnityRtlPlugin;
-                bool gameMakerShape = projSettings.GameMakerShapeArabic;
-                return (Destination: destination, Inspection: (InPlaceInstallInspection?)inspection, Engine: engine, HasActivePot: hasActivePot, SiblingPos: siblingPos, SavedPoTarget: savedPoTarget, LanguageSlots: languageSlots, SavedLanguageSlot: savedLanguageSlot, RtlPlugin: rtlInspection, IncludeRtlPlugin: includeRtlPlugin, GameMakerShape: gameMakerShape, Error: (string?)null);
-            }
-            catch (Exception error)
-            {
-                return (Destination: "", Inspection: inspection, Engine: "", HasActivePot: false, SiblingPos: new List<string>(), SavedPoTarget: "", LanguageSlots: (IReadOnlyList<TargetLanguageSlot>)[TargetLanguageSlot.DefaultOriginal], SavedLanguageSlot: "", RtlPlugin: (UnityRtlPluginInspection?)null, IncludeRtlPlugin: false, GameMakerShape: false, Error: (string?)error.Message);
-            }
-        });
+                return InstallationOverview.Read(project, password);
+            });
+        }
+        catch (Exception error)
+        {
+            if (!IsLoaded || request != directInstallRefreshRequest || projectPath != path) return;
+            DirectInstallStatusTitle.Text = "تعذّر فحص حالة التثبيت";
+            DirectInstallStatusDetail.Text = error.Message;
+            DirectRestoreButton.Visibility = AcceptGameUpdateButton.Visibility = Visibility.Collapsed;
+            NavPackages.Tag = "تحقّق !";
+            return;
+        }
 
         if (!IsLoaded || request != directInstallRefreshRequest || projectPath != path) return;
-        var (destination, inspection, engine, hasActivePot, siblingPos, savedPoTarget, languageSlots, savedLanguageSlot, rtlPlugin, includeRtlPlugin, gameMakerShape, error) = result;
-        var state = inspection?.State;
+        var (destination, inspection, engine, hasActivePot, siblingPos, savedPoTarget, languageSlots,
+            savedLanguageSlot, rtlPlugin, includeRtlPlugin, gameMakerShape, warning) = result;
+        if (warning != null) Status.Text = warning;
+        var state = inspection.State;
         bool showUnityTmp = engine.Equals("unity", StringComparison.OrdinalIgnoreCase);
         ApplyGameMakerSettingsUi(engine, gameMakerShape);
         UnityTmpSettingsBorder.Visibility = showUnityTmp ? Visibility.Visible : Visibility.Collapsed;
@@ -73,23 +64,24 @@ public partial class MainWindow
         PopulateGettextPoTargetSelector(hasActivePot, siblingPos, savedPoTarget);
         if (NavPackages != null)
         {
-            NavPackages.Tag = inspection?.Health switch
+            NavPackages.Tag = inspection.Health switch
             {
-                InPlaceInstallHealth.RecoveryRequired => "استعادة !",
+                InPlaceInstallHealth.RecoveryRequired or InPlaceInstallHealth.DifferentDestination => "استعادة !",
                 InPlaceInstallHealth.ModifiedExternally => "تحديث !",
                 InPlaceInstallHealth.Installed => "مثبّت ✓",
                 _ => ""
             };
         }
-        bool needsRecovery = inspection?.Health == InPlaceInstallHealth.RecoveryRequired;
-        if (needsRecovery || error != null)
+        bool needsRecovery = inspection.Health is InPlaceInstallHealth.RecoveryRequired or InPlaceInstallHealth.DifferentDestination;
+        if (needsRecovery)
         {
             DirectInstallStatusBorder.SetResourceReference(Border.BackgroundProperty, "WarningBg");
             DirectInstallStatusBorder.SetResourceReference(Border.BorderBrushProperty, "WarningFg");
             DirectInstallStatusTitle.SetResourceReference(TextBlock.ForegroundProperty, "WarningFg");
-            DirectInstallStatusTitle.Text = needsRecovery ? "يلزم استعادة سجل التثبيت" : "تعذّر فحص حالة التثبيت";
-            DirectInstallStatusDetail.Text = needsRecovery ? inspection!.Diagnostic : error;
-            DirectRestoreButton.Visibility = Visibility.Collapsed;
+            DirectInstallStatusTitle.Text = "يلزم استعادة سجل التثبيت";
+            DirectInstallStatusDetail.Text = inspection.Diagnostic;
+            DirectRestoreButton.Visibility = inspection.RestoreDestination != null
+                ? Visibility.Visible : Visibility.Collapsed;
             AcceptGameUpdateButton.Visibility = Visibility.Collapsed;
             return;
         }
@@ -184,7 +176,7 @@ public partial class MainWindow
         string badgeKey = inspection.Status switch
         {
             UnityRtlPluginStatus.InstalledStandalone or UnityRtlPluginStatus.InstalledWithPackage or UnityRtlPluginStatus.ReadyToInstall => "SuccessFg",
-            UnityRtlPluginStatus.BepInExMissing or UnityRtlPluginStatus.ModifiedExternally => "WarningFg",
+            UnityRtlPluginStatus.BepInExMissing or UnityRtlPluginStatus.ModifiedExternally or UnityRtlPluginStatus.RecoveryRequired => "WarningFg",
             _ => "TextMuted"
         };
         UnityRtlPluginStatusBadge.SetResourceReference(TextBlock.ForegroundProperty, badgeKey);
@@ -340,7 +332,7 @@ public partial class MainWindow
             return false;
         }
         if (!IsLoaded || projectPath != path) return false;
-        if (inspection.Health == InPlaceInstallHealth.RecoveryRequired)
+        if (inspection.Health is InPlaceInstallHealth.RecoveryRequired or InPlaceInstallHealth.DifferentDestination)
         {
             MessageBox.Show(this, inspection.Diagnostic, "يلزم استعادة سجل التثبيت", MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
@@ -433,7 +425,7 @@ public partial class MainWindow
                 "أغلق اللعبة أولاً", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        if (precheck.Existing.Health == InPlaceInstallHealth.RecoveryRequired)
+        if (precheck.Existing.Health is InPlaceInstallHealth.RecoveryRequired or InPlaceInstallHealth.DifferentDestination)
         {
             MessageBox.Show(this, precheck.Existing.Diagnostic, "يلزم استعادة سجل التثبيت", MessageBoxButton.OK, MessageBoxImage.Warning);
             RefreshDirectInstallStatus();
@@ -506,12 +498,31 @@ public partial class MainWindow
 
     private async void DirectRestoreGame(object sender, RoutedEventArgs e)
     {
-        if (projectPath == null) return;
-        string path = projectPath;
+        if (projectPath is not { } path || work != null) return;
+        InPlaceInstallInspection inspection;
+        try
+        {
+            inspection = await Task.Run(() =>
+            {
+                using var project = new ProjectStore(path);
+                return PackageInstaller.InspectInPlaceStatus(project);
+            });
+        }
+        catch (Exception error)
+        {
+            if (IsLoaded && projectPath == path) Status.Text = error.Message;
+            return;
+        }
+        if (!IsLoaded || projectPath != path || work != null) return;
+        if (inspection.RestoreDestination is not { } destination)
+        {
+            RefreshDirectInstallStatus();
+            return;
+        }
         if (MessageBox.Show(this,
-                "سيستعيد Locara جميع ملفات اللعبة الأصلية من النسخة الاحتياطية المحفوظة وتعود اللعبة كما كانت تماماً.\nهل تريد المتابعة؟",
+                $"{inspection.Diagnostic}\nسيستعيد Locara الملفات الأصلية في هذه الوجهة فقط:\n{destination}\nهل تريد المتابعة؟",
                 "استعادة ملفات اللعبة الأصلية", MessageBoxButton.YesNo,
-                MessageBoxImage.Question, MessageBoxResult.Yes) != MessageBoxResult.Yes)
+                MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
 
         await Run(async ct =>
@@ -519,7 +530,7 @@ public partial class MainWindow
             int restored = await Task.Run(() =>
             {
                 using var project = new ProjectStore(path);
-                return PackageInstaller.RestoreInPlace(project, ct);
+                return PackageInstaller.RestoreConfirmedDestination(project, destination, ct);
             }, ct);
             BuildLog.Text = restored == 0
                 ? "ملفات اللعبة مطابقة للأصل بالفعل."

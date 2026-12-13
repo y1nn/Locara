@@ -1,5 +1,3 @@
-using System.Globalization;
-
 namespace Locara.Core;
 
 public enum PreRunEstimateScope
@@ -59,8 +57,6 @@ public sealed record PreRunCostEstimate(
 /// </summary>
 public static class PreRunCostEstimator
 {
-    private const int MaxBatchCharacters = 8000;
-
     public static PreRunCostEstimate Estimate(
         ProjectStore store,
         ProviderOptions primaryOptions,
@@ -79,7 +75,7 @@ public static class PreRunCostEstimator
 
         var projSettings = new ProjectSettings(store);
         string engine = projSettings.ScannedEngine;
-        var manualGlossary = store.Glossary();
+        Dictionary<string, string> manualGlossary = [];
         var runner = new TranslationRunner(store);
 
         bool reviewDrafts = scope == PreRunEstimateScope.ReviewDrafts || teamSettings.ReviewDrafts;
@@ -101,11 +97,11 @@ public static class PreRunCostEstimator
         SharedMemoryPrefillEstimate? tmEstimate = null;
         if (includeSharedMemoryPrefill && !reviewDrafts && sharedMemory != null && scopedUnits.Count > 0)
         {
+            manualGlossary = store.Glossary();
             var compiledGlossary = GlossaryConsistencyChecker.Compile(manualGlossary);
             tmEstimate = sharedMemory.EstimatePrefill(scopedUnits, engine, compiledGlossary);
         }
 
-        bool hasBrief = hasExistingWorldBrief ?? !string.IsNullOrWhiteSpace(projSettings.WorldBrief);
         return EstimateUnits(
             scopedUnits,
             engine,
@@ -116,7 +112,7 @@ public static class PreRunCostEstimator
             scope,
             tmEstimate,
             customPrices,
-            hasBrief);
+            hasExistingWorldBrief ?? false);
     }
 
     public static PreRunCostEstimate EstimateUnits(
@@ -187,12 +183,12 @@ public static class PreRunCostEstimator
                 Roles: []);
         }
 
-        // Partition remaining units identically to TranslationTeam.Capture
-        var batches = PartitionBatches(remainingUnits, primaryOptions, teamSettings);
+        var batches = TeamBatchPlanner.Partition(remainingUnits, primaryOptions, teamSettings)
+            .Select(chunk => new BatchStat(chunk.Section, chunk.Rows.Count, chunk.SourceChars)).ToList();
         int batchCount = batches.Count;
         int sectionCount = batches.Select(b => b.Section).Distinct(StringComparer.Ordinal).Count();
-        int requestedWorkers = teamSettings.Workers > 0 ? teamSettings.Workers : 4;
-        int effectiveWorkers = Math.Clamp(requestedWorkers, 1, Math.Max(1, Math.Min(16, batchCount)));
+        int effectiveWorkers = TeamBatchPlanner.ResolveWorkers(teamSettings.Workers,
+            primaryOptions.MaxRequests, sectionCount > 1, batchCount);
 
         var roles = new List<PreRunRoleEstimate>();
         var unknownModels = new List<string>();
@@ -205,8 +201,9 @@ public static class PreRunCostEstimator
                 unknownModels.Add(m);
         }
 
-        // 1. Lore Scout / Supervisor (runs once when not fast/review-drafts, no existing brief, and >= 12 units or > 1 section)
-        if (!reviewDrafts && !teamSettings.FastMode && !hasExistingWorldBrief && (remainingUnits.Count >= 12 || sectionCount > 1))
+        // Existing briefs inform the prompt but never suppress the scout for a fresh run.
+        if (TeamBatchPlanner.UseSupervisor(teamSettings.FastMode, reviewDrafts,
+            effectiveWorkers, sectionCount > 1, remainingUnits.Count))
         {
             var supRoute = TranslationTeam.ResolveRoleRoute(teamSettings, primaryOptions, profiles, "supervisor");
             long supSysTokens = EstimateArabicTokens(TranslationTeam.PromptPreview("supervisor", teamSettings).Length);
@@ -441,38 +438,6 @@ public static class PreRunCostEstimator
         chars <= 0 ? 0 : (long)Math.Ceiling(chars / 2.5);
 
     private sealed record BatchStat(string Section, int RowCount, int SourceChars);
-
-    private static List<BatchStat> PartitionBatches(
-        List<Unit> units,
-        ProviderOptions primaryOptions,
-        TeamSettings teamSettings)
-    {
-        int chunkSize = Math.Clamp(teamSettings.BatchSize > 0 ? teamSettings.BatchSize : primaryOptions.BatchSize, 1, 80);
-        var locatorOrder = StringComparer.Create(CultureInfo.InvariantCulture, CompareOptions.NumericOrdering);
-        var sections = units.GroupBy(TranslationTeam.SectionName, StringComparer.Ordinal).ToArray();
-        var batches = new List<BatchStat>();
-
-        foreach (var section in sections)
-        {
-            int currentCount = 0;
-            int currentChars = 0;
-            foreach (var row in section.OrderBy(r => r.Locator, locatorOrder))
-            {
-                if (currentCount > 0 && (currentCount >= chunkSize || currentChars + row.Source.Length > MaxBatchCharacters))
-                {
-                    batches.Add(new BatchStat(section.Key, currentCount, currentChars));
-                    currentCount = 0;
-                    currentChars = 0;
-                }
-                currentCount++;
-                currentChars += row.Source.Length;
-            }
-            if (currentCount > 0)
-                batches.Add(new BatchStat(section.Key, currentCount, currentChars));
-        }
-
-        return batches;
-    }
 
     private static (double LowRatio, double HighRatio) ComputeSmartReviewRatios(List<Unit> units, string engine)
     {

@@ -324,4 +324,29 @@ public sealed class CostEstimatorAndLocalPresetsTests
         await serverTask;
         Assert.Equal([false, false], seenAuthHeaders);
     }
+
+    [Theory]
+    [InlineData(1, 100, false, false)]
+    [InlineData(2, 100, true, true)]
+    [InlineData(0, 4, false, false)]
+    [InlineData(0, 5, true, true)]
+    public void CostAndExecutionUseSameSupervisorAndBatchRules(int workers, int maxRequests, bool brief, bool supervisor)
+    {
+        using var ws = new TempWorkspace();
+        using var store = CreateScannedProject(ws, new()
+        {
+            ["a"] = "New Game", ["b"] = "Continue", ["c"] = "Options", ["d"] = "Exit Game"
+        });
+        var rows = store.Units();
+        Assert.Equal(4, rows.Count);
+        store.Execute("UPDATE units SET path='other.json' WHERE id=$id", ("$id", rows[0].Id));
+        new ProjectSettings(store).WorldBrief = brief ? "بطاقة محفوظة" : "";
+        var provider = new ProviderOptions("openai-compatible", "test", "", "http://localhost:11434/v1", MaxRequests: maxRequests);
+        var settings = new TeamSettings(Workers: workers);
+        var actual = new TranslationTeam(store).Capture(store.Units(), provider, settings);
+        var estimate = PreRunCostEstimator.Estimate(store, provider, settings);
+        Assert.Equal(supervisor, actual.UseSupervisor);
+        Assert.Equal(actual.UseSupervisor, estimate.Roles.Any(r => r.Role == "supervisor"));
+        Assert.Equal(actual.Batches.Length, estimate.EstimatedBatches);
+    }
 }

@@ -288,6 +288,27 @@ public sealed class GameMakerDataWinTests
     }
 
     [Fact]
+    public void ShapingOptionRequiresANewPreviewBeforeBuilding()
+    {
+        using var ws = new TempWorkspace();
+        string gameDir = Directory.CreateDirectory(ws.PathOf("game")).FullName;
+        File.WriteAllBytes(Path.Combine(gameDir, "data.win"), BuildSyntheticDataWin().Bytes);
+        using var store = ProjectStore.Create(ws.PathOf("project"), "GameMaker", gameDir);
+        var service = new ProjectService(store);
+        service.Scan();
+        Unit unit = store.Units("Start Game").Single();
+        unit.Target = "ابدأ اللعبة";
+        store.Save(unit, approve: true);
+        var preview = service.Preview(final: true);
+        new ProjectSettings(store).GameMakerShapeArabic = true;
+        Assert.Throws<InvalidOperationException>(() =>
+            service.Build(ws.PathOf("out"), final: true, reviewed: preview, overlayOnly: true));
+        Assert.False(Directory.Exists(ws.PathOf("out")));
+        var refreshed = service.Preview(final: true);
+        Assert.Equal(1, service.Build(ws.PathOf("out"), final: true, reviewed: refreshed, overlayOnly: true).Translations);
+    }
+
+    [Fact]
     public void ScanTranslateBuildInstallInPlaceAndRestoreRoundTripsDataWinWithShaBackup()
     {
         using var ws = new TempWorkspace();

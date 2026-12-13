@@ -557,7 +557,7 @@ public partial class MainWindow
             RequestBudget.Text = estimate.Requests.ToString();
             UnlimitedBudget.IsChecked = false;
             UpdateBudgetCapBadge();
-            PersistProfilesFile();
+            if (!PersistProfilesFile()) return;
             Status.Text = "حُسبت الحدود التقديرية للاستئناف. يمكنك تعديلها أو تفعيل «بلا سقف».";
         }
         catch (Exception error) { if (path == projectPath) Status.Text = error.Message; }
@@ -806,7 +806,6 @@ public partial class MainWindow
             overrideWorkers: SelectedWorkers(), overrideFastMode: fastMode, overrideSettings: currentSettings);
     }
 
-    private async void StartTeam(object sender, RoutedEventArgs e) => await StartUnifiedTranslationCore();
     private async void ResumeTeam(object sender, RoutedEventArgs e) => await ResumeTeamQuickCore();
 
     private static string FormatTokenBreakdown(long inputTokens, long outputTokens, long totalTokens, long cachedInputTokens = 0)
@@ -1298,7 +1297,7 @@ public partial class MainWindow
             LiveActiveAgentsText.Text = $"0 / {workers}";
             foreach (var agent in liveAgents)
             {
-                if (agent.Stage is not ("انتهى" or "مكتمل"))
+                if (agent.Stage is not ("انتهى" or "مكتمل" or TranslationTeam.ScoutFallbackStage))
                     agent.Stage = "متوقف";
             }
             _ = ReloadLoreAndGlossariesAsync();
@@ -1359,13 +1358,13 @@ public partial class MainWindow
             if (act.Stage == "مكتمل") row.CompletedCount += act.RowCount;
             row.Detail = act.Detail;
 
-            int activeNow = liveAgents.Count(a => a.Stage is not ("انتهى" or "جاهز"));
+            int activeNow = liveAgents.Count(a => a.Stage is not ("انتهى" or "جاهز" or TranslationTeam.ScoutFallbackStage));
             LiveActiveAgentsText.Text = $"{activeNow} / {workers}";
             if (act.WorkerId == 0 && LoreBotBadge != null)
             {
                 bool scoutDone = act.Stage is "انتهى" or "مكتمل";
                 LoreBotBadge.Text = scoutDone ? "جاهز ✓" : act.Stage;
-                LoreBotBadge.SetResourceReference(TextBlock.ForegroundProperty, scoutDone ? "SuccessFg" : "AccentIndicator");
+                LoreBotBadge.SetResourceReference(TextBlock.ForegroundProperty, act.Stage == TranslationTeam.ScoutFallbackStage ? "WarningFg" : scoutDone ? "SuccessFg" : "AccentIndicator");
                 if (LoreBotDetail != null) LoreBotDetail.Text = act.Detail;
                 if (scoutDone) _ = ReloadLoreAndGlossariesAsync();
             }
@@ -1484,16 +1483,6 @@ public partial class MainWindow
                 if (Rows.Items.Count == 0) Status.Text = "هذا النص خارج المصدر الحالي.";
             }
         }
-    }
-
-    private async void ApproveTeam(object sender, RoutedEventArgs e)
-    {
-        if (projectPath is not { } path) return;
-        await Run(async cancellation =>
-        {
-            int count = await Task.Run(() => ReadLatestTeam(path, (team, plan) => team.ApproveReady(plan)), cancellation);
-            TeamStatus.Text = $"مسودات الفريق المعتمدة — {count}";
-        });
     }
 
     private static T ReadLatestTeam<T>(string path, Func<TranslationTeam, TeamPlan, T> read)

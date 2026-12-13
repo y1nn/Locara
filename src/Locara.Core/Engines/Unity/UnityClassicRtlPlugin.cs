@@ -19,7 +19,8 @@ public enum UnityRtlPluginStatus
     ReadyToInstall,
     InstalledStandalone,
     InstalledWithPackage,
-    ModifiedExternally
+    ModifiedExternally,
+    RecoveryRequired
 }
 
 public sealed record UnityRtlPluginInspection(
@@ -164,10 +165,17 @@ public static class UnityClassicRtlPlugin
         // Check standalone receipt first
         if (project != null)
         {
-            string standaloneReceiptPath = Path.Combine(ReceiptDirectory(project), ReceiptFileName);
-            if (File.Exists(standaloneReceiptPath))
+            InstallReceipt? standalone;
+            try { standalone = ReadStandaloneReceipt(ReceiptDirectory(project), gameDirectory, cancellation); }
+            catch (Exception error) when (error is JsonException or IOException or InvalidDataException
+                or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
-                var receiptState = CheckReceiptState(standaloneReceiptPath, cancellation);
+                return new(backend, UnityRtlPluginStatus.RecoveryRequired, hasBepInEx, gameDirectory,
+                    PluginRelativePath, ConfigRelativePath, "راجع سجل الملحق قبل التثبيت", error.Message);
+            }
+            if (standalone != null)
+            {
+                var receiptState = CheckReceiptState(standalone, cancellation);
                 if (receiptState == ReceiptMatchState.Localized)
                 {
                     string bepWarn = hasBepInEx
@@ -227,6 +235,8 @@ public static class UnityClassicRtlPlugin
 
     public static InstallResult InstallStandalone(ProjectStore project, CancellationToken cancellation = default)
     {
+        using var operation = PackageInstaller.LockInPlace(project);
+        PackageInstaller.RequireNoPendingRecovery(project, cancellation);
         string destination = PackageInstaller.ResolveInstallDestination(project);
         string? running = PackageInstaller.FindRunningExecutableIn(destination);
         if (running != null)
@@ -239,13 +249,16 @@ public static class UnityClassicRtlPlugin
 
         // If already standalone-installed cleanly, restore first so re-install updates idempotently
         string receiptDir = ReceiptDirectory(project);
-        string receiptFile = Path.Combine(receiptDir, ReceiptFileName);
-        if (File.Exists(receiptFile))
+        if (ReadStandaloneReceipt(receiptDir, destination, cancellation) is { } receipt)
         {
-            if (CheckReceiptState(receiptFile, cancellation) == ReceiptMatchState.Localized)
-                UninstallStandalone(project, cancellation);
-            else
-                Directory.Delete(receiptDir, recursive: true);
+            if (CheckReceiptState(receipt, cancellation) == ReceiptMatchState.ModifiedExternally)
+            {
+                string archive = Path.Combine(project.DirectoryPath, "backups", "rtl-plugin-" + Guid.NewGuid().ToString("N"));
+                Identity.RequireNoLinks(archive);
+                Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
+                Directory.Move(receiptDir, archive);
+            }
+            else RestoreStandalone(receiptDir, receipt, cancellation);
         }
 
         string stagingDir = Path.Combine(project.DirectoryPath, "outputs", "rtl-plugin-" + Guid.NewGuid().ToString("N")[..8]);
@@ -291,17 +304,42 @@ public static class UnityClassicRtlPlugin
 
     public static int UninstallStandalone(ProjectStore project, CancellationToken cancellation = default)
     {
-        string receiptDir = ReceiptDirectory(project);
-        string receiptFile = Path.Combine(receiptDir, ReceiptFileName);
-        if (!File.Exists(receiptFile))
-            return 0;
-
+        using var operation = PackageInstaller.LockInPlace(project);
+        PackageInstaller.RequireNoPendingRecovery(project, cancellation);
         string destination = PackageInstaller.ResolveInstallDestination(project);
+        string receiptDir = ReceiptDirectory(project);
+        var receipt = ReadStandaloneReceipt(receiptDir, destination, cancellation);
+        if (receipt == null) return 0;
         string? running = PackageInstaller.FindRunningExecutableIn(destination);
         if (running != null)
             throw new InvalidOperationException($"أغلق اللعبة ({running}) أولاً قبل إزالة الملحق.");
 
-        int restored = PackageInstaller.Restore(receiptDir, cancellation);
+        return RestoreStandalone(receiptDir, receipt, cancellation);
+    }
+
+    private static InstallReceipt? ReadStandaloneReceipt(string directory, string destination, CancellationToken cancellation)
+    {
+        string path = Path.Combine(directory, ReceiptFileName);
+        Identity.RequireNoLinks(path);
+        if (!File.Exists(path))
+        {
+            if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
+                throw new InvalidDataException($"سجل الملحق مفقود. احتُفظ بالنسخ الاحتياطية في {directory}");
+            return null;
+        }
+        var receipt = JsonSerializer.Deserialize<InstallReceipt>(File.ReadAllText(path))
+            ?? throw new InvalidDataException("سجل الملحق غير صالح.");
+        PackageInstaller.RequireMatchingReceipt(receipt, destination, cancellation);
+        if (receipt.Changes.Any(change => Identity.SafePath(change.Path) is not (PluginRelativePath or ConfigRelativePath)))
+            throw new InvalidDataException("يتضمن سجل الملحق ملفات غير معروفة.");
+        return receipt;
+    }
+
+    private static int RestoreStandalone(string receiptDir, InstallReceipt receipt, CancellationToken cancellation)
+    {
+        string destination = receipt.Destination;
+        int restored = PackageInstaller.RestoreReceipt(receiptDir, receipt, cancellation,
+            () => PackageInstaller.RequireGameClosed(destination));
         if (Directory.Exists(receiptDir))
             Directory.Delete(receiptDir, recursive: true);
 
@@ -321,37 +359,26 @@ public static class UnityClassicRtlPlugin
 
     private enum ReceiptMatchState { Original, Localized, ModifiedExternally }
 
-    private static ReceiptMatchState CheckReceiptState(string receiptPath, CancellationToken cancellation)
+    private static ReceiptMatchState CheckReceiptState(InstallReceipt receipt, CancellationToken cancellation)
     {
-        try
+        int localized = 0;
+        int external = 0;
+        foreach (var change in receipt.Changes)
         {
-            var receipt = JsonSerializer.Deserialize<InstallReceipt>(File.ReadAllText(receiptPath));
-            if (receipt == null || receipt.Changes.Count == 0)
-                return ReceiptMatchState.Original;
-
-            int localized = 0;
-            int external = 0;
-            foreach (var change in receipt.Changes)
+            string target = Path.Combine(receipt.Destination, change.Path.Replace('/', Path.DirectorySeparatorChar));
+            bool isAdded = change.OriginalHash.Length == 0;
+            if (!File.Exists(target))
             {
-                string target = Path.Combine(receipt.Destination, change.Path.Replace('/', Path.DirectorySeparatorChar));
-                bool isAdded = change.OriginalHash.Length == 0;
-                if (!File.Exists(target))
-                {
-                    if (!isAdded) external++;
-                    continue;
-                }
-                string hash = PackageInstaller.FileHash(target, cancellation);
-                if (hash == change.LocalizedHash) localized++;
-                else if (isAdded || hash != change.OriginalHash) external++;
+                if (!isAdded) external++;
+                continue;
             }
+            string hash = PackageInstaller.FileHash(target, cancellation);
+            if (hash == change.LocalizedHash) localized++;
+            else if (isAdded || hash != change.OriginalHash) external++;
+        }
 
-            if (external > 0) return ReceiptMatchState.ModifiedExternally;
-            return localized > 0 ? ReceiptMatchState.Localized : ReceiptMatchState.Original;
-        }
-        catch
-        {
-            return ReceiptMatchState.Original;
-        }
+        if (external > 0) return ReceiptMatchState.ModifiedExternally;
+        return localized > 0 ? ReceiptMatchState.Localized : ReceiptMatchState.Original;
     }
 
     private static bool ReceiptContainsPlugin(string receiptPath)

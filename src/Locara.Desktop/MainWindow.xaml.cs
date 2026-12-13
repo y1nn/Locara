@@ -89,6 +89,18 @@ public partial class MainWindow:Window
         LoadProviderSettings();
         InitializeLiveMonitor();
         InitializeStudioShell();
+        string? ticket = Environment.GetEnvironmentVariable(AppSelfUpdater.StartupTicketVariable);
+        if (!string.IsNullOrEmpty(ticket))
+        {
+            Environment.SetEnvironmentVariable(AppSelfUpdater.StartupTicketVariable, null);
+            ContentRendered += ConfirmUpdate;
+            void ConfirmUpdate(object? sender, EventArgs args)
+            {
+                ContentRendered -= ConfirmUpdate;
+                if (!AppSelfUpdater.ConfirmStartup(AppContext.BaseDirectory, ticket))
+                    Status.Text = "تعذّر تأكيد بدء التحديث. احتفظ بنسخة الاستعادة السابقة.";
+            }
+        }
         Loaded += (_, _) => SyncNavRailSelection();
         Loaded += async (_, _) => await RecoverTrial();
         Loaded += async (_, _) => await CheckForUpdatesOnStartupAsync();
@@ -97,6 +109,7 @@ public partial class MainWindow:Window
             inspectorDebounceTimer?.Stop();
             costEstimateTimer?.Stop();
             InvalidateEditorCategoryCache();
+            if (projectPath != null) ProjectSettings.ForgetSessionKeys(projectPath);
             recoveryLifetime.Cancel();
         };
     }
@@ -147,7 +160,8 @@ public partial class MainWindow:Window
             var opened = await Task.Run(() =>
             {
                 using var project = new ProjectStore(path);
-                new ProjectService(project).EnsureCatalogSelected();
+                var service = new ProjectService(project);
+                service.EnsureCatalogSelected();
                 var info = project.Info;
                 var view = ReadEditorView(project, info.Source);
                 var projSettings = new ProjectSettings(project);
@@ -157,6 +171,8 @@ public partial class MainWindow:Window
                 PlayerAddressMode playerAddress = projSettings.PlayerAddress;
                 var botEntries = project.BotGlossaryEntries();
                 var summary = ProjectStore.ReadRecentSummary(project.DirectoryPath);
+                bool hasUnrealAesIssues = service.GetUnrealAesScanNotice().HasIssues;
+                bool hasActiveUnits = summary.TotalUnits > 0;
                 return (project.DirectoryPath, Info: info, View: view, Page: ReadEditorPage(project, view),
                     Terms: project.Glossary().OrderBy(pair => pair.Key).ToList(),
                     BotEntries: botEntries,
@@ -170,10 +186,15 @@ public partial class MainWindow:Window
                     UnityShaping: unityDisplay.ShapeArabic ? "1" : "0",
                     UnityContrast: unityDisplay.ContrastBoost ? "1" : "0",
                     UnrealAesKey: projSettings.UnrealAesKey,
-                    UseSharedMemoryPrefill: projSettings.UseSharedMemoryPrefill);
+                    RememberKey: projSettings.HasSavedUnrealAesKey,
+                    UseSharedMemoryPrefill: projSettings.UseSharedMemoryPrefill,
+                    HasUnrealAesIssues: hasUnrealAesIssues,
+                    HasActiveUnits: hasActiveUnits);
             });
             if (!IsLoaded) return false;
 
+            if (projectPath != null && !string.Equals(projectPath, opened.DirectoryPath, StringComparison.OrdinalIgnoreCase))
+                ProjectSettings.ForgetSessionKeys(projectPath);
             projectPath = opened.DirectoryPath;
             editorRequest++;
             InvalidateEditorCategoryCache();
@@ -220,7 +241,9 @@ public partial class MainWindow:Window
             SchedulePreRunCostEstimate();
             PackageChoices.ItemsSource = null;
             ZipPassword.Clear();
-            UnrealAesKey.Text = opened.UnrealAesKey;
+            UnrealAesKey.Password = opened.UnrealAesKey;
+            RememberUnrealKey.IsChecked = opened.RememberKey;
+            SourceAdvancedExpander.IsExpanded = opened.HasUnrealAesIssues && !opened.HasActiveUnits;
             ScanLog.Clear();
             BuildLog.Clear();
             TeamStatus.Text = "";
@@ -734,10 +757,6 @@ public partial class MainWindow:Window
         if (dialog.ShowDialog(this) == true) await SetProject(dialog.FolderName);
     }
 
-    private async void OpenRecent(object sender, System.Windows.Input.MouseButtonEventArgs e)
-    {
-        if (RecentProjects.SelectedItem is RecentProject item) await SetProject(item.Path);
-    }
     private static string Workspace() => File.Exists(WorkspaceSetting)
         ? File.ReadAllText(WorkspaceSetting).Trim()
         : Path.Combine(UserData, "Projects");
@@ -810,27 +829,6 @@ public partial class MainWindow:Window
         return (destination, true);
     }
 
-    private void SaveRowAfterEdit(object sender, DataGridRowEditEndingEventArgs e)
-    {
-        if (e.EditAction != DataGridEditAction.Commit || e.Row.Item is not Unit row) return;
-        _ = Dispatcher.InvokeAsync(() =>
-        {
-            if (work == null && Rows.Items.Contains(row) && savedTargets.GetValueOrDefault(row.Id) != row.Target)
-            {
-                if (SaveEdits(commit: false))
-                {
-                    if (ReferenceEquals(Rows.SelectedItem, row))
-                        PopulateEditorInspector(row);
-                    UpdateOverview();
-                }
-            }
-            else if (ReferenceEquals(Rows.SelectedItem, row))
-            {
-                PopulateEditorInspector(row);
-            }
-        }, System.Windows.Threading.DispatcherPriority.Background);
-    }
-
     private async void ChooseFolder(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFolderDialog();
@@ -853,16 +851,21 @@ public partial class MainWindow:Window
         bool changed = false;
         await Run(async cancellation =>
         {
-            await Task.Run(() =>
+            var keyState = await Task.Run(() =>
             {
                 using var project = new ProjectStore(path);
                 if (!StringComparer.OrdinalIgnoreCase.Equals(current, project.Info.Source))
                     throw new InvalidOperationException("تغيّر مصدر المشروع. افتحه مجدداً قبل اختيار مصدر آخر.");
                 project.ChangeSource(source, relocated);
+                var settings = new ProjectSettings(project);
+                return (settings.UnrealAesKey, settings.HasSavedUnrealAesKey);
             }, cancellation);
+            UnrealAesKey.Password = keyState.UnrealAesKey;
+            RememberUnrealKey.IsChecked = keyState.HasSavedUnrealAesKey;
             packagePath = null;
             PackageChoices.ItemsSource = null;
             SourcePath.Text = source;
+            RefreshDirectInstallStatus();
             ScanLog.Clear();
             RefreshScannedFiles();
             Search.Clear();
@@ -949,7 +952,7 @@ public partial class MainWindow:Window
 
     private bool TrySyncSourceAdvancedSettings(string path, bool includeEngine = false)
     {
-        string aesKey = UnrealAesKey.Text.Trim();
+        string aesKey = UnrealAesKey.Password.Trim();
         if (aesKey.Length > 0 && !ProjectSettings.IsValidUnrealAesKey(aesKey))
         {
             Status.Text = "مفتاح Unreal AES غير صالح — يجب أن يكون 64 حرف Hex (مع أو بدون 0x) أو 44 حرف Base64 (256-بت).";
@@ -960,8 +963,16 @@ public partial class MainWindow:Window
         {
             using var project = new ProjectStore(path);
             var projSettings = new ProjectSettings(project);
-            if (projSettings.UnrealAesKey != aesKey)
-                projSettings.UnrealAesKey = aesKey;
+            if (RememberUnrealKey.IsChecked == true)
+            {
+                if (!projSettings.HasSavedUnrealAesKey || projSettings.UnrealAesKey != aesKey)
+                    projSettings.UnrealAesKey = aesKey;
+            }
+            else
+            {
+                if (projSettings.HasSavedUnrealAesKey) projSettings.UnrealAesKey = "";
+                projSettings.SetUnrealAesKeyForSession(aesKey);
+            }
             if (includeEngine)
             {
                 string engine = Selected(Engine);
@@ -1010,8 +1021,8 @@ public partial class MainWindow:Window
                 + (scan.Package.Length == 0 ? "" : scan.Package + "\n")
                 + $"{scan.Files} ملفات / {scan.Units} نصوص\n"
                 + DescribeCapability(result.Capability);
-            bool needsAesHint = scan.Units == 0 && scan.Diagnostics.Any(d => d.Message.Contains("AES", StringComparison.OrdinalIgnoreCase));
-            if (needsAesHint) SourceAdvancedExpander.IsExpanded = true;
+            var aesNotice = ProjectService.AnalyzeUnrealAesDiagnostics(scan.Diagnostics);
+            if (aesNotice.HasIssues) SourceAdvancedExpander.IsExpanded = true;
             ScanLogExpander.IsExpanded = scan.Diagnostics.Count > 0 || scan.Units == 0;
             RefreshScannedFiles();
             RefreshContentCategoriesAsync();
@@ -1049,16 +1060,6 @@ public partial class MainWindow:Window
         if (!Rows.IsEnabled || offset + Rows.Items.Count >= lastEditorTotalCount || !SaveEdits()) return;
         offset += 100;
         await RefreshRows(rememberView: true, useCategoryCache: true);
-    }
-    private void SaveSelected(object sender,RoutedEventArgs e)
-    {
-        if (Rows.IsEnabled && Rows.SelectedItem is Unit row && SaveEdits(row)) Status.Text = "حُفظت الترجمة";
-    }
-    private void ApproveSelected(object sender, RoutedEventArgs e)
-    {
-        var selected = Rows.SelectedItems.OfType<Unit>().ToHashSet();
-        if (!Rows.IsEnabled || projectPath == null || selected.Count == 0) return;
-        if (SaveEdits(approveUnits: selected)) Status.Text = $"النصوص المعتمدة — {selected.Count}";
     }
     private void ApprovePage(object sender,RoutedEventArgs e)
     {

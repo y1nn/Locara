@@ -15,7 +15,10 @@ public sealed record FormatMetadata(
 public sealed record FormatProbeResult(
     bool Supported,
     IFormatHandler? ResolvedHandler = null,
-    string? Diagnostic = null);
+    string? Diagnostic = null)
+{
+    public DiagnosticCode Code { get; init; }
+}
 
 /// <summary>
 /// Rich localization resource provider contract (Core v2) unifying extension matching,
@@ -186,8 +189,11 @@ public static class LocalizationProviderRegistry
                 customProbe: (_, fullPath, aesKey) =>
                 {
                     if (fullPath == null) return new(false);
-                    bool ok = UnrealPakFormat.HasTranslatableLocres(fullPath, out string? diag, aesKey);
-                    return new(ok, ok ? UnrealPakFormat.Instance : null, diag);
+                    bool ok = UnrealPakFormat.HasTranslatableLocres(fullPath, out var diagnostic, aesKey);
+                    return new(ok, ok ? UnrealPakFormat.Instance : null, diagnostic?.Message)
+                    {
+                        Code = diagnostic?.Code ?? DiagnosticCode.Unspecified
+                    };
                 },
                 diskExtractor: (fullPath, aesKey, onDiag, ct) => UnrealPakFormat.ExtractFromFile(fullPath, cancellation: ct, aesKey: aesKey, onDiagnostic: onDiag)),
             new StandardFormatProvider(GodotTranslationFormat.Instance, new("godot-translation", IsDedicatedLocalization: true, IsOpenDataFormat: false, IsConfigurable: false, UsesStreamedFileAccess: false,

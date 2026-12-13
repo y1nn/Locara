@@ -48,6 +48,53 @@ public sealed class CliAndScopeConsistencyTests
         return (store, dialogueUnits, uiUnits);
     }
 
+    [Fact]
+    public void PendingWindowTracksSavedRowsCategoryChangesAndExternalWrites()
+    {
+        using var ws = new TempWorkspace();
+        var (store, dialogue, ui) = CreateMixedCategoryProject(ws);
+        using var project = store;
+        var settings = new ProjectSettings(store);
+        var runner = new TranslationRunner(store);
+        settings.SelectedContentCategories = ContentCategory.DialogueAndSubtitles;
+        Unit First() => Assert.Single(runner.ResolveProjectPendingUnits(limit: 1));
+        var first = First();
+        Assert.Equal(dialogue[0].Id, first.Id);
+        first.Target = "مسودة";
+        store.Save(first, false);
+        Assert.Equal(dialogue[1].Id, First().Id);
+        using (var other = new ProjectStore(store.DirectoryPath))
+        {
+            var row = other.FindUnit(first.Id);
+            row.Target = "";
+            other.Save(row, false);
+        }
+        Assert.Equal(dialogue[0].Id, First().Id);
+        settings.SelectedContentCategories = ContentCategory.UiAndSettings;
+        Assert.Equal(ui[0].Id, First().Id);
+        Assert.Equal(ui.Select(r => r.Id), runner.ResolveProjectPendingUnits(limit: 10).Select(r => r.Id));
+        new ProjectService(store).SetFileIncluded(ui[0].Path, false);
+        Assert.Empty(runner.ResolveProjectPendingUnits(limit: 1));
+    }
+
+    [Fact]
+    public void ApprovedCountInSelectedCategoryNeverExceedsDenominator()
+    {
+        using var ws = new TempWorkspace();
+        var (store, _, _) = CreateMixedCategoryProject(ws);
+        using var project = store;
+        foreach (var unit in store.Units())
+        {
+            unit.Target = "انطلق";
+            store.Save(unit, true);
+        }
+        new ProjectSettings(store).SelectedContentCategories = ContentCategory.DialogueAndSubtitles;
+        var report = PreBuildQaGate.Evaluate(store);
+        Assert.Equal(4, report.ApprovedUnits);
+        Assert.Equal(2, report.ExcludedCategoryUnits);
+        Assert.Contains("(2/2)", report.Summary);
+    }
+
     private sealed class RecordingProvider : ITranslationProvider
     {
         public List<string> TranslatedIds { get; } = [];

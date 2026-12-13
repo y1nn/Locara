@@ -283,6 +283,56 @@ public sealed class ContainerAndFormatTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CatalogAutoSelectionClearsPreviousDiagnosticsOnlyOnTransition(bool switchSource)
+    {
+        using var ws = new TempWorkspace();
+        string first = Directory.CreateDirectory(ws.PathOf("first")).FullName;
+        static void WriteCatalog(string root)
+        {
+            string path = Path.Combine(root, StarTruckerCatalog.LanguageArchive);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            new ZipContainer().Write(path, [new Resource("strings.xml",
+                "<data><string id='STR_NEWGAME'>New Game</string></data>"u8.ToArray())], null, default);
+        }
+        WriteCatalog(first);
+        using var store = ProjectStore.Create(ws.PathOf("project"), "Catalog", first);
+        var service = new ProjectService(store);
+        var settings = new ProjectSettings(store);
+        Assert.Equal(1, service.Scan().Units);
+        string firstUnit = Assert.Single(store.Units()).Id;
+        if (switchSource)
+        {
+            string second = Directory.CreateDirectory(ws.PathOf("second")).FullName;
+            File.WriteAllText(Path.Combine(second, "menu.json"), """{"menu":"Choose a new game"}""");
+            store.ChangeSource(second);
+            Assert.Equal(1, service.Scan().Units);
+            WriteCatalog(second);
+        }
+        else service.SelectPackage(null);
+
+        settings.WriteScanErrors([new("old.pak", "Old error")]);
+        settings.WriteScanAdvisories([new("old.ini", "Old advisory")]);
+        string originalVersion = settings.ScanVersion;
+        service.EnsureCatalogSelected();
+        Assert.Equal(StarTruckerCatalog.LanguageArchive, service.SelectedPackage);
+        Assert.Empty(settings.ReadScanErrors());
+        Assert.Empty(settings.ReadScanAdvisories());
+        string version = settings.ScanVersion;
+        Assert.NotEqual(originalVersion, version);
+        if (switchSource) Assert.Empty(store.Units());
+        else Assert.Equal(firstUnit, Assert.Single(store.Units()).Id);
+
+        settings.WriteScanAdvisories([new("strings.xml", "Current advisory")]);
+        service.EnsureCatalogSelected();
+        Assert.Equal(version, settings.ScanVersion);
+        Assert.Single(settings.ReadScanAdvisories());
+        Assert.Equal(1, service.Scan().Units);
+        Assert.Equal(switchSource, firstUnit != Assert.Single(store.Units()).Id);
+    }
+
     [Fact]
     public void StarTruckerArchiveStableIdsAmbiguousDuplicatesAndLocales()
     {
@@ -428,6 +478,14 @@ public sealed class ContainerAndFormatTests
         Assert.Equal(sampleBytes.Length, ArabicFontCatalog.LoadBytes(resolved).Length);
 
         // Invalid font file rejected cleanly
+        byte[] truncated = new byte[28];
+        truncated[1] = 1;
+        truncated[5] = 1;
+        "cmap"u8.CopyTo(truncated.AsSpan(12));
+        truncated.AsSpan(20, 8).Fill(0xFF);
+        Assert.False(ArabicFontCatalog.SupportsLatinAndArabic(truncated));
+        Assert.Equal(0, ArabicFontCatalog.Inspect(truncated).PresentationFormsCount);
+
         var bad = ArabicFontCatalog.Inspect("not a font"u8);
         Assert.False(bad.IsValidFont);
     }

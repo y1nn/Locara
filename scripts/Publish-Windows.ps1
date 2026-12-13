@@ -12,7 +12,7 @@ Push-Location -LiteralPath $repository
 try {
     $publishArgs = @(
         'publish', 'src/Locara.Desktop', '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
-        '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true', '-p:DebugType=embedded',
+        '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true', '-p:DebugType=none', '-p:DebugSymbols=false',
         '-p:NuGetLockFilePath=packages.windows-x64.lock.json', '-p:RestoreLockedMode=true', '-o', $publish
     )
     & $Dotnet @publishArgs

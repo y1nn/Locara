@@ -45,29 +45,40 @@ public sealed class ReviewExchange(ProjectStore store)
 
     public IReadOnlyList<ReviewChange> Preview(string file)
     {
-        var rows = DelimitedFormat.Parse(File.ReadAllText(file, Encoding.UTF8), ',');
+        string path = Path.GetFullPath(file);
+        Identity.RequireNoLinks(path);
+        using var stream = File.OpenRead(path);
+        if (stream.Length > 64L * 1024 * 1024)
+            throw new InvalidDataException("حجم ملف المراجعة يتجاوز 64 ميغابايت. قسّم المراجعة إلى ملفات أصغر.");
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        var rows = DelimitedFormat.Parse(reader.ReadToEnd(), ',', maxColumns: Header.Length, maxRows: 500_001);
         if (rows.Count == 0 || !rows[0].SequenceEqual(Header))
             throw new InvalidDataException("اختر ملف مراجعة CSV صادراً من Locara.");
         string id = ProjectId();
         string engine = new ProjectSettings(store).ScannedEngine;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var changes = new List<ReviewChange>();
-        foreach (var fields in rows.Skip(1))
+        foreach (var batch in rows.Skip(1).Chunk(1024))
         {
-            if (fields.Count != Header.Length || fields[0] != id || !seen.Add(fields[1])
-                || !long.TryParse(fields[3], NumberStyles.None, CultureInfo.InvariantCulture, out long revision))
-                throw new InvalidDataException("ملف المراجعة من مشروع مختلف أو يحتوي على صف مكرر أو بيانات تعريف غير صالحة.");
-            string proposed = UnescapeFormula(fields[6]);
-            var row = store.UnitsById(fields[1]);
-            if (string.IsNullOrWhiteSpace(proposed) || row?.Target == proposed) continue;
-            string issue = row switch
+            var ids = batch.Where(fields => fields.Count == Header.Length).Select(fields => fields[1]).ToArray();
+            var units = store.UnitsByExactIds(ids).ToDictionary(row => row.Id, StringComparer.Ordinal);
+            foreach (var fields in batch)
             {
-                null => "السطر غير متاح في المصدر الحالي.",
-                _ when Fingerprint(row.Source) != fields[2] || row.Revision != revision =>
-                    "تغيّر الأصل أو المسودة منذ تصدير المراجعة.",
-                _ => Tokens.Validate(row.Source, proposed, engine)
-            };
-            changes.Add(new(row, row?.Source ?? UnescapeFormula(fields[4]), row?.Target ?? "", proposed, issue));
+                if (fields.Count != Header.Length || fields[0] != id || !seen.Add(fields[1])
+                    || !long.TryParse(fields[3], NumberStyles.None, CultureInfo.InvariantCulture, out long revision))
+                    throw new InvalidDataException("ملف المراجعة من مشروع مختلف أو يحتوي على صف مكرر أو بيانات تعريف غير صالحة.");
+                string proposed = UnescapeFormula(fields[6]);
+                var row = units.GetValueOrDefault(fields[1]);
+                if (string.IsNullOrWhiteSpace(proposed) || row?.Target == proposed) continue;
+                string issue = row switch
+                {
+                    null => "السطر غير متاح في المصدر الحالي.",
+                    _ when Fingerprint(row.Source) != fields[2] || row.Revision != revision =>
+                        "تغيّر الأصل أو المسودة منذ تصدير المراجعة.",
+                    _ => Tokens.Validate(row.Source, proposed, engine)
+                };
+                changes.Add(new(row, row?.Source ?? UnescapeFormula(fields[4]), row?.Target ?? "", proposed, issue));
+            }
         }
         return changes;
     }

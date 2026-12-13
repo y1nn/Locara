@@ -29,6 +29,20 @@ public sealed class CompoundResourceAndStandaloneTests
     }
 
     [Fact]
+    public void SplitProbeRejectsMismatchedCompanionBeforeAllocatingItsContents()
+    {
+        using var ws = new TempWorkspace();
+        var (header, _) = BuildSplitStringTable("Menu", [("Play", "Start Expedition")]);
+        string path = ws.PathOf("Menu.uasset");
+        File.WriteAllBytes(path, header);
+        using (var stream = File.Create(Path.ChangeExtension(path, ".uexp")))
+            stream.SetLength(8 * 1024 * 1024);
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        Assert.False(UnrealStringTableFormat.HasStringTable(path));
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - start < 1024 * 1024);
+    }
+
+    [Fact]
     public void StandaloneSplitUassetSourceBuildsCompleteUassetUexpPairWithManifestAndMatchingSerialSize()
     {
         using var ws = new TempWorkspace();

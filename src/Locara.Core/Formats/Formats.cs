@@ -141,7 +141,7 @@ public sealed class DelimitedFormat(char delimiter) : IFormatHandler
 {
     public string Name => delimiter == ',' ? "csv" : "tsv";
     public bool Supports(string path) => Path.GetExtension(path).Equals("." + Name, StringComparison.OrdinalIgnoreCase);
-    internal static List<List<string>> Parse(string text, char separator)
+    internal static List<List<string>> Parse(string text, char separator, int maxColumns = int.MaxValue, int maxRows = int.MaxValue)
     {
         var rows = new List<List<string>>(); var row = new List<string>(); var field = new StringBuilder(); bool quoted = false;
         for (int i = 0; i < text.Length; i++)
@@ -150,13 +150,21 @@ public sealed class DelimitedFormat(char delimiter) : IFormatHandler
             if (c == '"') { if (quoted && i + 1 < text.Length && text[i+1] == '"') { field.Append('"'); i++; } else quoted = !quoted; }
             else if (!quoted && (c == separator || c == '\r' || c == '\n'))
             {
+                if (rows.Count >= maxRows || row.Count >= maxColumns)
+                    throw new InvalidDataException("ملف المراجعة يتجاوز عدد الصفوف أو الأعمدة المسموح.");
                 row.Add(field.ToString()); field.Clear();
                 if (c != separator) { rows.Add(row); row = []; if (c == '\r' && i+1 < text.Length && text[i+1] == '\n') i++; }
             }
             else field.Append(c);
         }
         if (quoted) throw new InvalidDataException("Unclosed quoted field.");
-        if (field.Length > 0 || row.Count > 0) { row.Add(field.ToString()); rows.Add(row); }
+        if (field.Length > 0 || row.Count > 0)
+        {
+            if (rows.Count >= maxRows || row.Count >= maxColumns)
+                throw new InvalidDataException("ملف المراجعة يتجاوز عدد الصفوف أو الأعمدة المسموح.");
+            row.Add(field.ToString());
+            rows.Add(row);
+        }
         return rows;
     }
     internal static int SourceColumn(IReadOnlyList<string> headers)
