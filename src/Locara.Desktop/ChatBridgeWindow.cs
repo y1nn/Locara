@@ -32,8 +32,7 @@ internal sealed class ChatBridgeWindow : Window
 
     private readonly string projectPath;
     private readonly string engine;
-    private readonly IReadOnlyList<Unit>? explicitScope;
-    private readonly List<ContextLine> rollingContext = [];
+    private readonly ChatBridgeSession session;
 
     private readonly RadioButton copyModeTab = new() { Content = "نسخ ولصق سريع (دفعة واحدة)", GroupName = "BridgeModes" };
     private readonly RadioButton agentPackTab = new() { Content = "حزمة ملفات للوكيل (آلاف السطور)", GroupName = "BridgeModes" };
@@ -112,7 +111,7 @@ internal sealed class ChatBridgeWindow : Window
         _ = scope;
         this.projectPath = projectPath;
         this.engine = engine;
-        this.explicitScope = explicitScope;
+        session = new ChatBridgeSession(explicitScope);
 
         Title = "جسر الاشتراكات (ChatGPT / Claude / Antigravity)";
         Width = 980;
@@ -163,11 +162,9 @@ internal sealed class ChatBridgeWindow : Window
         unitFilterBox.Items.Add(filterPendingItem);
         unitFilterBox.Items.Add(filterDraftsItem);
         unitFilterBox.Items.Add(filterAllItem);
-        unitFilterBox.SelectionChanged += (_, _) =>
+        unitFilterBox.SelectionChanged += async (_, _) =>
         {
-            if (updatingFilter) return;
-            LoadCurrentBatch();
-            RefreshAgentPackSummary();
+            if (!updatingFilter && !isBusy) await LoadCurrentBatchAsync();
         };
 
         var filterWrap = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -201,14 +198,21 @@ internal sealed class ChatBridgeWindow : Window
         layout.Children.Add(container);
         Content = layout;
 
-        RefreshScopeCountsAndLabels(initialFilter);
-        LoadCurrentBatch();
-        RefreshAgentPackSummary();
-
-        if ((currentBatch?.TotalPendingInScope ?? 0) > 250)
-            agentPackTab.IsChecked = true;
-        else
-            copyModeTab.IsChecked = true;
+        replyBox.TextChanged += (_, _) =>
+        {
+            currentParse = null;
+            previewGrid.ItemsSource = null;
+            SyncPrimaryActionState();
+        };
+        Closing += (_, args) => { if (isBusy) args.Cancel = true; };
+        Loaded += async (_, _) =>
+        {
+            await LoadCurrentBatchAsync(initialFilter);
+            if ((currentBatch?.TotalPendingInScope ?? 0) > 250)
+                agentPackTab.IsChecked = true;
+            else
+                copyModeTab.IsChecked = true;
+        };
     }
 
     private ChatBridgeUnitFilter SelectedUnitFilter => (unitFilterBox.SelectedValue as string) switch
@@ -220,16 +224,7 @@ internal sealed class ChatBridgeWindow : Window
 
     private void RefreshScopeCountsAndLabels(ChatBridgeUnitFilter? preferredInitialFilter = null)
     {
-        try
-        {
-            using var store = new ProjectStore(projectPath);
-            lastCounts = ChatBridge.CountScope(store, explicitScope);
-        }
-        catch
-        {
-            lastCounts = new(0, 0, 0, 0);
-        }
-
+        lastCounts = session.Counts;
         updatingFilter = true;
         try
         {
@@ -258,6 +253,8 @@ internal sealed class ChatBridgeWindow : Window
 
     private string DescribeZeroUnitsMessage()
     {
+        if (TotalSavedCount > 0 && session.RemainingCount == 0)
+            return "اكتملت معالجة النصوص المتاحة في هذا النطاق لهذه الجلسة.";
         if (lastCounts.Total == 0)
             return "لم يُعثر على نصوص في المشروع — افحص ملفات اللعبة أولاً من المرحلة 1 (المصدر والملفات).";
 
@@ -284,7 +281,7 @@ internal sealed class ChatBridgeWindow : Window
         batchSizeBox.Items.Add(new ComboBoxItem { Content = "100 نص / دفعة", Tag = "100" });
         batchSizeBox.Items.Add(new ComboBoxItem { Content = "200 نص / دفعة", Tag = "200" });
         batchSizeBox.SelectedValue = "40";
-        batchSizeBox.SelectionChanged += (_, _) => LoadCurrentBatch();
+        batchSizeBox.SelectionChanged += async (_, _) => await LoadCurrentBatchAsync();
 
         var topBar = CreateSubtleTopBar(summaryText, batchSizeBox);
         Grid.SetRow(topBar, 0);
@@ -298,7 +295,7 @@ internal sealed class ChatBridgeWindow : Window
         refreshBtn.SetResourceReference(StyleProperty, "GhostButtonStyle");
         refreshBtn.Padding = new Thickness(10, 5, 10, 5);
         refreshBtn.Margin = new Thickness(0, 0, 10, 0);
-        refreshBtn.Click += (_, _) => LoadCurrentBatch();
+        refreshBtn.Click += async (_, _) => await LoadCurrentBatchAsync(refresh: true);
         copyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessFg");
 
         var step1Header = new WrapPanel { Margin = new Thickness(0, 0, 0, 6), VerticalAlignment = VerticalAlignment.Center };
@@ -319,7 +316,7 @@ internal sealed class ChatBridgeWindow : Window
         pasteBtn.Click += PasteReplyClick;
         parseBtn.Padding = new Thickness(11, 5, 11, 5);
         parseBtn.Margin = new Thickness(0, 0, 6, 0);
-        parseBtn.Click += (_, _) => ParseCurrentReply();
+        parseBtn.Click += async (_, _) => await ParseCurrentReplyAsync();
         clearBtn.SetResourceReference(StyleProperty, "GhostButtonStyle");
         clearBtn.Padding = new Thickness(9, 5, 9, 5);
         clearBtn.Margin = new Thickness(0);
@@ -555,13 +552,24 @@ internal sealed class ChatBridgeWindow : Window
     private int SelectedPackBatchSize =>
         int.TryParse(packBatchSizeBox.SelectedValue as string, out int n) ? Math.Clamp(n, 20, 500) : 150;
 
-    private void LoadCurrentBatch()
+    private async Task LoadCurrentBatchAsync(ChatBridgeUnitFilter? initialFilter = null, bool refresh = false)
     {
-        try
+        SetBusy(true);
+        var size = SelectedBatchSize;
+        var filter = initialFilter ?? SelectedUnitFilter;
+        Task<ChatBridgeBatch> LoadAsync(ChatBridgeUnitFilter requested) => Task.Run(() =>
         {
             using var store = new ProjectStore(projectPath);
-            currentBatch = ChatBridge.CreateBatch(store, SelectedBatchSize, rollingContext, explicitScope, SelectedUnitFilter);
-            currentParse = null;
+            return session.Next(store, requested, size, refresh);
+        });
+        currentBatch = null;
+        currentParse = null;
+        promptBox.Clear();
+        try
+        {
+            currentBatch = await LoadAsync(filter);
+            RefreshScopeCountsAndLabels(initialFilter);
+            if (SelectedUnitFilter != filter) currentBatch = await LoadAsync(SelectedUnitFilter);
             previewGrid.ItemsSource = null;
             replyBox.Clear();
             copyStatusText.Text = "";
@@ -598,16 +606,12 @@ internal sealed class ChatBridgeWindow : Window
             parseStatusText.Text = error.Message;
             parseStatusText.SetResourceReference(TextBlock.ForegroundProperty, "DangerFg");
         }
+        finally { SetBusy(false); }
     }
 
     private void RefreshAgentPackSummary()
     {
-        int matchingCount = SelectedUnitFilter switch
-        {
-            ChatBridgeUnitFilter.DraftsForReview => lastCounts.Drafts,
-            ChatBridgeUnitFilter.AllUnits => lastCounts.Total,
-            _ => lastCounts.Pending
-        };
+        int matchingCount = currentBatch == null ? 0 : session.RemainingCount;
         int packSize = SelectedPackBatchSize;
         int files = matchingCount == 0 ? 0 : (int)Math.Ceiling((double)matchingCount / packSize);
         packSummaryText.Text = matchingCount == 0
@@ -630,7 +634,7 @@ internal sealed class ChatBridgeWindow : Window
         }
     }
 
-    private void PasteReplyClick(object sender, RoutedEventArgs e)
+    private async void PasteReplyClick(object sender, RoutedEventArgs e)
     {
         try
         {
@@ -642,7 +646,7 @@ internal sealed class ChatBridgeWindow : Window
                 return;
             }
             replyBox.Text = text;
-            ParseCurrentReply();
+            await ParseCurrentReplyAsync();
         }
         catch (ExternalException)
         {
@@ -651,16 +655,20 @@ internal sealed class ChatBridgeWindow : Window
         }
     }
 
-    private void ParseCurrentReply()
+    private async Task ParseCurrentReplyAsync()
     {
         if (currentBatch == null || currentBatch.Entries.Count == 0) return;
+        var batch = currentBatch;
+        string reply = replyBox.Text;
+        SetBusy(true);
+        currentParse = null;
         try
         {
-            IReadOnlyDictionary<string, string> manualGlossary;
-            using (var store = new ProjectStore(projectPath))
-                manualGlossary = store.Glossary();
-
-            currentParse = ChatBridge.ParseReply(currentBatch, replyBox.Text, engine, manualGlossary);
+            currentParse = await Task.Run(() =>
+            {
+                using var store = new ProjectStore(projectPath);
+                return ChatBridge.ParseReply(batch, reply, engine, store.Glossary());
+            });
             if (!currentParse.IsValid)
             {
                 previewGrid.ItemsSource = null;
@@ -697,6 +705,7 @@ internal sealed class ChatBridgeWindow : Window
             parseStatusText.Text = error.Message;
             parseStatusText.SetResourceReference(TextBlock.ForegroundProperty, "DangerFg");
         }
+        finally { SetBusy(false); }
     }
 
     private async void ExportAgentPackClick(object sender, RoutedEventArgs e)
@@ -706,19 +715,19 @@ internal sealed class ChatBridgeWindow : Window
         if (picker.ShowDialog(this) != true) return;
 
         string chosenDir = picker.FolderName;
-        string targetDir = Directory.EnumerateFileSystemEntries(chosenDir).Any()
-            ? Path.Combine(chosenDir, "Locara-AgentPack")
-            : chosenDir;
-
         int packSize = SelectedPackBatchSize;
-        ChatBridgeUnitFilter filter = SelectedUnitFilter;
         SetBusy(true);
         try
         {
             var result = await Task.Run(() =>
             {
                 using var store = new ProjectStore(projectPath);
-                return ChatBridge.ExportAgentPack(store, targetDir, packSize, explicitScope, filter);
+                string targetDir = Directory.EnumerateFileSystemEntries(chosenDir).Any()
+                    ? Path.Combine(chosenDir, "Locara-AgentPack")
+                    : chosenDir;
+                if (Directory.Exists(targetDir) && Directory.EnumerateFileSystemEntries(targetDir).Any())
+                    throw new InvalidOperationException("اختر مجلداً فارغاً لحماية ملفات الحزمة السابقة.");
+                return session.ExportRemaining(store, targetDir, packSize);
             });
 
             lastExportedPackDir = result.OutputDirectory;
@@ -786,10 +795,11 @@ internal sealed class ChatBridgeWindow : Window
         SetBusy(true);
         try
         {
-            var preview = await Task.Run(() =>
+            var (preview, rows) = await Task.Run(() =>
             {
                 using var store = new ProjectStore(projectPath);
-                return ChatBridge.PreviewAgentPackImport(store, folderPath);
+                var data = ChatBridge.PreviewAgentPackImport(store, folderPath);
+                return (data, data.Items.Select(i => new PreviewRowView(i)).ToList());
             });
 
             currentPackPreview = preview;
@@ -798,13 +808,16 @@ internal sealed class ChatBridgeWindow : Window
             copyAgentPromptBtn.IsEnabled = true;
             recheckExportedBtn.Visibility = Visibility.Visible;
 
-            packPreviewGrid.ItemsSource = preview.Items.Select(i => new PreviewRowView(i)).ToList();
+            packPreviewGrid.ItemsSource = rows;
 
             var parts = new List<string>
             {
                 $"الدفعات المترجمة: {preview.TranslatedBatchesFound:N0}/{preview.TotalBatchesInPack:N0}",
                 $"جاهز للحفظ: {preview.ReadyCount:N0}"
             };
+            if (preview.MissingEntryCount > 0)
+                parts.Add($"أسطر مفقودة داخل ملفات الرد: {preview.MissingEntryCount:N0} (" +
+                    string.Join("، ", preview.MissingEntriesByBatch.Take(5).Select(x => $"دفعة {x.Key}: {x.Value}")) + ")");
             if (preview.TokenErrorCount > 0) parts.Add($"أخطاء رموز (ستُتخطّى): {preview.TokenErrorCount:N0}");
             if (preview.StaleOrAlreadyTranslatedCount > 0) parts.Add($"مُنجَز/متغيّر مسبقاً: {preview.StaleOrAlreadyTranslatedCount:N0}");
             if (preview.GlossaryWarningCount > 0) parts.Add($"ملاحظات معجم: {preview.GlossaryWarningCount:N0}");
@@ -815,7 +828,7 @@ internal sealed class ChatBridgeWindow : Window
                 + (preview.ParseErrors.Count > 0 ? "\n" + string.Join("\n", preview.ParseErrors.Take(3)) : "");
             packImportStatusText.SetResourceReference(
                 TextBlock.ForegroundProperty,
-                preview.ParseErrors.Count > 0 || preview.TokenErrorCount > 0 ? "WarningFg"
+                preview.ParseErrors.Count > 0 || preview.TokenErrorCount > 0 || preview.MissingEntryCount > 0 ? "WarningFg"
                 : preview.ReadyCount > 0 ? "SuccessFg" : "TextSecondary");
         }
         catch (Exception error)
@@ -838,50 +851,41 @@ internal sealed class ChatBridgeWindow : Window
         if (IsAgentPackMode)
             await ApplyAgentPackAsync();
         else
-            ApplyCopyPasteAndAdvance();
+            await ApplyCopyPasteAndAdvanceAsync();
     }
 
-    private void ApplyCopyPasteAndAdvance()
+    private async Task ApplyCopyPasteAndAdvanceAsync()
     {
-        if (currentParse == null || !currentParse.IsValid) return;
-        bool pendingOnly = SelectedUnitFilter == ChatBridgeUnitFilter.PendingOnly;
+        if (currentParse is not { IsValid: true } parsed) return;
+        bool approve = autoApproveCheck.IsChecked == true;
+        SetBusy(true);
         try
         {
-            ChatBridgeApplyResult applied;
-            using (var store = new ProjectStore(projectPath))
-                applied = ChatBridge.Apply(
-                    store,
-                    currentParse,
-                    autoApprove: autoApproveCheck.IsChecked == true,
-                    skipTokenErrors: true,
-                    pendingOnly: pendingOnly);
+            var applied = await Task.Run(() =>
+            {
+                using var store = new ProjectStore(projectPath);
+                return session.Apply(store, parsed, approve);
+            });
+            if (applied.AppliedCount == 0)
+            {
+                parseStatusText.Text = "لم تُحفظ أي ترجمة. حدّث الدفعة لمراجعة الأسطر المتغيّرة.";
+                parseStatusText.SetResourceReference(TextBlock.ForegroundProperty, "WarningFg");
+                return;
+            }
 
             TotalSavedCount += applied.AppliedCount;
-            if (applied.NewlyApprovedPairs.Count > 0)
-                AllNewlyApprovedPairs.AddRange(applied.NewlyApprovedPairs);
-
-            foreach (var item in currentParse.Items.Where(i => !i.HasTokenError))
-            {
-                GameTermMiner.TryExtractSpeaker(item.Unit.Source, item.Unit.Context, out string speaker);
-                rollingContext.Add(new ContextLine(
-                    item.Unit.Source,
-                    item.Target,
-                    string.IsNullOrWhiteSpace(speaker) ? null : speaker));
-            }
-            if (rollingContext.Count > 6)
-                rollingContext.RemoveRange(0, rollingContext.Count - 6);
-
-            RefreshScopeCountsAndLabels();
-            LoadCurrentBatch();
-            RefreshAgentPackSummary();
-            if (applied.AppliedCount > 0 && currentBatch?.Entries.Count > 0)
-                copyStatusText.Text = $"حُفظت {applied.AppliedCount:N0} ترجمة — الدفعة التالية جاهزة للنسخ.";
+            AllNewlyApprovedPairs.AddRange(applied.NewlyApprovedPairs);
+            await LoadCurrentBatchAsync();
+            if (currentBatch?.Entries.Count > 0)
+                copyStatusText.Text = $"حُفظت {applied.AppliedCount:N0} ترجمة — الدفعة التالية جاهزة للنسخ."
+                    + (applied.SkippedStaleCount > 0 ? $" · أسطر تغيّرت: {applied.SkippedStaleCount:N0}" : "");
         }
         catch (Exception error)
         {
             parseStatusText.Text = error.Message;
             parseStatusText.SetResourceReference(TextBlock.ForegroundProperty, "DangerFg");
         }
+        finally { SetBusy(false); }
     }
 
     private async Task ApplyAgentPackAsync()
@@ -894,7 +898,9 @@ internal sealed class ChatBridgeWindow : Window
             var result = await Task.Run(() =>
             {
                 using var store = new ProjectStore(projectPath);
-                return ChatBridge.ApplyAgentPack(store, preview, autoApprove, skipTokenErrors: true);
+                var saved = ChatBridge.ApplyAgentPack(store, preview, autoApprove, skipTokenErrors: true);
+                session.RecordPackImport(preview.UnitFilter, saved);
+                return saved;
             });
 
             TotalSavedCount += result.AppliedCount;
@@ -907,12 +913,12 @@ internal sealed class ChatBridgeWindow : Window
                 $"تم حفظ {result.AppliedCount:N0} ترجمة في المشروع ✓"
                 + (result.ApprovedCount > 0 ? $" (معتمد: {result.ApprovedCount:N0})" : "")
                 + (result.SkippedTokenErrorCount > 0 ? $" · تخطّي أخطاء رموز: {result.SkippedTokenErrorCount:N0}" : "")
+                + (result.SkippedStaleCount > 0 ? $" · أسطر تغيّرت: {result.SkippedStaleCount:N0}" : "")
+                + (preview.MissingEntryCount > 0 ? $" · أسطر مفقودة: {preview.MissingEntryCount:N0}" : "")
                 + (preview.MissingBatchFiles > 0 ? $" · متبقٍ {preview.MissingBatchFiles:N0} ملف دفعة غير مترجم بعد." : "");
             packImportStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessFg");
 
-            RefreshScopeCountsAndLabels();
-            LoadCurrentBatch();
-            RefreshAgentPackSummary();
+            await LoadCurrentBatchAsync(refresh: true);
         }
         catch (Exception error)
         {
@@ -929,6 +935,8 @@ internal sealed class ChatBridgeWindow : Window
     private void SetBusy(bool busy)
     {
         isBusy = busy;
+        unitFilterBox.IsEnabled = copyModeTab.IsEnabled = agentPackTab.IsEnabled = !busy;
+        copyPasteRoot.IsEnabled = agentPackRoot.IsEnabled = autoApproveCheck.IsEnabled = !busy;
         pickImportDirBtn.IsEnabled = !busy;
         recheckExportedBtn.IsEnabled = !busy;
         RefreshAgentPackSummary();

@@ -86,10 +86,52 @@ public sealed class ProjectSettings(ProjectStore store)
         set => store.Set(GettextPoTargetKey, (value ?? "").Trim());
     }
 
+    // Desktop opens a new connection for each operation. Never serialize session credentials.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> SessionKeys =
+        new(StringComparer.OrdinalIgnoreCase);
+    private string SessionId => Path.TrimEndingDirectorySeparator(store.DirectoryPath) + "|" + SourceScope;
+    private string StoredKeyName => UnrealAesKeySetting + ":" + SourceScope;
+    private string SavedKey => store.Get(StoredKeyName) is { Length: > 0 } key
+        ? key : store.Get(UnrealAesKeySetting).Trim();
+
+    public bool HasSavedUnrealAesKey => SavedKey.Length > 0;
+
     public string UnrealAesKey
     {
-        get => store.Get(UnrealAesKeySetting).Trim();
-        set => store.Set(UnrealAesKeySetting, (value ?? "").Trim());
+        get => SessionKeys.TryGetValue(SessionId, out var key) ? key : SavedKey;
+        set
+        {
+            string key = (value ?? "").Trim();
+            // A savepoint also works when migrating a legacy key inside ChangeSource.
+            store.Execute("SAVEPOINT save_unreal_key");
+            try
+            {
+                store.Set(StoredKeyName, key);
+                store.Execute("DELETE FROM settings WHERE key=$legacy", ("$legacy", UnrealAesKeySetting));
+                store.Execute("RELEASE save_unreal_key");
+            }
+            catch
+            {
+                store.Execute("ROLLBACK TO save_unreal_key; RELEASE save_unreal_key");
+                throw;
+            }
+            SessionKeys.TryRemove(SessionId, out _);
+        }
+    }
+
+    public void SetUnrealAesKeyForSession(string value)
+    {
+        string key = value.Trim();
+        if (key.Length == 0) SessionKeys.TryRemove(SessionId, out _);
+        else SessionKeys[SessionId] = key;
+    }
+
+    public static void ForgetSessionKeys(string projectPath)
+    {
+        string prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectPath)) + "|";
+        foreach (string key in SessionKeys.Keys)
+            if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                SessionKeys.TryRemove(key, out _);
     }
 
     public ContentCategory SelectedContentCategories

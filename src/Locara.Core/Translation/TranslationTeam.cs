@@ -27,9 +27,9 @@ public sealed record TeamPlan(string Id, string Scope, string Package, string En
 {
     private static readonly ConditionalWeakTable<Dictionary<string, string>, CompiledGlossary> Compiled = new();
     internal CompiledGlossary CompiledManualGlossary => Compiled.GetValue(Glossary, static terms => GlossaryConsistencyChecker.Compile(terms));
-    public bool UseSupervisor => !Settings.FastMode && !Settings.ReviewDrafts
-        && ((Workers > 1 && Batches.Select(batch => batch.Section).Distinct(StringComparer.Ordinal).Skip(1).Any())
-            || Batches.Sum(batch => batch.Rows.Length) >= 12);
+    public bool UseSupervisor => TeamBatchPlanner.UseSupervisor(Settings.FastMode, Settings.ReviewDrafts,
+        Workers, Batches.Select(batch => batch.Section).Distinct(StringComparer.Ordinal).Skip(1).Any(),
+        Batches.Sum(batch => batch.Rows.Length));
 }
 public sealed record TeamRequest(string Role, string Model, string Instructions, string Data,
     int WorkerId = 0, string Profile = "", IReadOnlyList<ChatTurn>? History = null)
@@ -149,6 +149,7 @@ internal sealed class RouteCooldownGate
 
 public sealed partial class TranslationTeam(ProjectStore store)
 {
+    public const string ScoutFallbackStage = "توزيع بديل";
     private const int MaxWorkers = 16;
     private static readonly object LogLock = new();
 
@@ -206,49 +207,27 @@ public sealed partial class TranslationTeam(ProjectStore store)
             ? selection.Where(row => (row.Status is "translated" or "imported" || (settings.IncludeApproved && row.Status == "approved"))
                 && !string.IsNullOrWhiteSpace(row.Target))
             : selection.Where(row => row.Status == "pending");
-        var sections = filtered.DistinctBy(row => row.Id)
-            .GroupBy(SectionName)
-            .ToArray();
-        int chunkSize = Math.Clamp(settings.BatchSize > 0 ? settings.BatchSize : options.BatchSize, 1, 80);
-        int nextId = 0;
-        var locatorOrder = StringComparer.Create(System.Globalization.CultureInfo.InvariantCulture,
-            System.Globalization.CompareOptions.NumericOrdering);
-        const int maxBatchCharacters = 8000;
-        var batchList = new List<TeamBatch>();
         string engine = store.Get("scanned_engine");
-        foreach (var section in sections)
+        TeamRow Prepare(Unit row)
         {
-            var currentChunk = new List<TeamRow>(chunkSize);
-            int currentChars = 0;
-            foreach (var row in section.OrderBy(row => row.Locator, locatorOrder))
-            {
-                if (currentChunk.Count > 0 && (currentChunk.Count >= chunkSize || currentChars + row.Source.Length > maxBatchCharacters))
-                {
-                    batchList.Add(new TeamBatch(++nextId, section.Key, currentChunk.ToArray()));
-                    currentChunk.Clear();
-                    currentChars = 0;
-                }
-                var lenEval = UiLengthGuard.Evaluate(row.Source, row.Target, row.Context, row.Locator, engine);
-                currentChunk.Add(new TeamRow(row.Id, row.Revision, row.Source, row.Context,
-                    settings.ReviewDrafts ? row.Target : "",
-                    MaxTargetChars: lenEval.Severity != UiLengthSeverity.NotApplicable && lenEval.RecommendedMaxLength > 0
-                        ? lenEval.RecommendedMaxLength : 0) { Path = row.Path, Locator = row.Locator });
-                currentChars += row.Source.Length;
-            }
-            if (currentChunk.Count > 0)
-                batchList.Add(new TeamBatch(++nextId, section.Key, currentChunk.ToArray()));
+            var lenEval = UiLengthGuard.Evaluate(row.Source, row.Target, row.Context, row.Locator, engine);
+            return new TeamRow(row.Id, row.Revision, row.Source, row.Context,
+                settings.ReviewDrafts ? row.Target : "",
+                MaxTargetChars: lenEval.Severity != UiLengthSeverity.NotApplicable && lenEval.RecommendedMaxLength > 0
+                    ? lenEval.RecommendedMaxLength : 0) { Path = row.Path, Locator = row.Locator };
         }
-        var batches = batchList.ToArray();
+        var batches = TeamBatchPlanner.Partition(filtered.DistinctBy(row => row.Id), options, settings)
+            .Select((chunk, index) => new TeamBatch(index + 1, chunk.Section, chunk.Rows.Select(Prepare).ToArray()))
+            .ToArray();
         if (batches.Length == 0)
             throw new InvalidOperationException(settings.ReviewDrafts
                 ? "لا توجد مسودات للمراجعة في النطاق المحدد."
                 : "لا توجد نصوص معلّقة في نطاق الفريق.");
-        int workers = settings.Workers == 0
-            ? ((sections.Length > 1 || batches.Length >= 4) && options.MaxRequests > batches.Length * 2L ? Math.Min(4, batches.Length) : 1)
-            : settings.Workers;
+        int workers = TeamBatchPlanner.ResolveWorkers(settings.Workers, options.MaxRequests,
+            batches.Any(batch => batch.Section != batches[0].Section), batches.Length);
         var prompts = new[] { "supervisor", "translator", "reviewer" }.ToDictionary(role => role, role => MakeInstructions(role, settings));
         return new(Guid.NewGuid().ToString("N"), store.Get("source_scope"), store.Get("scanned_package"), store.Get("scanned_engine"),
-            TranslationRunner.Connection(options), settings, prompts, store.Glossary(), batches, Math.Min(workers, batches.Length));
+            TranslationRunner.Connection(options), settings, prompts, store.Glossary(), batches, workers);
     }
 
     internal static string SectionName(Unit row)
@@ -485,9 +464,10 @@ public sealed partial class TranslationTeam(ProjectStore store)
                     var fallbackSections = plan.Batches.Select(batch => batch.Section).Distinct()
                         .Select((section, index) => (section, worker: index % concurrency + 1))
                         .ToDictionary(item => item.section, item => new Assignment(item.worker, ""));
-                    plannedState = new SupervisorState(Sections: fallbackSections, WorldBrief: worldBrief);
+                    plannedState = new SupervisorState(Sections: fallbackSections, WorldBrief: worldBrief,
+                        Error: "تعذّر تحليل الكشّاف. وُزّعت الأقسام تلقائياً دون تعليمات جديدة.");
                     WriteSupervisor(store, plan.Id, plannedState);
-                    WriteLog(logPath, $"Supervisor fallback: {error.Message}");
+                    WriteLog(logPath, $"Supervisor fallback: {error.GetType().Name}");
                     break;
                 }
             }
@@ -500,11 +480,12 @@ public sealed partial class TranslationTeam(ProjectStore store)
             if (plannedState.WorldBrief.Length > 0) worldBrief = plannedState.WorldBrief;
             foreach (var term in plannedState.AutoGlossary ?? []) lore[term.Key] = term.Value;
             int learnedCount = plannedState.AutoGlossary?.Count ?? 0;
-            string scoutDone = learnedCount > 0
+            bool fallback = plannedState.Error.Length > 0;
+            string scoutDone = fallback ? plannedState.Error : learnedCount > 0
                 ? $"جهّز هوية اللعبة ووحد {learnedCount} مصطلحاً عبر {assignments.Count} أقسام"
                 : $"جهّز تعليمات {assignments.Count} أقسام";
             progress?.Report(telemetry.Snapshot(plan.Batches.Length, "",
-                new AgentActivity(0, "بوت الكشّاف", "انتهى", "", 0, assignments.Count, scoutDone,
+                new AgentActivity(0, "بوت الكشّاف", fallback ? ScoutFallbackStage : "انتهى", "", 0, assignments.Count, scoutDone,
                     Model: supRoute.Model, Profile: supRoute.ProfileName)));
         }
 

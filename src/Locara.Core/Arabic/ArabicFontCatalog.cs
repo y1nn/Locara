@@ -154,63 +154,13 @@ public static class ArabicFontCatalog
         if (12 + numTables * 16 > bytes.Length)
             return new(false, 0, false, "ترويسة ملف الخط تالفة.");
 
-        int cmapOffset = -1;
-        int cmapLength = 0;
-        for (int i = 0; i < numTables; i++)
-        {
-            int rec = 12 + i * 16;
-            if (bytes.Slice(rec, 4).SequenceEqual("cmap"u8))
-            {
-                cmapOffset = checked((int)BinaryPrimitives.ReadUInt32BigEndian(bytes[(rec + 8)..]));
-                cmapLength = checked((int)BinaryPrimitives.ReadUInt32BigEndian(bytes[(rec + 12)..]));
-                break;
-            }
-        }
-        if (cmapOffset < 0 || cmapOffset + 4 > bytes.Length || cmapLength < 4)
-            return new(true, 0, false, "الخط لا يحتوي جدول محارف (cmap) صالح.");
-
-        int numSubtables = BinaryPrimitives.ReadUInt16BigEndian(bytes[(cmapOffset + 2)..]);
         var presForms = new HashSet<int>();
-        for (int i = 0; i < numSubtables; i++)
+        if (!VisitRanges(bytes, numTables, (start, end) =>
         {
-            int rec = cmapOffset + 4 + i * 8;
-            if (rec + 8 > bytes.Length) break;
-            int subOffset = checked((int)BinaryPrimitives.ReadUInt32BigEndian(bytes[(rec + 4)..]));
-            int st = cmapOffset + subOffset;
-            if (st < 0 || st + 4 > bytes.Length) continue;
-            ushort format = BinaryPrimitives.ReadUInt16BigEndian(bytes[st..]);
-            if (format == 4 && st + 14 <= bytes.Length)
-            {
-                int segCount = BinaryPrimitives.ReadUInt16BigEndian(bytes[(st + 6)..]) / 2;
-                int endOff = st + 14;
-                int startOff = endOff + segCount * 2 + 2;
-                if (startOff + segCount * 2 > bytes.Length) continue;
-                for (int s = 0; s < segCount; s++)
-                {
-                    int endCode = BinaryPrimitives.ReadUInt16BigEndian(bytes[(endOff + s * 2)..]);
-                    int startCode = BinaryPrimitives.ReadUInt16BigEndian(bytes[(startOff + s * 2)..]);
-                    if (startCode == 0xFFFF) break;
-                    int lo = Math.Max(startCode, 0xFE70);
-                    int hi = Math.Min(endCode, 0xFEFC);
-                    for (int c = lo; c <= hi; c++) presForms.Add(c);
-                }
-            }
-            else if (format == 12 && st + 16 <= bytes.Length)
-            {
-                int nGroups = checked((int)BinaryPrimitives.ReadUInt32BigEndian(bytes[(st + 12)..]));
-                for (int g = 0; g < nGroups; g++)
-                {
-                    int gOff = st + 16 + g * 12;
-                    if (gOff + 12 > bytes.Length) break;
-                    uint startCode = BinaryPrimitives.ReadUInt32BigEndian(bytes[gOff..]);
-                    uint endCode = BinaryPrimitives.ReadUInt32BigEndian(bytes[(gOff + 4)..]);
-                    if (endCode < 0xFE70 || startCode > 0xFEFC) continue;
-                    int lo = (int)Math.Max(startCode, 0xFE70u);
-                    int hi = (int)Math.Min(endCode, 0xFEFCu);
-                    for (int c = lo; c <= hi; c++) presForms.Add(c);
-                }
-            }
-        }
+            for (int code = Math.Max(start, 0xFE70); code <= Math.Min(end, 0xFEFC); code++)
+                presForms.Add(code);
+        }))
+            return new(true, 0, false, "الخط لا يحتوي جدول محارف (cmap) صالح.");
 
         int count = presForms.Count;
         bool ok = count >= 115;
@@ -228,21 +178,8 @@ public static class ArabicFontCatalog
         int numTables = BinaryPrimitives.ReadUInt16BigEndian(bytes[4..]);
         if (12 + numTables * 16 > bytes.Length) return false;
 
-        int cmapOffset = -1;
-        for (int i = 0; i < numTables; i++)
-        {
-            int rec = 12 + i * 16;
-            if (bytes.Slice(rec, 4).SequenceEqual("cmap"u8))
-            {
-                cmapOffset = checked((int)BinaryPrimitives.ReadUInt32BigEndian(bytes[(rec + 8)..]));
-                break;
-            }
-        }
-        if (cmapOffset < 0 || cmapOffset + 4 > bytes.Length) return false;
-
         bool hasUpperA = false, hasLowerZ = false, hasDigit0 = false;
         var arabicSeen = new HashSet<int>();
-        int numSubtables = BinaryPrimitives.ReadUInt16BigEndian(bytes[(cmapOffset + 2)..]);
 
         void CheckRange(int startCode, int endCode)
         {
@@ -257,43 +194,59 @@ public static class ArabicFontCatalog
             }
         }
 
-        for (int i = 0; i < numSubtables; i++)
+        return VisitRanges(bytes, numTables, CheckRange)
+            && hasUpperA && hasLowerZ && hasDigit0 && arabicSeen.Count >= 28;
+    }
+
+    private static bool VisitRanges(ReadOnlySpan<byte> bytes, int numTables, Action<int, int> visit)
+    {
+        static int U16(ReadOnlySpan<byte> data, int offset) => BinaryPrimitives.ReadUInt16BigEndian(data[offset..]);
+        static uint U32(ReadOnlySpan<byte> data, int offset) => BinaryPrimitives.ReadUInt32BigEndian(data[offset..]);
+
+        ReadOnlySpan<byte> cmap = default;
+        for (int i = 0; i < numTables; i++)
         {
-            int rec = cmapOffset + 4 + i * 8;
-            if (rec + 8 > bytes.Length) break;
-            int subOffset = checked((int)BinaryPrimitives.ReadUInt32BigEndian(bytes[(rec + 4)..]));
-            int st = cmapOffset + subOffset;
-            if (st < 0 || st + 4 > bytes.Length) continue;
-            ushort format = BinaryPrimitives.ReadUInt16BigEndian(bytes[st..]);
-            if (format == 4 && st + 14 <= bytes.Length)
+            int rec = 12 + i * 16;
+            if (!bytes.Slice(rec, 4).SequenceEqual("cmap"u8)) continue;
+            uint offset = U32(bytes, rec + 8), length = U32(bytes, rec + 12);
+            if (length < 4 || offset + (ulong)length > (ulong)bytes.Length) return false;
+            cmap = bytes.Slice((int)offset, (int)length);
+            break;
+        }
+        if (cmap.IsEmpty) return false;
+        int tables = U16(cmap, 2);
+        if (4 + tables * 8 > cmap.Length) return false;
+        var seen = new HashSet<uint>();
+        for (int i = 0; i < tables; i++)
+        {
+            uint offset = U32(cmap, 8 + i * 8);
+            if (offset > cmap.Length - 4 || !seen.Add(offset)) continue;
+            var table = cmap[(int)offset..];
+            switch (U16(table, 0))
             {
-                int segCount = BinaryPrimitives.ReadUInt16BigEndian(bytes[(st + 6)..]) / 2;
-                int endOff = st + 14;
-                int startOff = endOff + segCount * 2 + 2;
-                if (startOff + segCount * 2 > bytes.Length) continue;
-                for (int s = 0; s < segCount; s++)
-                {
-                    int endCode = BinaryPrimitives.ReadUInt16BigEndian(bytes[(endOff + s * 2)..]);
-                    int startCode = BinaryPrimitives.ReadUInt16BigEndian(bytes[(startOff + s * 2)..]);
-                    if (startCode == 0xFFFF) break;
-                    CheckRange(startCode, endCode);
-                }
-            }
-            else if (format == 12 && st + 16 <= bytes.Length)
-            {
-                int nGroups = checked((int)BinaryPrimitives.ReadUInt32BigEndian(bytes[(st + 12)..]));
-                for (int g = 0; g < nGroups; g++)
-                {
-                    int gOff = st + 16 + g * 12;
-                    if (gOff + 12 > bytes.Length) break;
-                    uint startCode = BinaryPrimitives.ReadUInt32BigEndian(bytes[gOff..]);
-                    uint endCode = BinaryPrimitives.ReadUInt32BigEndian(bytes[(gOff + 4)..]);
-                    if (startCode > 0x064Au) continue;
-                    CheckRange((int)startCode, (int)Math.Min(endCode, 0x064Au));
-                }
+                case 4 when table.Length >= 16:
+                    int length4 = U16(table, 2), segments = U16(table, 6) / 2;
+                    if (length4 > table.Length || 16 + segments * 8 > length4) continue;
+                    for (int j = 0; j < segments; j++)
+                    {
+                        int start = U16(table, 16 + 2 * (segments + j));
+                        if (start == 0xFFFF) break;
+                        visit(start, U16(table, 14 + 2 * j));
+                    }
+                    break;
+                case 12 when table.Length >= 16:
+                    uint length12 = U32(table, 4), groups = U32(table, 12);
+                    if (length12 > table.Length || 16 + groups * 12UL > length12) continue;
+                    for (int j = 0; j < groups; j++)
+                    {
+                        uint start = U32(table, 16 + 12 * j);
+                        uint end = U32(table, 20 + 12 * j);
+                        if (start <= end && end <= 0x10FFFF) visit((int)start, (int)end);
+                    }
+                    break;
             }
         }
-        return hasUpperA && hasLowerZ && hasDigit0 && arabicSeen.Count >= 28;
+        return true;
     }
 
     public static (ArabicFontChoice Choice, byte[] Bytes) ResolveBilingual(ArabicFontChoice? preferred)

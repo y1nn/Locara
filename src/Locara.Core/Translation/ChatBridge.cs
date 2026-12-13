@@ -57,7 +57,10 @@ public sealed record ChatBridgeApplyResult(
     int ApprovedCount,
     int SkippedStaleCount,
     int SkippedTokenErrorCount,
-    IReadOnlyList<(string Source, string Target)> NewlyApprovedPairs);
+    IReadOnlyList<(string Source, string Target)> NewlyApprovedPairs)
+{
+    public IReadOnlyList<ChatBridgeReplyItem> SavedItems { get; init; } = [];
+}
 
 public sealed record AgentPackExportResult(
     string OutputDirectory,
@@ -80,7 +83,10 @@ public sealed record AgentPackImportPreview(
     IReadOnlyList<ChatBridgeReplyItem> Items,
     ChatBridgeUnitFilter UnitFilter = ChatBridgeUnitFilter.PendingOnly)
 {
+    internal BridgeSelection? Selection { get; init; }
     public bool CanApply => ReadyCount > 0;
+    public IReadOnlyDictionary<int, int> MissingEntriesByBatch { get; init; } = new Dictionary<int, int>();
+    public int MissingEntryCount => MissingEntriesByBatch.Values.Sum();
 }
 
 /// <summary>
@@ -91,6 +97,9 @@ public sealed record AgentPackImportPreview(
 public static class ChatBridge
 {
     public const string AgentPackFormat = "locara-agent-pack-v1";
+    private const long MaxManifestBytes = 128L * 1024 * 1024;
+    private const long MaxReplyBytes = 16L * 1024 * 1024;
+    private const long MaxRepliesTotalBytes = 256L * 1024 * 1024;
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -143,10 +152,16 @@ public static class ChatBridge
     public static ChatBridgeScopeCounts CountScope(ProjectStore store, IReadOnlyList<Unit>? explicitScope = null)
     {
         ArgumentNullException.ThrowIfNull(store);
-        var units = explicitScope != null
-            ? explicitScope.DistinctBy(u => u.Id).ToList()
+        return Count(ResolveScope(store, explicitScope));
+    }
+
+    internal static List<Unit> ResolveScope(ProjectStore store, IReadOnlyList<Unit>? explicitScope) =>
+        explicitScope != null
+            ? store.UnitsByExactIds(explicitScope.Select(u => u.Id).ToArray())
             : TranslationRunner.FilterUnitsByProjectCategories(store, store.Units(limit: -1));
 
+    internal static ChatBridgeScopeCounts Count(List<Unit> units)
+    {
         int pending = 0, drafts = 0, approved = 0;
         foreach (var u in units)
         {
@@ -174,27 +189,28 @@ public static class ChatBridge
         ChatBridgeUnitFilter unitFilter = ChatBridgeUnitFilter.PendingOnly)
     {
         ArgumentNullException.ThrowIfNull(store);
-        int clampedSize = Math.Clamp(batchSize, 1, 200);
+        var ordered = ResolveOrderedUnits(store, explicitScope, unitFilter);
+        return PrepareBatch(store, ordered.Take(Math.Clamp(batchSize, 1, 200)).ToList(),
+            ordered.Count, batchSize, previousContext, unitFilter);
+    }
+
+    internal static ChatBridgeBatch PrepareBatch(ProjectStore store, List<Unit> selectedUnits,
+        int totalPending, int batchSize, IReadOnlyList<ContextLine>? previousContext, ChatBridgeUnitFilter unitFilter)
+    {
+        if (selectedUnits.Count == 0)
+            return new ChatBridgeBatch(0, 0, "", [], new Dictionary<string, string>(), "", 0);
 
         var projSettings = new ProjectSettings(store);
         string engine = projSettings.ScannedEngine;
-        var team = new TranslationTeam(store);
-        var teamSettings = team.Settings;
-
-        var ordered = ResolveOrderedUnits(store, explicitScope, unitFilter);
-        if (ordered.Count == 0)
-            return new ChatBridgeBatch(0, 0, "", [], new Dictionary<string, string>(), "", 0);
-
-        int totalPending = ordered.Count;
-        int totalBatches = (int)Math.Ceiling((double)totalPending / clampedSize);
-        var selectedUnits = ordered.Take(clampedSize).ToList();
+        var teamSettings = new TranslationTeam(store).Settings;
+        int totalBatches = (int)Math.Ceiling((double)totalPending / Math.Clamp(batchSize, 1, 200));
         string sectionLabel = SummarizeSections(selectedUnits);
         var entries = BuildMaskedEntries(selectedUnits, engine);
 
         var mergedGlossary = MergeGlossaries(store);
         var relevantGlossary = FilterRelevantGlossary(mergedGlossary, entries);
 
-        string worldBrief = ResolveWorldBrief(projSettings, team);
+        string worldBrief = ResolveWorldBrief(store, projSettings);
         string addressRule = ProjectSettings.DescribePlayerAddressRule(projSettings.PlayerAddress);
 
         var header = new StringBuilder();
@@ -306,14 +322,18 @@ public static class ChatBridge
         ChatBridgeParseResult parsed,
         bool autoApprove = false,
         bool skipTokenErrors = true,
-        bool pendingOnly = true)
+        bool pendingOnly = true) => Apply(store, parsed, autoApprove, skipTokenErrors, pendingOnly, null);
+
+    internal static ChatBridgeApplyResult Apply(ProjectStore store, ChatBridgeParseResult parsed, bool autoApprove,
+        bool skipTokenErrors, bool pendingOnly,
+        BridgeSelection? expectedSelection)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(parsed);
         if (!parsed.IsValid)
             return new ChatBridgeApplyResult(0, 0, 0, 0, []);
 
-        int applied = 0;
+        var savedItems = new List<ChatBridgeReplyItem>();
         int approved = 0;
         int skippedStale = 0;
         int skippedTokenErrors = 0;
@@ -322,6 +342,11 @@ public static class ChatBridge
         store.Execute("BEGIN IMMEDIATE");
         try
         {
+            if (expectedSelection != null && expectedSelection != BridgeSelection.Read(store))
+                throw new InvalidOperationException("تغيّر الفحص أو نطاق الترجمة، حدّث الدفعة قبل الحفظ.");
+            string engine = new ProjectSettings(store).ScannedEngine;
+            var currentRows = store.UnitsByExactIds(parsed.Items.Select(i => i.Unit.Id).ToArray())
+                .ToDictionary(u => u.Id, StringComparer.Ordinal);
             foreach (var item in parsed.Items)
             {
                 if (skipTokenErrors && item.HasTokenError)
@@ -330,8 +355,8 @@ public static class ChatBridge
                     continue;
                 }
 
-                var current = store.UnitsById(item.Unit.Id);
-                if (current == null
+                if (!currentRows.Remove(item.Unit.Id, out var current)
+                    || current.Source != item.Unit.Source
                     || (pendingOnly && current.Status != "pending")
                     || current.Revision != item.Unit.Revision)
                 {
@@ -341,8 +366,8 @@ public static class ChatBridge
 
                 current.Target = item.Target;
                 bool approve = autoApprove && !item.HasTokenError;
-                store.Save(current, approve, pendingOnly: pendingOnly);
-                applied++;
+                store.Save(current, approve, pendingOnly, engine);
+                savedItems.Add(item);
                 if (approve)
                 {
                     approved++;
@@ -358,7 +383,10 @@ public static class ChatBridge
             throw;
         }
 
-        return new ChatBridgeApplyResult(applied, approved, skippedStale, skippedTokenErrors, newlyApprovedPairs);
+        return new ChatBridgeApplyResult(savedItems.Count, approved, skippedStale, skippedTokenErrors, newlyApprovedPairs)
+        {
+            SavedItems = savedItems
+        };
     }
 
     public static AgentPackExportResult ExportAgentPack(
@@ -369,13 +397,18 @@ public static class ChatBridge
         ChatBridgeUnitFilter unitFilter = ChatBridgeUnitFilter.PendingOnly)
     {
         ArgumentNullException.ThrowIfNull(store);
+        return ExportOrdered(store, outputDirectory, batchSize, ResolveOrderedUnits(store, explicitScope, unitFilter), unitFilter);
+    }
+
+    internal static AgentPackExportResult ExportOrdered(ProjectStore store, string outputDirectory, int batchSize,
+        List<Unit> ordered, ChatBridgeUnitFilter unitFilter)
+    {
         if (string.IsNullOrWhiteSpace(outputDirectory))
             throw new ArgumentException("حدّد مجلداً صالحاً لتصدير حزمة الوكيل.", nameof(outputDirectory));
 
         string fullDir = Path.GetFullPath(outputDirectory);
         Identity.RequireNoLinks(fullDir);
 
-        var ordered = ResolveOrderedUnits(store, explicitScope, unitFilter);
         if (ordered.Count == 0)
             throw new InvalidOperationException("لا توجد نصوص مطابقة للفلتر المختار للتصدير.");
 
@@ -461,11 +494,16 @@ public static class ChatBridge
 
         string manifestPath = Path.Combine(fullDir, "manifest.json");
         Identity.RequireNoLinks(manifestPath);
-        File.WriteAllText(manifestPath, JsonSerializer.Serialize(manifest, PackJson), Utf8NoBom);
+        using (var stream = File.Create(manifestPath))
+        {
+            JsonSerializer.Serialize(stream, manifest, PackJson);
+            if (stream.Length > MaxManifestBytes)
+                throw new InvalidOperationException("حجم فهرس الوكيل يتجاوز 128 ميغابايت. اختر نطاقاً أصغر.");
+        }
 
         string instructionsPath = Path.Combine(fullDir, "INSTRUCTIONS.md");
         Identity.RequireNoLinks(instructionsPath);
-        string worldBrief = ResolveWorldBrief(projSettings, team);
+        string worldBrief = ResolveWorldBrief(store, projSettings);
         string addressRule = ProjectSettings.DescribePlayerAddressRule(projSettings.PlayerAddress);
         string instructionsText = BuildAgentPackInstructions(
             ordered.Count,
@@ -498,7 +536,10 @@ public static class ChatBridge
         AgentPackManifest? manifest;
         try
         {
-            manifest = JsonSerializer.Deserialize<AgentPackManifest>(File.ReadAllText(manifestPath, Utf8NoBom), PackJson);
+            using var stream = File.OpenRead(manifestPath);
+            if (stream.Length > MaxManifestBytes)
+                throw new InvalidDataException("حجم فهرس الوكيل يتجاوز 128 ميغابايت.");
+            manifest = JsonSerializer.Deserialize<AgentPackManifest>(stream, PackJson);
         }
         catch (JsonException error)
         {
@@ -508,6 +549,9 @@ public static class ChatBridge
         if (manifest == null || !string.Equals(manifest.Format, AgentPackFormat, StringComparison.Ordinal) || manifest.Batches == null)
             throw new InvalidDataException("تنسيق حزمة الوكيل غير مدعوم.");
 
+        var selection = BridgeSelection.Read(store);
+        if (!string.IsNullOrEmpty(manifest.SourceScope) && manifest.SourceScope != selection.Source)
+            throw new InvalidDataException("حزمة الوكيل تخص مصدراً آخر.");
         ChatBridgeUnitFilter unitFilter = ParseUnitFilter(manifest.UnitFilter);
         bool requirePending = unitFilter == ChatBridgeUnitFilter.PendingOnly;
 
@@ -515,6 +559,11 @@ public static class ChatBridge
         if (string.IsNullOrWhiteSpace(engine)) engine = manifest.Engine ?? "";
         var compiledGlossary = GlossaryConsistencyChecker.Compile(store.Glossary());
 
+        var missingEntries = new Dictionary<int, int>();
+        var seenUnits = new HashSet<string>(StringComparer.Ordinal);
+        var seenBatches = new HashSet<int>();
+        var seenOutputFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long totalBytes = 0;
         int translatedBatchesFound = 0;
         int missingBatchFiles = 0;
         int readyCount = 0;
@@ -527,7 +576,17 @@ public static class ChatBridge
 
         foreach (var batch in manifest.Batches)
         {
+            if (batch == null || !seenBatches.Add(batch.BatchIndex) || batch.BatchIndex < 1
+                || string.IsNullOrWhiteSpace(batch.OutputFile)
+                || batch.Entries is not { Count: > 0 and <= 500 }
+                || batch.Entries.Any(e => e == null || string.IsNullOrWhiteSpace(e.UnitId)
+                    || !seenUnits.Add(e.UnitId) || string.IsNullOrWhiteSpace(e.WireId) || e.Source == null)
+                || batch.Entries.Select(e => e.WireId).Distinct(StringComparer.Ordinal).Count() != batch.Entries.Count)
+                throw new InvalidDataException("يحتوي فهرس الوكيل على دفعة أو معرّف غير صالح أو مكرّر.");
+
             string fileName = Path.GetFileName(batch.OutputFile);
+            if (string.IsNullOrWhiteSpace(fileName) || fileName.Contains(':') || !seenOutputFiles.Add(fileName))
+                throw new InvalidDataException("ملف ردّ غير صالح أو مكرّر في فهرس الوكيل.");
             string translatedPath = Path.Combine(fullDir, "translated", fileName);
             if (!File.Exists(translatedPath))
             {
@@ -542,7 +601,12 @@ public static class ChatBridge
             }
 
             Identity.RequireNoLinks(translatedPath);
-            string rawReply = File.ReadAllText(translatedPath, Utf8NoBom);
+            using var replyStream = File.OpenRead(translatedPath);
+            totalBytes += replyStream.Length;
+            if (replyStream.Length > MaxReplyBytes || totalBytes > MaxRepliesTotalBytes)
+                throw new InvalidDataException("تجاوز حجم الردود الحد المسموح (16 ميغابايت للملف أو 256 ميغابايت للمجموع).");
+            using var reader = new StreamReader(replyStream, Utf8NoBom);
+            string rawReply = reader.ReadToEnd();
             if (string.IsNullOrWhiteSpace(rawReply))
             {
                 missingBatchFiles++;
@@ -561,8 +625,9 @@ public static class ChatBridge
                 parsedMap = ApiProvider.ReadTranslationsPartial(
                     rawReply,
                     batch.Entries.Select(e => e.WireId),
-                    out _,
+                    out var missing,
                     allowBlank.Count > 0 ? allowBlank : null);
+                if (missing.Count > 0) missingEntries[batch.BatchIndex] = missing.Count;
             }
             catch (InvalidDataException error)
             {
@@ -570,13 +635,14 @@ public static class ChatBridge
                 continue;
             }
 
+            var currentRows = store.UnitsByExactIds(batch.Entries.Select(e => e.UnitId).ToArray())
+                .ToDictionary(e => e.Id, StringComparer.Ordinal);
             foreach (var entry in batch.Entries)
             {
                 if (!parsedMap.TryGetValue(entry.WireId, out string? rawTarget))
                     continue;
 
-                var current = store.UnitsById(entry.UnitId);
-                if (current == null
+                if (!currentRows.TryGetValue(entry.UnitId, out var current)
                     || (requirePending && current.Status != "pending")
                     || current.Revision != entry.Revision
                     || !string.Equals(current.Source, entry.Source, StringComparison.Ordinal))
@@ -620,7 +686,7 @@ public static class ChatBridge
             LengthWarningCount: lengthWarnCount,
             ParseErrors: parseErrors,
             Items: items,
-            UnitFilter: unitFilter);
+            UnitFilter: unitFilter) { MissingEntriesByBatch = missingEntries, Selection = selection };
     }
 
     public static ChatBridgeApplyResult ApplyAgentPack(
@@ -640,7 +706,8 @@ public static class ChatBridge
             parse,
             autoApprove,
             skipTokenErrors,
-            pendingOnly: preview.UnitFilter == ChatBridgeUnitFilter.PendingOnly);
+            pendingOnly: preview.UnitFilter == ChatBridgeUnitFilter.PendingOnly,
+            expectedSelection: preview.Selection);
     }
 
     private static string SerializeUnitFilter(ChatBridgeUnitFilter filter) => filter switch
@@ -662,24 +729,23 @@ public static class ChatBridge
         IReadOnlyList<Unit>? explicitScope,
         ChatBridgeUnitFilter unitFilter)
     {
-        var baseUnits = explicitScope != null
-            ? explicitScope.DistinctBy(u => u.Id).ToList()
-            : unitFilter == ChatBridgeUnitFilter.PendingOnly
-                ? new TranslationRunner(store).ResolveProjectPendingUnits()
-                : TranslationRunner.FilterUnitsByProjectCategories(store, store.Units(limit: -1));
+        var units = explicitScope == null && unitFilter == ChatBridgeUnitFilter.PendingOnly
+            ? new TranslationRunner(store).ResolveProjectPendingUnits()
+            : ResolveScope(store, explicitScope);
+        return Order(units.Where(u => Matches(u, unitFilter)));
+    }
 
-        var filtered = unitFilter switch
-        {
-            ChatBridgeUnitFilter.DraftsForReview => baseUnits.Where(u => u.Status is "translated" or "imported").ToList(),
-            ChatBridgeUnitFilter.AllUnits => baseUnits,
-            _ => baseUnits.Where(u => u.Status == "pending").ToList()
-        };
+    internal static bool Matches(Unit unit, ChatBridgeUnitFilter filter) => filter switch
+    {
+        ChatBridgeUnitFilter.DraftsForReview => unit.Status is "translated" or "imported",
+        ChatBridgeUnitFilter.AllUnits => true,
+        _ => unit.Status == "pending"
+    };
 
-        if (filtered.Count == 0)
-            return [];
-
+    internal static List<Unit> Order(IEnumerable<Unit> filtered)
+    {
         var locatorOrder = StringComparer.Create(CultureInfo.InvariantCulture, CompareOptions.NumericOrdering);
-        var ordered = new List<Unit>(filtered.Count);
+        var ordered = new List<Unit>();
         foreach (var sectionGroup in filtered.GroupBy(TranslationTeam.SectionName, StringComparer.Ordinal))
             ordered.AddRange(sectionGroup.OrderBy(u => u.Locator, locatorOrder));
         return ordered;
@@ -732,18 +798,28 @@ public static class ChatBridge
         IReadOnlyList<ChatBridgeEntry> entries)
     {
         var relevant = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (mergedGlossary.Count == 0) return relevant;
+        var sources = entries.Select(e => e.Unit.Source).Distinct(StringComparer.Ordinal).ToArray();
         foreach (var kv in mergedGlossary)
         {
-            if (entries.Any(e => LiveGlossary.ContainsWholeTerm(e.Unit.Source, kv.Key)))
+            foreach (string source in sources)
+            {
+                if (!LiveGlossary.ContainsWholeTerm(source, kv.Key)) continue;
                 relevant[kv.Key] = kv.Value;
+                break;
+            }
         }
         return relevant;
     }
 
-    private static string ResolveWorldBrief(ProjectSettings projSettings, TranslationTeam team) =>
-        team.Latest is { } latest && !string.IsNullOrWhiteSpace(team.WorldBrief(latest))
-            ? team.WorldBrief(latest)
-            : projSettings.WorldBrief;
+    private static string ResolveWorldBrief(ProjectStore store, ProjectSettings settings)
+    {
+        // Reading Latest would deserialize every prior batch just to get one field.
+        string? brief = store.Query(
+            "SELECT world_brief FROM team_runs WHERE scope=$s AND active=1 ORDER BY rowid DESC LIMIT 1",
+            r => r.GetString(0), ("$s", settings.SourceScope)).FirstOrDefault();
+        return string.IsNullOrWhiteSpace(brief) ? settings.WorldBrief : brief;
+    }
 
     private static ChatBridgeReplyItem BuildValidatedReplyItem(
         string wireId,
@@ -791,7 +867,7 @@ public static class ChatBridge
         sb.AppendLine();
         sb.AppendLine("## Task");
         sb.AppendLine("1. Process every `batches/batch-XXX.json` file in order.");
-        sb.AppendLine("2. If `translated/batch-XXX.json` already exists and is non-empty valid JSON, skip it (supports resuming across sessions).");
+        sb.AppendLine("2. If `translated/batch-XXX.json` already contains valid translations for every id, skip it. Complete missing ids in partial replies (supports resuming across sessions).");
         sb.AppendLine("3. For each batch, write `translated/batch-XXX.json` (UTF-8 JSON) as a **flat JSON object** mapping every numeric string `\"id\"` to its Arabic translation:");
         sb.AppendLine("   ```json");
         sb.AppendLine("   {");

@@ -1075,6 +1075,9 @@ public sealed class TranslationRunner(ProjectStore store)
         return ContentCategoryClassifier.Filter(units, selectedCategories, settings.ScannedEngine);
     }
 
+    private sealed record PendingWindow(ContentCategory Mask, int Limit, (long, long) Stamp, string[] Ids);
+    private PendingWindow? pendingWindow;
+
     public List<Unit> ResolveProjectPendingUnits(bool includeExcludedCategories = false, int limit = -1)
     {
         if (limit == 0)
@@ -1093,14 +1096,22 @@ public sealed class TranslationRunner(ProjectStore store)
         if (selectedCategories == ContentCategory.None)
             return [];
 
-        var pending = store.Query("""
-            SELECT id,path,locator,source,target,context,status,warning,revision,imported
-            FROM units WHERE active=1 AND status='pending' ORDER BY path,locator
-            """, ProjectStore.ReadUnit);
-        var filtered = ContentCategoryClassifier.Filter(pending, selectedCategories, settings.ScannedEngine);
-        if (limit >= 0 && filtered.Count > limit)
-            return filtered.GetRange(0, limit);
-        return filtered;
+        if (limit < 0)
+            return store.ReadPendingCategory(selectedCategories, settings.ScannedEngine, limit);
+
+        var stamp = store.ChangeStamp();
+        if (pendingWindow is { } cached && cached.Mask == selectedCategories
+            && cached.Limit == limit && cached.Stamp == stamp)
+        {
+            var rows = store.UnitsByExactIds(cached.Ids);
+            if (rows.Count == cached.Ids.Length && rows.All(row => row.Status == "pending")
+                && store.ChangeStamp() == stamp)
+                return rows;
+        }
+
+        var pending = store.ReadPendingCategory(selectedCategories, settings.ScannedEngine, limit);
+        pendingWindow = new(selectedCategories, limit, stamp, pending.Select(row => row.Id).ToArray());
+        return pending;
     }
 
     public (int Units, int Characters) Estimate() => Estimate(includeExcludedCategories: false);

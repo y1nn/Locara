@@ -342,4 +342,144 @@ public sealed class ChatBridgeTests
         Assert.Equal(0, preview2.ReadyCount);
         Assert.Equal(3, preview2.StaleOrAlreadyTranslatedCount);
     }
+
+    [Theory]
+    [InlineData(ChatBridgeUnitFilter.PendingOnly, false)]
+    [InlineData(ChatBridgeUnitFilter.PendingOnly, true)]
+    [InlineData(ChatBridgeUnitFilter.DraftsForReview, false)]
+    [InlineData(ChatBridgeUnitFilter.DraftsForReview, true)]
+    [InlineData(ChatBridgeUnitFilter.AllUnits, false)]
+    [InlineData(ChatBridgeUnitFilter.AllUnits, true)]
+    public void SessionAdvancesAcrossAllFiltersAndReloadsEditorRevisions(ChatBridgeUnitFilter filter, bool approve)
+    {
+        using var ws = new TempWorkspace();
+        using var store = CreateScannedProject(ws, new()
+        {
+            ["line_1"] = "Begin a new game",
+            ["line_2"] = "Continue the journey",
+            ["line_3"] = "Adjust sound volume",
+            ["line_10"] = "Return to main menu"
+        });
+        var snapshot = store.Units();
+        if (filter != ChatBridgeUnitFilter.PendingOnly)
+            foreach (var u in store.Units())
+            {
+                u.Target = "مسودة";
+                store.Save(u, false);
+            }
+        var session = new ChatBridgeSession(snapshot);
+        var visited = new HashSet<string>();
+        for (int i = 0; i < 4; i++)
+        {
+            var batch = session.Next(store, filter, 1);
+            Assert.Equal(4 - i, batch.TotalPendingInScope);
+            var entry = Assert.Single(batch.Entries);
+            Assert.True(visited.Add(entry.Unit.Id));
+            Assert.Equal(store.FindUnit(entry.Unit.Id).Revision, entry.Unit.Revision);
+            var parsed = ChatBridge.ParseReply(batch, """{"1":"البداية"}""", "generic");
+            var result = session.Apply(store, parsed, approve);
+            Assert.Equal(1, result.AppliedCount);
+        }
+        Assert.Empty(session.Next(store, filter, 1, refresh: true).Entries);
+        Assert.Equal(4, visited.Count);
+        Assert.Equal(approve ? 4 : 0, session.Counts.Approved);
+    }
+
+    [Fact]
+    public void SessionRetainsUnansweredAndChangedRowsAndOnlyCarriesCommittedContext()
+    {
+        using var ws = new TempWorkspace();
+        using var store = CreateScannedProject(ws, new()
+        {
+            ["a"] = "Continue journey", ["b"] = "Select %d", ["c"] = "Back to village", ["d"] = "Exit game"
+        });
+        var session = new ChatBridgeSession();
+        var filter = ChatBridgeUnitFilter.AllUnits;
+        var batch = session.Next(store, filter, 4);
+        var parsed = ChatBridge.ParseReply(batch, """{"1":"المحفوظ","2":"متغير مفقود","3":"سطر متقادم"}""", "generic");
+        var concurrent = store.FindUnit(batch.Entries[2].Unit.Id);
+        concurrent.Target = "تعديل يدوي";
+        store.Save(concurrent, false);
+        var applied = session.Apply(store, parsed);
+        Assert.Equal(1, applied.AppliedCount);
+        Assert.Equal(1, applied.SkippedStaleCount);
+        Assert.Equal(1, applied.SkippedTokenErrorCount);
+        var next = session.Next(store, filter, 4);
+        Assert.Equal(batch.Entries.Skip(1).Select(e => e.Unit.Id), next.Entries.Select(e => e.Unit.Id));
+        Assert.Contains("المحفوظ", next.PromptText);
+        Assert.Contains("تعديل يدوي", next.PromptText);
+        Assert.DoesNotContain("متغير مفقود", next.PromptText);
+        Assert.DoesNotContain("سطر متقادم", next.PromptText);
+        Assert.Equal(0, session.Apply(store, parsed).AppliedCount);
+        Assert.Equal(3, session.Next(store, filter, 4).Entries.Count);
+    }
+
+    [Fact]
+    public void FailedSaveRollsBackQueueContextAndRowsAndARescanInvalidatesAnOldReply()
+    {
+        using var ws = new TempWorkspace();
+        using var store = CreateScannedProject(ws, new()
+        {
+            ["a"] = "New Game", ["b"] = "Continue"
+        });
+        var session = new ChatBridgeSession();
+        var filter = ChatBridgeUnitFilter.AllUnits;
+        var batch = session.Next(store, filter, 2);
+        var parsed = ChatBridge.ParseReply(batch, """{"1":"البداية","2":"متابعة"}""", "generic");
+        store.Execute("""
+            CREATE TEMP TRIGGER fail_second BEFORE UPDATE ON units WHEN OLD.source='Continue'
+            BEGIN SELECT RAISE(ABORT, 'simulated failure'); END
+            """);
+        Assert.Throws<Microsoft.Data.Sqlite.SqliteException>(() => session.Apply(store, parsed));
+        store.Execute("DROP TRIGGER fail_second");
+        Assert.All(store.Units(), row => Assert.Equal("pending", row.Status));
+        var retry = session.Next(store, filter, 2);
+        Assert.Equal(batch.PromptText, retry.PromptText);
+        new ProjectSettings(store).TouchScanVersion();
+        Assert.Throws<InvalidOperationException>(() => session.Apply(store, parsed));
+        Assert.Equal(2, session.Next(store, filter, 2).Entries.Count);
+    }
+
+    [Fact]
+    public void PackAndCopyPasteShareProgressAndRejectStalePreviews()
+    {
+        using var ws = new TempWorkspace();
+        using var store = CreateScannedProject(ws, new()
+        {
+            ["a"] = "New Game", ["b"] = "Continue", ["c"] = "Options"
+        });
+        var session = new ChatBridgeSession();
+        var filter = ChatBridgeUnitFilter.AllUnits;
+        var first = session.Next(store, filter, 1);
+        session.Apply(store, ChatBridge.ParseReply(first, """{"1":"البداية"}""", "generic"));
+        var pack = session.ExportRemaining(store, ws.PathOf("mixed"), 20);
+        Assert.Equal(2, pack.TotalUnits);
+        File.WriteAllText(Path.Combine(pack.OutputDirectory, "translated", "batch-001.json"), """{"1":"متابعة"}""");
+        var preview = ChatBridge.PreviewAgentPackImport(store, pack.OutputDirectory);
+        var result = ChatBridge.ApplyAgentPack(store, preview);
+        session.RecordPackImport(preview.UnitFilter, result);
+        Assert.Equal("Options", Assert.Single(session.Next(store, filter, 20).Entries).Unit.Source);
+        new ProjectSettings(store).TouchScanVersion();
+        Assert.Throws<InvalidOperationException>(() => ChatBridge.ApplyAgentPack(store, preview));
+    }
+
+    [Fact]
+    public void AgentPackReportsPartialRepliesAndRejectsOversizeFiles()
+    {
+        using var ws = new TempWorkspace();
+        using var store = CreateScannedProject(ws, new()
+        {
+            ["a"] = "New Game", ["b"] = "Continue", ["c"] = "Options", ["d"] = "Exit Game"
+        });
+        var pack = ChatBridge.ExportAgentPack(store, ws.PathOf("partial"));
+        var reply = Path.Combine(pack.OutputDirectory, "translated", "batch-001.json");
+        File.WriteAllText(reply, """{"1":"البداية"}""");
+        var preview = ChatBridge.PreviewAgentPackImport(store, pack.OutputDirectory);
+        Assert.Equal(0, preview.MissingBatchFiles);
+        Assert.Equal(3, preview.MissingEntryCount);
+        Assert.Equal(3, preview.MissingEntriesByBatch[1]);
+        Assert.Equal(1, ChatBridge.ApplyAgentPack(store, preview).AppliedCount);
+        using (var stream = File.OpenWrite(reply)) stream.SetLength(16 * 1024 * 1024 + 1);
+        Assert.Throws<InvalidDataException>(() => ChatBridge.PreviewAgentPackImport(store, pack.OutputDirectory));
+    }
 }

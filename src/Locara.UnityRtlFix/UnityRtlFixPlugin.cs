@@ -37,6 +37,7 @@ namespace Locara.UnityRtlFix
         private static FieldInfo? _settingsHorizontalOverflowField;
         private static FieldInfo? _vector2XField;
 
+        private AssemblyLoadEventHandler? _assemblyLoaded;
         private object? _harmonyInstance;
         private MethodInfo? _unpatchSelfMethod;
 
@@ -61,11 +62,19 @@ namespace Locara.UnityRtlFix
 
         private void OnDestroy()
         {
+            if (_assemblyLoaded != null)
+            {
+                AppDomain.CurrentDomain.AssemblyLoad -= _assemblyLoaded;
+                _assemblyLoaded = null;
+            }
             try
             {
                 _unpatchSelfMethod?.Invoke(_harmonyInstance, null);
+                PatchedNguiMethods.Clear();
+                _populateWithErrorsMethod = null;
+                lock (CacheLock) ReflowCache.Clear();
             }
-            catch { }
+            catch (Exception ex) { Logger.LogWarning("[Locara.UnityRtlFix] Cleanup failed: " + ex.Message); }
         }
 
         private void LoadConfig()
@@ -123,7 +132,7 @@ namespace Locara.UnityRtlFix
                 patchedCount++;
 
             // Also subscribe to late-loaded assemblies (in case Assembly-CSharp / UI loads after Awake)
-            AppDomain.CurrentDomain.AssemblyLoad += (_, args) =>
+            _assemblyLoaded = (_, args) =>
             {
                 try
                 {
@@ -135,6 +144,7 @@ namespace Locara.UnityRtlFix
                 catch { }
             };
 
+            AppDomain.CurrentDomain.AssemblyLoad += _assemblyLoaded;
             Logger.LogInfo("[Locara.UnityRtlFix] Active (" + patchedCount + " UI text layout subsystem(s) hooked).");
         }
 

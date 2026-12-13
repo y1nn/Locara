@@ -17,6 +17,7 @@ public partial class MainWindow
 
     private DispatcherTimer? costEstimateTimer;
     private int costEstimateGeneration;
+    private readonly SemaphoreSlim costEstimateGate = new(1, 1);
 
     private void SchedulePreRunCostEstimate()
     {
@@ -48,7 +49,16 @@ public partial class MainWindow
             timeoutSeconds = Math.Clamp(parsedTimeout, ApiProvider.MinTimeoutSeconds, ApiProvider.MaxTimeoutSeconds);
         }
 
+        int requests = int.MaxValue;
+        int characters = int.MaxValue;
+        if (UnlimitedBudget?.IsChecked != true &&
+            (!int.TryParse(RequestBudget?.Text, out requests) || requests <= 0 ||
+             !int.TryParse(CharacterBudget?.Text, out characters) || characters <= 0))
+            return null;
+
         var options = new ProviderOptions(
+            MaxRequests: requests,
+            MaxCharacters: characters,
             Provider: Selected(Provider),
             Model: (Model?.Text ?? "").Trim(),
             ApiKey: "",
@@ -153,8 +163,10 @@ public partial class MainWindow
             ? CaptureEditorUnitIdFilter(filter)
             : null;
 
+        await costEstimateGate.WaitAsync();
         try
         {
+            if (!IsLoaded || generation != costEstimateGeneration || projectPath != path) return;
             var result = await Task.Run(() =>
             {
                 using var project = new ProjectStore(path);
@@ -167,14 +179,6 @@ public partial class MainWindow
                 {
                     explicitUnits = project.FilteredUnits(
                         search, filter, editorIds, editorCat, projSettings.ScannedEngine, offset: 0, limit: -1);
-                }
-
-                bool hasBrief = !string.IsNullOrWhiteSpace(projSettings.WorldBrief);
-                if (!hasBrief)
-                {
-                    var team = new TranslationTeam(project);
-                    if (team.Latest is { } latest && !string.IsNullOrWhiteSpace(team.WorldBrief(latest)))
-                        hasBrief = true;
                 }
 
                 SharedTranslationMemory? sharedTm = null;
@@ -192,8 +196,7 @@ public partial class MainWindow
                         explicitUnits: explicitUnits,
                         includeSharedMemoryPrefill: useSharedPrefill,
                         sharedMemory: sharedTm,
-                        customPrices: customPrices,
-                        hasExistingWorldBrief: hasBrief);
+                        customPrices: customPrices);
                     return (Scanned: true, Estimate: (PreRunCostEstimate?)est);
                 }
                 finally
@@ -215,8 +218,10 @@ public partial class MainWindow
         }
         catch
         {
-            // Keep last displayed estimate if the database is temporarily locked mid-operation.
+            if (generation == costEstimateGeneration && projectPath == path)
+                ResetPreRunCostEstimateUi("—", "تعذّر تحديث التقدير. أعد المحاولة عند انتهاء العملية الحالية.");
         }
+        finally { costEstimateGate.Release(); }
     }
 
     private void ApplyPreRunCostEstimateUi(PreRunCostEstimate est)

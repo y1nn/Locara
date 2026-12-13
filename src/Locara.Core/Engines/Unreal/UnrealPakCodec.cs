@@ -112,6 +112,44 @@ internal static class UnrealPakCodec
         return buffer;
     }
 
+    // Keep the existing codec exception types for callers that distinguish unsupported and invalid data.
+    internal static DiagnosticCode GetDiagnosticCode(Exception error) =>
+        error.Data[typeof(DiagnosticCode)] is DiagnosticCode code ? code : DiagnosticCode.Unspecified;
+
+    private static NotSupportedException MissingKey(string message) =>
+        new(message) { Data = { [typeof(DiagnosticCode)] = DiagnosticCode.UnrealAesMissingKey } };
+
+    private static InvalidDataException InvalidIndex(bool encrypted, string message) => encrypted
+        ? new InvalidDataException("مفتاح تشفير Unreal AES غير مطابق لهذه الحزمة.")
+            { Data = { [typeof(DiagnosticCode)] = DiagnosticCode.UnrealAesInvalidKey } }
+        : new InvalidDataException(message);
+
+    private const int MaxEntrySize = 128 * 1024 * 1024;
+    private const int MaxSectionSize = 256 * 1024 * 1024;
+
+    private static byte[] ReadIndexSection(FileStream file, long offset, long size)
+    {
+        if (offset < 0 || size <= 0 || size > MaxSectionSize || offset > file.Length - size)
+            throw new InvalidDataException("فهرس حزمة Unreal (.pak) تالف أو خارج حدود الملف.");
+        file.Position = offset;
+        byte[] section = new byte[(int)size];
+        file.ReadExactly(section);
+        return section;
+    }
+
+    private static byte[] ReadPayload(FileStream file, long size, bool encrypted, byte[]? aesKey)
+    {
+        if (size < 0 || size > MaxSectionSize)
+            throw new InvalidDataException("حجم البيانات داخل حزمة Unreal يتجاوز الحد المسموح.");
+        int length = encrypted ? ((int)size + 15) & ~15 : (int)size;
+        if (length > file.Length - file.Position)
+            throw new InvalidDataException("بيانات الملف تتجاوز نهاية حزمة Unreal.");
+        byte[] bytes = new byte[length];
+        file.ReadExactly(bytes);
+        if (encrypted) DecryptAesEcbInPlace(bytes, aesKey);
+        return length == size ? bytes : bytes[..(int)size];
+    }
+
     public static UnrealPakArchiveInfo ReadIndex(string pakPath, CancellationToken cancellation = default, byte[]? aesKey = null)
     {
         using var fs = File.OpenRead(pakPath);
@@ -119,14 +157,9 @@ internal static class UnrealPakCodec
             throw new InvalidDataException("الملف ليس حزمة Unreal Engine (.pak) صالحة.");
 
         if (footer.IsIndexEncrypted && (aesKey == null || aesKey.Length != 32))
-            throw new NotSupportedException("حزمة Unreal مشفّرة بمفتاح AES — أدخل مفتاح التشفير (AES-256) في الخيارات المتقدمة ثم أعد الفحص.");
+            throw MissingKey("حزمة Unreal مشفّرة بمفتاح AES — أدخل مفتاح التشفير (AES-256) في الخيارات المتقدمة ثم أعد الفحص.");
 
-        if (footer.IndexOffset < 0 || footer.IndexSize <= 0 || footer.IndexOffset + footer.IndexSize > fs.Length || footer.IndexSize > 256L * 1024 * 1024)
-            throw new InvalidDataException("فهرس حزمة Unreal (.pak) تالف أو خارج حدود الملف.");
-
-        fs.Position = footer.IndexOffset;
-        byte[] indexBytes = new byte[(int)footer.IndexSize];
-        fs.ReadExactly(indexBytes);
+        byte[] indexBytes = ReadIndexSection(fs, footer.IndexOffset, footer.IndexSize);
         if (footer.IsIndexEncrypted)
             DecryptAesEcbInPlace(indexBytes, aesKey);
 
@@ -135,22 +168,16 @@ internal static class UnrealPakCodec
             || mountPoint.Length > 1024
             || mountPoint.Any(c => char.IsControl(c)))
         {
-            throw new InvalidDataException(footer.IsIndexEncrypted
-                ? "مفتاح تشفير Unreal AES غير مطابق لهذه الحزمة."
-                : "تعذّرت قراءة نقطة التثبيت (MountPoint) في حزمة Unreal.");
+            throw InvalidIndex(footer.IsIndexEncrypted, "تعذّرت قراءة نقطة التثبيت (MountPoint) في حزمة Unreal.");
         }
 
         if (pos + 4 > indexBytes.Length)
-            throw new InvalidDataException(footer.IsIndexEncrypted
-                ? "مفتاح تشفير Unreal AES غير مطابق لهذه الحزمة."
-                : "فهرس حزمة Unreal غير مكتمل.");
+            throw InvalidIndex(footer.IsIndexEncrypted, "فهرس حزمة Unreal غير مكتمل.");
 
         int entryCount = BinaryPrimitives.ReadInt32LittleEndian(indexBytes.AsSpan(pos));
         pos += 4;
         if (entryCount < 0 || entryCount > 2_000_000)
-            throw new InvalidDataException(footer.IsIndexEncrypted
-                ? "مفتاح تشفير Unreal AES غير مطابق لهذه الحزمة."
-                : "عدد الملفات في حزمة Unreal غير صالح.");
+            throw InvalidIndex(footer.IsIndexEncrypted, "عدد الملفات في حزمة Unreal غير صالح.");
 
         ulong pathHashSeed = 0;
         var entries = footer.Version >= 10
@@ -172,8 +199,8 @@ internal static class UnrealPakCodec
         int maxUncompressedPrefixBytes = 0)
     {
         if (entry.IsEncrypted && (aesKey == null || aesKey.Length != 32))
-            throw new NotSupportedException($"الملف «{entry.Path}» داخل حزمة Unreal مشفّر بمفتاح AES — أدخل مفتاح التشفير (AES-256) ثم أعد الفحص.");
-        if (entry.UncompressedSize < 0 || entry.UncompressedSize > 128L * 1024 * 1024)
+            throw MissingKey($"الملف «{entry.Path}» داخل حزمة Unreal مشفّر بمفتاح AES — أدخل مفتاح التشفير (AES-256) ثم أعد الفحص.");
+        if (entry.UncompressedSize < 0 || entry.UncompressedSize > MaxEntrySize)
             throw new InvalidDataException($"حجم الملف «{entry.Path}» يتجاوز الحد المسموح.");
         if (entry.Offset < 0 || entry.Offset >= fs.Length)
             throw new InvalidDataException($"موضع الملف «{entry.Path}» خارج حدود حزمة Unreal.");
@@ -183,11 +210,13 @@ internal static class UnrealPakCodec
         var inline = ReadInlineEntryHeader(fs, pakVersion);
         bool isEncrypted = entry.IsEncrypted || inline.IsEncrypted;
         if (isEncrypted && (aesKey == null || aesKey.Length != 32))
-            throw new NotSupportedException($"الملف «{entry.Path}» داخل حزمة Unreal مشفّر بمفتاح AES — أدخل مفتاح التشفير (AES-256) ثم أعد الفحص.");
+            throw MissingKey($"الملف «{entry.Path}» داخل حزمة Unreal مشفّر بمفتاح AES — أدخل مفتاح التشفير (AES-256) ثم أعد الفحص.");
 
         long payloadStart = fs.Position;
         long uncompressedSize = inline.UncompressedSize >= 0 ? inline.UncompressedSize : entry.UncompressedSize;
         long compressedSize = inline.Size >= 0 ? inline.Size : entry.Size;
+        if (uncompressedSize < 0 || uncompressedSize > MaxEntrySize)
+            throw new InvalidDataException($"حجم الملف «{entry.Path}» يتجاوز الحد المسموح.");
         uint methodIdx = inline.CompressionMethodIndex;
 
         if (methodIdx == 0)
@@ -195,37 +224,14 @@ internal static class UnrealPakCodec
             long targetRawLen = maxUncompressedPrefixBytes > 0
                 ? Math.Min(uncompressedSize, maxUncompressedPrefixBytes)
                 : uncompressedSize;
-            if (isEncrypted)
-            {
-                int alignedLen = checked((int)((targetRawLen + 15) & ~15L));
-                long maxAvailAligned = (fs.Length - payloadStart) & ~15L;
-                if (alignedLen > maxAvailAligned)
-                    alignedLen = checked((int)((uncompressedSize + 15) & ~15L));
-                byte[] encRaw = new byte[alignedLen];
-                fs.ReadExactly(encRaw);
-                DecryptAesEcbInPlace(encRaw, aesKey);
-                return encRaw.Length == targetRawLen ? encRaw : encRaw[..checked((int)targetRawLen)];
-            }
-            byte[] raw = new byte[checked((int)targetRawLen)];
-            fs.ReadExactly(raw);
-            return raw;
+            return ReadPayload(fs, targetRawLen, isEncrypted, aesKey);
         }
 
         string methodName = ResolveCompressionName(pakVersion, methodIdx, compressionMethods);
         if (inline.Blocks.Count == 0)
         {
-            if (isEncrypted)
-            {
-                int alignedLen = checked((int)((compressedSize + 15) & ~15L));
-                byte[] encComp = new byte[alignedLen];
-                fs.ReadExactly(encComp);
-                DecryptAesEcbInPlace(encComp, aesKey);
-                byte[] sliced = encComp.Length == compressedSize ? encComp : encComp[..checked((int)compressedSize)];
-                return DecompressBlock(sliced, checked((int)uncompressedSize), methodName, entry.Path);
-            }
-            byte[] comp = new byte[checked((int)compressedSize)];
-            fs.ReadExactly(comp);
-            return DecompressBlock(comp, checked((int)uncompressedSize), methodName, entry.Path);
+            byte[] comp = ReadPayload(fs, compressedSize, isEncrypted, aesKey);
+            return DecompressBlock(comp, (int)uncompressedSize, methodName, entry.Path);
         }
 
         int initialCap = maxUncompressedPrefixBytes > 0
@@ -233,7 +239,7 @@ internal static class UnrealPakCodec
             : checked((int)uncompressedSize);
         using var output = new MemoryStream(initialCap);
         long remaining = uncompressedSize;
-        int blockSizeHint = inline.CompressionBlockSize > 0 ? checked((int)inline.CompressionBlockSize) : 65536;
+        long blockSizeHint = inline.CompressionBlockSize > 0 ? inline.CompressionBlockSize : 65536;
         foreach (var (blockStart, blockEnd) in inline.Blocks)
         {
             cancellation.ThrowIfCancellationRequested();
@@ -243,21 +249,12 @@ internal static class UnrealPakCodec
             if (absStart < payloadStart || absEnd < absStart || absEnd > fs.Length)
                 throw new InvalidDataException($"حدود كتلة الضغط غير صالحة في «{entry.Path}».");
 
-            int compLen = checked((int)(absEnd - absStart));
-            int diskReadLen = isEncrypted ? ((compLen + 15) & ~15) : compLen;
-            if (absStart + diskReadLen > fs.Length)
-                throw new InvalidDataException($"حدود الكتلة المشفّرة تتجاوز نهاية الملف في «{entry.Path}».");
             int expectedOut = checked((int)Math.Min(remaining, blockSizeHint));
             fs.Position = absStart;
-            byte[] comp = new byte[diskReadLen];
-            fs.ReadExactly(comp);
-            if (isEncrypted)
-            {
-                DecryptAesEcbInPlace(comp, aesKey);
-                if (diskReadLen != compLen) comp = comp[..compLen];
-            }
-
+            byte[] comp = ReadPayload(fs, absEnd - absStart, isEncrypted, aesKey);
             byte[] decompressed = DecompressBlock(comp, expectedOut, methodName, entry.Path);
+            if (decompressed.Length > remaining)
+                throw new InvalidDataException($"بيانات «{entry.Path}» تتجاوز الحجم المحدد.");
             output.Write(decompressed);
             remaining -= decompressed.Length;
             if (maxUncompressedPrefixBytes > 0 && output.Length >= maxUncompressedPrefixBytes)
@@ -340,7 +337,7 @@ internal static class UnrealPakCodec
         if (!TryReadFooter(src, out var footer))
             throw new InvalidDataException("الملف ليس حزمة Unreal Engine (.pak) صالحة.");
         if (footer.IsIndexEncrypted && (aesKey == null || aesKey.Length != 32))
-            throw new NotSupportedException("حزمة Unreal مشفّرة بمفتاح AES — أدخل مفتاح التشفير (AES-256) ثم أعد المحاولة.");
+            throw MissingKey("حزمة Unreal مشفّرة بمفتاح AES — أدخل مفتاح التشفير (AES-256) ثم أعد المحاولة.");
         if (footer.Version < 10)
             throw new NotSupportedException("التحديث المباشر لحزم Unreal يدعم الإصدارات v10–v12 فقط.");
 
@@ -354,9 +351,7 @@ internal static class UnrealPakCodec
             throw new InvalidDataException("تخطيط تذييل حزمة Unreal غير متوقع.");
 
         // Read original PrimaryIndex
-        src.Position = footer.IndexOffset;
-        byte[] origPrimary = new byte[checked((int)footer.IndexSize)];
-        src.ReadExactly(origPrimary);
+        byte[] origPrimary = ReadIndexSection(src, footer.IndexOffset, footer.IndexSize);
         if (footer.IsIndexEncrypted)
             DecryptAesEcbInPlace(origPrimary, aesKey);
 
@@ -404,9 +399,7 @@ internal static class UnrealPakCodec
         byte[]? phBytes = null;
         if (hasPathHash != 0)
         {
-            src.Position = origPhOff;
-            phBytes = new byte[checked((int)origPhSize)];
-            src.ReadExactly(phBytes);
+            phBytes = ReadIndexSection(src, origPhOff, origPhSize);
             if (footer.IsIndexEncrypted)
                 DecryptAesEcbInPlace(phBytes, aesKey);
         }
@@ -414,9 +407,7 @@ internal static class UnrealPakCodec
         byte[]? fdBytes = null;
         if (hasFullDir != 0)
         {
-            src.Position = origFdOff;
-            fdBytes = new byte[checked((int)origFdSize)];
-            src.ReadExactly(fdBytes);
+            fdBytes = ReadIndexSection(src, origFdOff, origFdSize);
             if (footer.IsIndexEncrypted)
                 DecryptAesEcbInPlace(fdBytes, aesKey);
         }
@@ -687,12 +678,10 @@ internal static class UnrealPakCodec
             }
         }
 
-        if (hasFullDir == 0 || fullDirOffset < 0 || fullDirSize <= 0 || fullDirOffset + fullDirSize > fs.Length || fullDirSize > 256L * 1024 * 1024)
+        if (hasFullDir == 0)
             throw new InvalidDataException("فهرس المجلدات الكامل (FullDirectoryIndex) غير متوفر في حزمة Unreal.");
 
-        fs.Position = fullDirOffset;
-        byte[] dirBytes = new byte[(int)fullDirSize];
-        fs.ReadExactly(dirBytes);
+        byte[] dirBytes = ReadIndexSection(fs, fullDirOffset, fullDirSize);
         if (footer.IsIndexEncrypted)
             DecryptAesEcbInPlace(dirBytes, aesKey);
 
@@ -886,22 +875,18 @@ internal static class UnrealPakCodec
         if (methodName.Equals("None", StringComparison.OrdinalIgnoreCase))
             return compressed;
 
-        if (methodName.Equals("Zlib", StringComparison.OrdinalIgnoreCase))
+        bool zlib = methodName.Equals("Zlib", StringComparison.OrdinalIgnoreCase);
+        if (zlib || methodName.Equals("Gzip", StringComparison.OrdinalIgnoreCase))
         {
             using var input = new MemoryStream(compressed);
-            using var zlib = new ZLibStream(input, CompressionMode.Decompress);
-            using var output = new MemoryStream(Math.Max(expectedUncompressed, 0));
-            zlib.CopyTo(output);
-            return output.ToArray();
-        }
-
-        if (methodName.Equals("Gzip", StringComparison.OrdinalIgnoreCase))
-        {
-            using var input = new MemoryStream(compressed);
-            using var gzip = new GZipStream(input, CompressionMode.Decompress);
-            using var output = new MemoryStream(Math.Max(expectedUncompressed, 0));
-            gzip.CopyTo(output);
-            return output.ToArray();
+            using Stream decoder = zlib
+                ? new ZLibStream(input, CompressionMode.Decompress)
+                : new GZipStream(input, CompressionMode.Decompress);
+            byte[] output = new byte[expectedUncompressed];
+            decoder.ReadExactly(output);
+            if (decoder.ReadByte() != -1)
+                throw new InvalidDataException($"بيانات «{entryPath}» تتجاوز الحجم المحدد.");
+            return output;
         }
 
         if (methodName.Equals("LZ4", StringComparison.OrdinalIgnoreCase))
@@ -1125,7 +1110,7 @@ public sealed class UnrealPakFormat : IFormatHandler
 
     public byte[] Apply(byte[] bytes, IReadOnlyDictionary<string, string> translations) => bytes;
 
-    internal static bool HasTranslatableLocres(string pakPath, out string? diagnostic, byte[]? aesKey = null)
+    internal static bool HasTranslatableLocres(string pakPath, out Diagnostic? diagnostic, byte[]? aesKey = null)
     {
         diagnostic = null;
         try
@@ -1137,7 +1122,7 @@ public sealed class UnrealPakFormat : IFormatHandler
         }
         catch (Exception ex) when (ex is NotSupportedException or InvalidDataException)
         {
-            diagnostic = ex.Message;
+            diagnostic = new(Path.GetFileName(pakPath), ex.Message) { Code = UnrealPakCodec.GetDiagnosticCode(ex) };
             return false;
         }
         catch

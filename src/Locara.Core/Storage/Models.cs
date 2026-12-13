@@ -6,7 +6,12 @@ namespace Locara.Core;
 
 public record TextSlot(string Locator, string Source, string Context = "", string? ExistingTarget = null);
 public record Resource(string Path, byte[] Bytes);
-public record Diagnostic(string Path, string Message);
+public enum DiagnosticCode { Unspecified = 0, UnrealAesMissingKey = 1, UnrealAesInvalidKey = 2 }
+public record Diagnostic(string Path, string Message)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public DiagnosticCode Code { get; init; }
+}
 public record ScanResult(int Files, int Units, IReadOnlyList<Diagnostic> Diagnostics, string Package = "");
 public record BuildResult(string Directory, int Files, int Translations);
 public record SourcePackage(string Path, string Format, string Status);

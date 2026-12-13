@@ -53,7 +53,7 @@ public sealed partial class ProjectService(ProjectStore store)
                 if (matchPath == null) continue;
                 var result = provider.Probe(matchPath, fullDiskPath, UnrealAesKey);
                 if (!result.Supported && result.Diagnostic != null)
-                    FormatDiagnostics.Add(new(resource, result.Diagnostic));
+                    FormatDiagnostics.Add(new(resource, result.Diagnostic) { Code = result.Code });
                 var resolved = result.Supported ? (result.ResolvedHandler ?? provider.Handler) : null;
                 probeCache[resource] = resolved;
                 return resolved;
@@ -82,21 +82,28 @@ public sealed partial class ProjectService(ProjectStore store)
     internal static bool IsDedicatedLocalizationFormat(string resourcePath, string formatName) =>
         LocaleClassifier.IsDedicatedLocalizationResource(resourcePath, formatName);
 
+    private bool HasMultipleSources() =>
+        store.Query("SELECT EXISTS(SELECT 1 FROM sources LIMIT 1 OFFSET 1)", r => r.GetBoolean(0)).Single();
+
     public void EnsureCatalogSelected()
     {
         string root = store.Info.Source;
         if (root.Length == 0 || !Directory.Exists(root)) return;
         string catalog = Path.Combine(root, StarTruckerCatalog.LanguageArchive);
         if (!File.Exists(catalog) || !Containers.IsArchive(catalog)) return;
-        if (settings.SelectedPackageRaw != LooseFiles && settings.ScannedPackage.Length > 0) return;
+        string selected = settings.SelectedPackageRaw;
+        if (selected == StarTruckerCatalog.LanguageArchive
+            || (selected != LooseFiles && settings.ScannedPackage.Length > 0)) return;
 
         string catalogResourceKey = StarTruckerCatalog.LanguageArchive + " | strings.xml";
-        bool hasScannedCatalog = store.Query("SELECT EXISTS(SELECT 1 FROM files WHERE path=$p)",
+        // The catalog fast path reactivates by path. With multiple sources only a scoped scan can do so safely.
+        bool hasScannedCatalog = !HasMultipleSources() && store.Query("SELECT EXISTS(SELECT 1 FROM files WHERE path=$p)",
             r => r.GetBoolean(0), ("$p", catalogResourceKey)).Single();
         store.Execute("BEGIN IMMEDIATE");
         try
         {
             settings.SelectedPackageRaw = StarTruckerCatalog.LanguageArchive;
+            InvalidateScan();
             if (hasScannedCatalog)
             {
                 store.Execute("UPDATE files SET active = CASE WHEN path=$p THEN 1 ELSE 0 END", ("$p", catalogResourceKey));
@@ -104,8 +111,10 @@ public sealed partial class ProjectService(ProjectStore store)
                 settings.ScannedSource = root;
                 settings.ScannedPackage = StarTruckerCatalog.LanguageArchive;
                 settings.ScannedEngine = "generic";
-                settings.WriteScanErrors([]);
-                settings.TouchScanVersion();
+            }
+            else
+            {
+                store.Execute("UPDATE files SET active=0 WHERE active=1; UPDATE units SET active=0,revision=revision+1 WHERE active IN (1,2)");
             }
             store.Execute("COMMIT");
         }
@@ -280,12 +289,19 @@ public sealed partial class ProjectService(ProjectStore store)
     private IReadOnlyList<TargetLanguageSlot> DiscoverTargetLanguageSlots(
         Source source, ResourceIndex index, CancellationToken cancellation)
     {
-        var allIndexPaths = index.Entries.Select(e => e.Path).ToList();
-        var profile = Engines.Resolve(settings.Engine, allIndexPaths, source.Path);
-
         var activeUnitPaths = store.Query("SELECT DISTINCT path FROM units WHERE active=1", r => r.GetString(0))
             .ToHashSet(StringComparer.Ordinal);
-        var activeFileKeys = store.Query("SELECT path FROM files WHERE active=1", r => r.GetString(0))
+        var activeFiles = store.Query("SELECT path FROM files WHERE active=1", r => r.GetString(0));
+        return DiscoverTargetLanguageSlots(source, index, settings.Engine, activeFiles, activeUnitPaths, cancellation);
+    }
+
+    private static IReadOnlyList<TargetLanguageSlot> DiscoverTargetLanguageSlots(
+        Source source, ResourceIndex index, string engine, IEnumerable<string> activeFiles,
+        IReadOnlySet<string> activeUnitPaths, CancellationToken cancellation)
+    {
+        var allIndexPaths = index.Entries.Select(e => e.Path).ToList();
+        var profile = Engines.Resolve(engine, allIndexPaths, source.Path);
+        var activeFileKeys = activeFiles
             .Where(p => activeUnitPaths.Count == 0 || activeUnitPaths.Contains(p))
             .ToHashSet(StringComparer.Ordinal);
 
@@ -352,7 +368,7 @@ public sealed partial class ProjectService(ProjectStore store)
                 if (format is UnityI2Format)
                 {
                     i2ActiveCount++;
-                    string fullPath = Directory.Exists(source.Path) ? Path.Combine(source.Path, entry.Path) : source.Path;
+                    string fullPath = ResolveDiskPath(source.Path, entry.Path);
                     var seenInFile = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var col in UnityI2Format.ListAvailableLanguages(fullPath))
                     {
@@ -375,7 +391,7 @@ public sealed partial class ProjectService(ProjectStore store)
                 else if (format is UnrealPakFormat)
                 {
                     pakActiveCount++;
-                    string fullPath = Directory.Exists(source.Path) ? Path.Combine(source.Path, entry.Path) : source.Path;
+                    string fullPath = ResolveDiskPath(source.Path, entry.Path);
                     var seenInFile = new HashSet<string>(StringComparer.Ordinal);
                     foreach (string loc in UnrealPakFormat.ListAvailableLocresLocales(fullPath, source.UnrealAesKey))
                     {
@@ -621,6 +637,14 @@ public sealed partial class ProjectService(ProjectStore store)
             .ToList();
     }
 
+    private void InvalidateScan()
+    {
+        settings.ScannedSource = "";
+        settings.WriteScanErrors([]);
+        settings.WriteScanAdvisories([]);
+        settings.TouchScanVersion();
+    }
+
     public void SelectPackage(string? package)
     {
         store.Execute("BEGIN IMMEDIATE");
@@ -647,8 +671,7 @@ public sealed partial class ProjectService(ProjectStore store)
             if (previous != selection)
             {
                 settings.TargetLanguageSlot = "";
-                settings.ScannedSource = "";
-                settings.TouchScanVersion();
+                InvalidateScan();
                 store.Execute("UPDATE files SET active=0 WHERE active=1; UPDATE units SET active=0,revision=revision+1 WHERE active IN (1,2)");
             }
             store.Execute("COMMIT");
@@ -726,8 +749,7 @@ public sealed partial class ProjectService(ProjectStore store)
             if (settings.GetExtractionRuleRaw(resource) != value)
             {
                 settings.SetExtractionRuleRaw(resource, value);
-                settings.ScannedSource = "";
-                settings.TouchScanVersion();
+                InvalidateScan();
             }
             store.Execute("COMMIT");
         }

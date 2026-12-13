@@ -210,6 +210,7 @@ public sealed partial class ProjectService
                 unityWrap = db.UnityDisplay.WrapMode,
                 unityFontScale = db.UnityDisplay.FontScale,
                 unityShapeArabic = db.UnityDisplay.ShapeArabic,
+                gameMakerShapeArabic = db.GameMakerShapeArabic,
                 unityContrastBoost = db.UnityDisplay.ContrastBoost,
                 unrealAesKeyHash = source.UnrealAesKey is { Length: > 0 } k ? Identity.Hash(k) : "",
                 notice = state.Notice,

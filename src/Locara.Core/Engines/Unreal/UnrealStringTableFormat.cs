@@ -52,9 +52,27 @@ public sealed class UnrealStringTableFormat : IFormatHandler
             var info = new FileInfo(uassetPath);
             if (!info.Exists || info.Length < 64 || info.Length > 16L * 1024 * 1024) return false;
             byte[] uasset = File.ReadAllBytes(uassetPath);
-            if (!TryInspectUassetHeader(uasset, out _, out _, out _)) return false;
+            if (!TryInspectUassetHeader(uasset, out int headerSize, out _, out int afterNames)) return false;
             string uexpPath = Path.ChangeExtension(uassetPath, ".uexp");
-            byte[]? uexp = File.Exists(uexpPath) ? File.ReadAllBytes(uexpPath) : null;
+            byte[]? uexp = null;
+            if (File.Exists(uexpPath))
+            {
+                using var stream = File.OpenRead(uexpPath);
+                long length = stream.Length;
+                // Validate the split pair against the export table before allocating the payload.
+                if (length != 0)
+                {
+                    if (length < 16 || length > Array.MaxLength ||
+                        FindSerialSizeOffset(uasset, afterNames, headerSize, length - 4) < 0) return false;
+                    Span<byte> tag = stackalloc byte[4];
+                    stream.Position = length - 4;
+                    stream.ReadExactly(tag);
+                    if (BinaryPrimitives.ReadUInt32LittleEndian(tag) != PackageFileTag) return false;
+                    stream.Position = 0;
+                    uexp = GC.AllocateUninitializedArray<byte>((int)length);
+                    stream.ReadExactly(uexp);
+                }
+            }
             return TryParsePair(uasset, uexp, out var parsed) && parsed != null && parsed.Entries.Count > 0;
         }
         catch
@@ -338,6 +356,19 @@ public sealed class UnrealStringTableFormat : IFormatHandler
         return sawStringTable;
     }
 
+    private static int FindSerialSizeOffset(ReadOnlySpan<byte> uasset, int afterNameMapOffset, int totalHeaderSize, long payloadLength)
+    {
+        // Locate exact FObjectExport (int64 SerialSize == payloadLength, int64 SerialOffset == totalHeaderSize)
+        for (int scan = afterNameMapOffset; scan <= totalHeaderSize - 16; scan += 4)
+        {
+            long candSize = BinaryPrimitives.ReadInt64LittleEndian(uasset[scan..]);
+            long candOff = BinaryPrimitives.ReadInt64LittleEndian(uasset[(scan + 8)..]);
+            if (candSize == payloadLength && candOff == totalHeaderSize)
+                return scan;
+        }
+        return -1;
+    }
+
     private static bool TryParsePair(ReadOnlySpan<byte> uasset, ReadOnlySpan<byte> uexp, out ParsedStringTable? result)
     {
         result = null;
@@ -364,18 +395,7 @@ public sealed class UnrealStringTableFormat : IFormatHandler
             payload = uasset.Slice(totalHeaderSize, uasset.Length - 4 - totalHeaderSize);
         }
 
-        // Locate exact FObjectExport (int64 SerialSize == payload.Length, int64 SerialOffset == totalHeaderSize)
-        int serialSizeFieldOffset = -1;
-        for (int scan = afterNameMapOffset; scan <= totalHeaderSize - 16; scan += 4)
-        {
-            long candSize = BinaryPrimitives.ReadInt64LittleEndian(uasset[scan..]);
-            long candOff = BinaryPrimitives.ReadInt64LittleEndian(uasset[(scan + 8)..]);
-            if (candSize == payload.Length && candOff == totalHeaderSize)
-            {
-                serialSizeFieldOffset = scan;
-                break;
-            }
-        }
+        int serialSizeFieldOffset = FindSerialSizeOffset(uasset, afterNameMapOffset, totalHeaderSize, payload.Length);
         if (serialSizeFieldOffset < 0) return false;
 
         // Locate end of UObject tagged properties (FName("None") = (noneIdx, 0) + int32 bHasGuid = 0)

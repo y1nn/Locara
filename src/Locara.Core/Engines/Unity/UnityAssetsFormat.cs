@@ -98,6 +98,8 @@ public sealed partial class UnityAssetsFormat : IFormatHandler
         }
     }
 
+    private const long MaxStandaloneSize = 128L * 1024 * 1024;
+
     internal static IReadOnlyList<TextSlot> ExtractFromFile(string filePath, Action<Diagnostic>? onDiagnostic = null)
     {
         string file = Path.GetFileName(filePath);
@@ -115,7 +117,7 @@ public sealed partial class UnityAssetsFormat : IFormatHandler
         }
 
         var info = new FileInfo(filePath);
-        if (!info.Exists || info.Length > 128L * 1024 * 1024) return [];
+        if (!info.Exists || info.Length > MaxStandaloneSize) return [];
         ExtractFromSerializedBytes("self", File.ReadAllBytes(filePath), slots, onDiagnostic);
         return slots;
     }
@@ -187,6 +189,8 @@ public sealed partial class UnityAssetsFormat : IFormatHandler
             return;
         }
 
+        if (new FileInfo(sourceFilePath).Length > MaxStandaloneSize)
+            throw new InvalidDataException("حجم ملف Unity المستقل يتجاوز حد القراءة (128 ميغابايت).");
         byte[] orig = File.ReadAllBytes(sourceFilePath);
         byte[] updated = ApplyToSerializedBytes("self", orig, translations, fontChoice, displayOptions, applyShaping, out arabicFontPatched);
         Directory.CreateDirectory(Path.GetDirectoryName(destinationFilePath)!);

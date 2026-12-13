@@ -18,8 +18,8 @@ if(args.Length==0||args[0] is "help" or "--help")
         inspect <project-folder> <resource>
         configure <project-folder> <resource> <rule-json-file|--auto>
         plan <project-folder> [--final]
-        scan <project-folder> [--aes-key <hex-or-base64>]
-        aes-key <project-folder> <hex-or-base64|--clear>
+        scan <project-folder> [--aes-key <hex-or-base64>]  (this scan only)
+        aes-key <project-folder> <hex-or-base64|--clear>  (persist or remove for this source)
         files <project-folder>
         clusters <project-folder>
         advice <project-folder>
@@ -32,7 +32,7 @@ if(args.Length==0||args[0] is "help" or "--help")
         build <project-folder> <new-output-folder> [--final]
         export-xunity <project-folder> <output-folder> [--final]
         install <project-folder> <output-folder> <game-copy-folder>
-        restore <project-folder> <installation-receipt-folder>
+        restore <project-folder> <installation-receipt-folder> [--destination <game-copy-folder>]
         estimate <project-folder> [--all-categories]
         translate <project-folder> <gemini|anthropic|deepseek|openai-compatible|azure> <model> [base-url] [--all-categories]
         acknowledge <project-folder>
@@ -50,7 +50,7 @@ try
         Console.WriteLine(JsonSerializer.Serialize(SteamLibrary.Discover(stop.Token)));
         return;
     }
-    if(args.Length<2)throw new ArgumentException("Project path required. Use --help.");
+    ValidateArguments(args);
     if(args[0]=="create")
     {
         if(args.Length<3)throw new ArgumentException("Source path required.");
@@ -89,7 +89,7 @@ try
         case "plan": Console.WriteLine(JsonSerializer.Serialize(service.Preview(args.Contains("--final"), password, stop.Token))); break;
         case "aes-key":
         {
-            if (args.Length != 3) throw new ArgumentException("aes-key <project-folder> <hex-or-base64|--clear>");
+            if (args.Length != 3) throw new ArgumentException("aes-key <project-folder> <hex-or-base64|--clear>  (persist or remove for this source)");
             string rawKey = args[2] == "--clear" ? "" : args[2].Trim();
             if (rawKey.Length > 0 && !ProjectSettings.IsValidUnrealAesKey(rawKey))
                 throw new ArgumentException("Invalid AES-256 key. Provide 64 hex chars (0x...) or 32-byte Base64.");
@@ -104,7 +104,7 @@ try
             {
                 if (aesIdx + 1 >= args.Length || !ProjectSettings.IsValidUnrealAesKey(args[aesIdx + 1]))
                     throw new ArgumentException("Invalid --aes-key value. Provide 64 hex chars (0x...) or 32-byte Base64.");
-                new ProjectSettings(project).UnrealAesKey = args[aesIdx + 1];
+                new ProjectSettings(project).SetUnrealAesKeyForSession(args[aesIdx + 1]);
             }
             Console.WriteLine(JsonSerializer.Serialize(service.Scan(password, stop.Token)));
             break;
@@ -149,8 +149,11 @@ try
             break;
         case "list":Console.WriteLine(JsonSerializer.Serialize(project.Units(args.ElementAtOrDefault(2)??"",int.Parse(args.ElementAtOrDefault(3)??"0")),new JsonSerializerOptions{WriteIndented=true}));break;
         case "edit":case "approve":
-            if(args.Length<3)throw new ArgumentException("Unit ID required.");
-            var unit=project.FindUnit(args[2]);if(args[0]=="edit")unit.Target=args.ElementAtOrDefault(3)??throw new ArgumentException("Translation required.");project.Save(unit,args[0]=="approve");Console.WriteLine(unit.Status+" "+unit.Warning);break;
+            var unit = project.FindUnit(args[2]);
+            if (args[0] == "edit") unit.Target = args[3];
+            project.Save(unit, args[0] == "approve");
+            Console.WriteLine(unit.Status + " " + unit.Warning);
+            break;
         case "build":Console.WriteLine(JsonSerializer.Serialize(service.Build(args.ElementAtOrDefault(2)??throw new ArgumentException("Output required."),args.Contains("--final"),password,stop.Token)));break;
         case "export-xunity":
             Console.WriteLine(JsonSerializer.Serialize(service.ExportXUnityAutoTranslator(args.ElementAtOrDefault(2)??throw new ArgumentException("Output required."),args.Contains("--final"))));break;
@@ -158,8 +161,7 @@ try
             if(args.Length!=4)throw new ArgumentException("Output directory and game copy required.");
             Console.WriteLine(JsonSerializer.Serialize(PackageInstaller.Install(project,args[2],args[3],stop.Token)));break;
         case "restore":
-            if(args.Length!=3)throw new ArgumentException("Installation receipt directory required.");
-            Console.WriteLine($"Restored {PackageInstaller.Restore(args[2],stop.Token)} files.");break;
+            Console.WriteLine($"Restored {PackageInstaller.RestoreCopy(project,args[2],args.ElementAtOrDefault(4),stop.Token)} files.");break;
         case "estimate":
         {
             bool includeExcluded = args.Skip(2).Contains("--all-categories", StringComparer.Ordinal);
@@ -197,3 +199,40 @@ try
 }
 catch(OperationCanceledException){Console.Error.WriteLine("Cancelled. Saved work is retained.");Environment.ExitCode=2;}
 catch(Exception ex){Console.Error.WriteLine(ex.Message);Environment.ExitCode=1;}
+
+// Check the complete shape before opening a project or changing its settings.
+static void ValidateArguments(string[] args)
+{
+    static bool IsValue(string value) => !value.StartsWith("--", StringComparison.Ordinal);
+
+    bool valid = args switch
+    {
+        ["create", _, var source] => IsValue(source),
+        ["create", _, var source, var engine] => IsValue(source) && (engine == "auto" ||
+            Engines.All.Any(profile => profile.Name.Equals(engine, StringComparison.OrdinalIgnoreCase))),
+        ["packages" or "languages" or "capabilities" or "resources" or "files" or "clusters" or "advice" or "acknowledge", _] => true,
+        ["source", _, _] or ["source", _, _, "--relocate"] => IsValue(args[2]),
+        ["package", _, var name] => name == "--loose" || IsValue(name),
+        ["inspect" or "exclude" or "approve", _, var id] => IsValue(id),
+        ["configure", _, var resource, var rule] => IsValue(resource) && (rule == "--auto" || IsValue(rule)),
+        ["plan" or "scan" or "estimate" or "list", _] => true,
+        ["plan", _, "--final"] or ["estimate", _, "--all-categories"] => true,
+        ["scan", _, "--aes-key", var key] => IsValue(key),
+        ["aes-key", _, var key] => key == "--clear" || IsValue(key),
+        ["include", _, _] or ["include", _, _, "--human-only"] => IsValue(args[2]),
+        ["list", _, var search] => IsValue(search),
+        ["list", _, var search, var offset] => IsValue(search) && int.TryParse(offset, out _),
+        ["edit", _, var id, _] => IsValue(id),
+        ["glossary", _, _, _] => true, // Arbitrary text can legitimately start with two dashes.
+        ["install", _, var output, var copy] => IsValue(output) && IsValue(copy),
+        ["build" or "export-xunity", _, _] or ["build" or "export-xunity", _, _, "--final"] => IsValue(args[2]),
+        ["restore", _, var receipt] => IsValue(receipt),
+        ["restore", _, var receipt, "--destination", var copy] => IsValue(receipt) && IsValue(copy),
+        ["translate" or "scout", _, .. var values] => ProviderArguments(values, args[0] == "translate" ? "--all-categories" : "--apply"),
+        _ => false
+    };
+    if (!valid || !IsValue(args[1])) throw new ArgumentException("Unknown command, option or invalid arguments. Use --help.");
+
+    static bool ProviderArguments(string[] values, string option) =>
+        values.Count(v => v == option) <= 1 && values.Count(IsValue) is 2 or 3 && values.All(v => IsValue(v) || v == option);
+}

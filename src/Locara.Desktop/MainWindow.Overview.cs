@@ -329,25 +329,17 @@ public partial class MainWindow
         return true;
     }
 
-    private void ShowSections(object sender, RoutedEventArgs e) => UpdateOverview(includeSections: true);
-
     private async void OpenStatus(object sender, RoutedEventArgs e)
     {
         ProgressPill.IsChecked = false;
         await OpenEditorFilter((string)((Button)sender).Tag);
     }
-    private void GoEditor(object sender, RoutedEventArgs e) => SelectStage(EditorPage);
     private void GoFiles(object sender, RoutedEventArgs e) => SelectStage(FilesPage);
     private void GoTranslation(object sender, RoutedEventArgs e) => SelectStage(TranslationPage);
     private async void PreviewFromProject(object sender, RoutedEventArgs e)
     {
         SelectStage(PackagesPage);
         await Build(false);
-    }
-    private void GoPackages(object sender, RoutedEventArgs e) => SelectStage(PackagesPage);
-    private async void ClearScope(object sender, RoutedEventArgs e)
-    {
-        if (await OpenEditorFilter("") && Tabs.SelectedItem == EditorPage) SelectStage(TranslationPage);
     }
     private void SearchKey(object sender, KeyEventArgs e)
     {

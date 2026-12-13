@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Locara.Core;
 using Xunit;
 
@@ -151,6 +152,199 @@ public sealed class InstallRecoveryTests
         Assert.Equal(1, PackageInstaller.RestoreInPlace(project));
         Assert.Equal(original, File.ReadAllBytes(target));
         Assert.Equal(InPlaceInstallHealth.Absent, PackageInstaller.InspectInPlaceStatus(project).Health);
+    }
+
+    [Fact]
+    public void SwitchingSourceCannotUpdateOrDropTheOriginalInstallation()
+    {
+        using var ws = new TempWorkspace();
+        using var project = CreateProject(ws);
+        var first = PackageInstaller.DeployInPlace(project, ws.PathOf("v1"));
+        var installed = Snapshot(ws.PathOf("game"));
+        var backup = Snapshot(first.Install.ReceiptDirectory);
+        string other = Directory.CreateDirectory(ws.PathOf("other")).FullName;
+        File.WriteAllText(Path.Combine(other, "ui.json"), """{"back":"Back"}""");
+        project.ChangeSource(other);
+        new ProjectService(project).Scan();
+        var unit = project.Units().Single();
+        unit.Target = "رجوع";
+        project.Save(unit, true);
+        var error = Assert.Throws<InvalidOperationException>(() => PackageInstaller.DeployInPlace(project, ws.PathOf("v2")));
+        using var reopened = new ProjectStore(project.DirectoryPath);
+        var overview = InstallationOverview.Read(reopened);
+        Assert.Equal(other, overview.Destination);
+        Assert.Equal(InPlaceInstallHealth.DifferentDestination, overview.Inspection.Health);
+        Assert.Equal(ws.PathOf("game"), overview.Inspection.RestoreDestination);
+        Assert.Contains(other, error.Message);
+        Assert.Contains(ws.PathOf("game"), error.Message);
+        Assert.Throws<InvalidOperationException>(() => PackageInstaller.ClearInPlaceRecord(project));
+        Assert.Throws<InvalidOperationException>(() => PackageInstaller.RestoreInPlace(project));
+        AssertSnapshot(installed, ws.PathOf("game"));
+        AssertSnapshot(backup, first.Install.ReceiptDirectory);
+        Assert.DoesNotContain("رجوع", File.ReadAllText(Path.Combine(other, "ui.json")));
+    }
+
+    [Fact]
+    public void InterruptedFirstInstallIsNotMistakenForAnEmptyProject()
+    {
+        using var ws = new TempWorkspace();
+        using var project = CreateProject(ws);
+        var install = PackageInstaller.DeployInPlace(project, ws.PathOf("v1"));
+        string next = Path.Combine(project.DirectoryPath, "live-install-next-" + Guid.NewGuid().ToString("N"));
+        Directory.Move(install.Install.ReceiptDirectory, next);
+        var backup = Snapshot(next);
+        Assert.Equal(InPlaceInstallHealth.RecoveryRequired, PackageInstaller.InspectInPlaceStatus(project).Health);
+        Assert.Throws<InvalidOperationException>(() => PackageInstaller.ClearInPlaceRecord(project));
+        Assert.Throws<InvalidOperationException>(() => PackageInstaller.DeployInPlace(project, ws.PathOf("v2")));
+        AssertSnapshot(backup, next);
+        Assert.Equal(1, PackageInstaller.RestoreInPlace(project));
+        Assert.Equal("""{"back":"Back"}""", File.ReadAllText(ws.PathOf("game", "ui.json")));
+        Assert.Equal(InPlaceInstallHealth.Absent, PackageInstaller.InspectInPlaceStatus(project).Health);
+        string archive = Assert.Single(Directory.GetDirectories(Path.Combine(project.DirectoryPath, "backups"), "interrupted-*"));
+        AssertSnapshot(backup, Path.Combine(archive, Path.GetFileName(next)));
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    [InlineData(4, false)]
+    public void ReopenedProjectRestoresInterruptedUpdate(int phase, bool promoted)
+    {
+        using var ws = new TempWorkspace();
+        using var project = CreateProject(ws);
+        string destination = ws.PathOf("game");
+        string target = ws.PathOf("game", "ui.json");
+        var original = File.ReadAllBytes(target);
+        string id = Guid.NewGuid().ToString("N");
+        string journal = Path.Combine(project.DirectoryPath, "live-install.pending.json");
+        string next = Path.Combine(project.DirectoryPath, "live-install-next-" + id);
+        string live = PackageInstaller.DeployInPlace(project, ws.PathOf("v1")).Install.ReceiptDirectory;
+        string previous = Directory.CreateDirectory(Path.Combine(project.DirectoryPath, "backups", "live-install-prev-" + id)).FullName;
+        if (phase is 1 or 2)
+        {
+            string old = Path.Combine(previous, "old-receipt");
+            Directory.Move(live, old);
+            File.WriteAllBytes(target, original);
+            var unit = project.Units().Single();
+            unit.Target = "رجوع";
+            project.Save(unit, true);
+            PackageInstaller.DeployInPlace(project, ws.PathOf("v2"));
+            if (!promoted) Directory.Move(live, next);
+            if (phase == 1) Directory.Move(old, live);
+        }
+        File.WriteAllText(journal, JsonSerializer.Serialize(new { Id = id, Destination = destination, FoldPlugin = false, Phase = phase, HadLive = true }));
+        using var reopened = new ProjectStore(project.DirectoryPath);
+        var status = PackageInstaller.InspectInPlaceStatus(reopened);
+        Assert.Equal(InPlaceInstallHealth.RecoveryRequired, status.Health);
+        Assert.Equal(destination, status.RestoreDestination);
+        Assert.Throws<InvalidOperationException>(() => PackageInstaller.ClearInPlaceRecord(reopened));
+        var installed = File.ReadAllBytes(target);
+        File.WriteAllText(target, "unexpected external update");
+        Assert.Throws<IOException>(() => PackageInstaller.RestoreInPlace(reopened));
+        Assert.Equal("unexpected external update", File.ReadAllText(target));
+        Assert.True(File.Exists(journal));
+        File.WriteAllBytes(target, installed);
+        Assert.Equal(1, PackageInstaller.RestoreInPlace(reopened));
+        Assert.False(File.Exists(journal));
+        Assert.Equal(original, File.ReadAllBytes(target));
+        Assert.Equal(InPlaceInstallHealth.Absent, PackageInstaller.InspectInPlaceStatus(reopened).Health);
+    }
+
+    [Fact]
+    public void CorruptJournalBlocksStandalonePluginAndPackageChanges()
+    {
+        using var ws = new TempWorkspace();
+        using var project = CreateProject(ws, unity: true);
+        var plugin = UnityClassicRtlPlugin.InstallStandalone(project);
+        var game = Snapshot(ws.PathOf("game"));
+        var backup = Snapshot(plugin.ReceiptDirectory);
+        File.WriteAllText(Path.Combine(project.DirectoryPath, "live-install.pending.json"), "{");
+        Assert.Throws<InvalidOperationException>(() => PackageInstaller.RestoreInPlace(project));
+        Assert.Throws<InvalidOperationException>(() => PackageInstaller.ClearInPlaceRecord(project));
+        Assert.Throws<InvalidOperationException>(() => PackageInstaller.DeployInPlace(project, ws.PathOf("v1")));
+        Assert.Throws<InvalidOperationException>(() => UnityClassicRtlPlugin.InstallStandalone(project));
+        Assert.Throws<InvalidOperationException>(() => UnityClassicRtlPlugin.UninstallStandalone(project));
+        AssertSnapshot(game, ws.PathOf("game"));
+        AssertSnapshot(backup, plugin.ReceiptDirectory);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CopyRestoreChecksProjectAndDestinationBeforeWriting(bool legacy)
+    {
+        using var ws = new TempWorkspace();
+        using var project = CreateProject(ws);
+        string copy = Directory.CreateDirectory(ws.PathOf("copy")).FullName;
+        string target = Path.Combine(copy, "ui.json");
+        File.Copy(ws.PathOf("game", "ui.json"), target);
+        var build = new ProjectService(project).Build(ws.PathOf("out"));
+        string receipt = PackageInstaller.Install(project, build.Directory, copy).ReceiptDirectory;
+        if (legacy)
+        {
+            string path = Path.Combine(receipt, "receipt.json");
+            var data = JsonSerializer.Deserialize<InstallReceipt>(File.ReadAllText(path))!;
+            File.WriteAllText(path, JsonSerializer.Serialize(data with { CopyBinding = null }));
+            Assert.Throws<InvalidOperationException>(() => PackageInstaller.RestoreCopy(project, receipt));
+        }
+        using var other = ProjectStore.Create(ws.PathOf("other"), "Other", ws.PathOf("game"), "generic");
+        Assert.Throws<InvalidOperationException>(() => PackageInstaller.RestoreCopy(other, receipt, copy));
+        Assert.Throws<InvalidOperationException>(() => PackageInstaller.RestoreCopy(project, receipt, ws.PathOf("other")));
+        Assert.Contains("عودة", File.ReadAllText(target));
+        Assert.Equal(1, PackageInstaller.RestoreCopy(project, receipt, legacy ? copy : null));
+        Assert.Equal("""{"back":"Back"}""", File.ReadAllText(target));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SteamTrialRecoveryChecksJournalAndReleasesUnlaunchedTrial(bool recoverOnReopen)
+    {
+        using var ws = new TempWorkspace();
+        using var project = CreateProject(ws);
+        string destination = ws.PathOf("game");
+        string target = ws.PathOf("game", "ui.json");
+        var original = File.ReadAllBytes(target);
+        var build = new ProjectService(project).Build(ws.PathOf("out"));
+        var trial = new SteamTrialJournal(ws.PathOf("journals"), _ => null,
+            (path, _) => Assert.Equal(destination, path), PackageInstaller.RestoreGenericTrial);
+        string journal = trial.JournalFor(destination);
+        string receipt = Path.Combine(journal, "receipt.json");
+        using (SteamTrialJournal.LockJournal(journal))
+        {
+            PackageInstaller.InstallGenericTrial(build.Directory, destination, journal, () => { }, default);
+            string valid = File.ReadAllText(receipt);
+            var modified = JsonSerializer.Deserialize<InstallReceipt>(valid)! with { Destination = ws.PathOf("other") };
+            File.WriteAllText(receipt, JsonSerializer.Serialize(modified));
+            await Assert.ThrowsAsync<InvalidDataException>(() => trial.Finish(journal, "Test", null));
+            File.WriteAllText(receipt, valid);
+            await trial.RecoverPending(null, default);
+            Assert.True(File.Exists(receipt));
+            Assert.Contains("عودة", File.ReadAllText(target));
+            if (!recoverOnReopen) Assert.False(await trial.Finish(journal, "Test", null));
+        }
+        if (recoverOnReopen) await trial.RecoverPending(null, default);
+        Assert.False(File.Exists(receipt));
+        Assert.Equal(original, File.ReadAllBytes(target));
+    }
+
+    [Fact]
+    public void StandalonePluginReceiptCannotRedirectToAnotherGame()
+    {
+        using var ws = new TempWorkspace();
+        using var project = CreateProject(ws, unity: true);
+        var plugin = UnityClassicRtlPlugin.InstallStandalone(project);
+        var game = Snapshot(ws.PathOf("game"));
+        var backup = Snapshot(plugin.ReceiptDirectory);
+        string other = Directory.CreateDirectory(ws.PathOf("other")).FullName;
+        project.ChangeSource(other);
+        Assert.Throws<InvalidDataException>(() => UnityClassicRtlPlugin.InstallStandalone(project));
+        Assert.Throws<InvalidDataException>(() => UnityClassicRtlPlugin.UninstallStandalone(project));
+        AssertSnapshot(game, ws.PathOf("game"));
+        AssertSnapshot(backup, plugin.ReceiptDirectory);
+        Assert.Empty(Directory.GetFileSystemEntries(other));
     }
 
     private static ProjectStore CreateProject(TempWorkspace ws, bool unity = false)

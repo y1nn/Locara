@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using Locara.Core;
@@ -330,6 +331,200 @@ public sealed class CoreArchitectureV2Tests
         Assert.Throws<NotSupportedException>(() => UnrealPakCodec.ReadIndex(patchedIoPak));
         var ioSlots = UnrealPakFormat.ExtractFromFile(patchedIoPak, aesKey: aesKey);
         Assert.Contains(ioSlots, s => s.Source == "ابدأ الرحلة");
+    }
+
+    [Fact]
+    public void UnrealAesScanNoticeTracksMissingWrongAndClearedKeysWithTechnicalIniSidecars()
+    {
+        using var ws = new TempWorkspace();
+        string gameDir = Directory.CreateDirectory(ws.PathOf("ue-aes-notice-game")).FullName;
+        string paksDir = Directory.CreateDirectory(Path.Combine(gameDir, "StarGame", "Content", "Paks")).FullName;
+        string iniDir = Directory.CreateDirectory(Path.Combine(gameDir, "StarGame", "Binaries", "Win64")).FullName;
+
+        File.WriteAllText(
+            Path.Combine(iniDir, "config.ini"),
+            "[Paths]\nRootDir=Game/Binaries/Win64\nAppId=123456\nShaderPath=Engine/Shaders/Cache\n",
+            Encoding.UTF8);
+
+        byte[] aesKey = Convert.FromHexString("A0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBF");
+        string hexKey = "0x" + Convert.ToHexString(aesKey);
+        string wrongHexKey = "0x" + new string('1', 64);
+
+        byte[] englishLocres = UnrealLocresFormat.Write(new UnrealLocresFormat.LocresDocument(3, [
+            new UnrealLocresFormat.LocresNamespace(10u, "UI", [
+                new UnrealLocresFormat.LocresEntry(20u, "Play", 30u, "Begin Journey")
+            ])
+        ]));
+
+        WriteAesEncryptedV11Pak(Path.Combine(paksDir, "pakchunk0-WindowsNoEditor.pak"), "../../../", [
+            ("StarGame/Content/Localization/Game/en/Game.locres", englishLocres)
+        ], aesKey);
+        WriteAesEncryptedV11Pak(Path.Combine(paksDir, "pakchunk1-WindowsNoEditor.pak"), "../../../", [
+            ("StarGame/Content/Localization/Game/en/Extra.locres", englishLocres)
+        ], aesKey);
+
+        using var store = ProjectStore.Create(ws.PathOf("ue-aes-notice-proj"), "UeAesNoticeGame", gameDir);
+        var settings = new ProjectSettings(store);
+        var svc = new ProjectService(store);
+
+        // 1. Without key -> technical .ini is excluded, while both encrypted .pak archives surface in GetUnrealAesScanNotice()
+        svc.Scan();
+        var missingNotice = svc.GetUnrealAesScanNotice();
+        Assert.True(missingNotice.HasIssues);
+        Assert.Equal(2, missingNotice.MissingKeyPakCount);
+        Assert.Equal(0, missingNotice.InvalidKeyPakCount);
+        Assert.Equal(2, missingNotice.TotalEncryptedPakCount);
+        Assert.Equal(2, missingNotice.SamplePaths.Count);
+        var scannedFiles = svc.ScannedFiles();
+        Assert.Contains(scannedFiles, f => f.Path.EndsWith("config.ini", StringComparison.OrdinalIgnoreCase) && !f.Included);
+
+        // 2. With wrong key -> classified as InvalidKeyPakCount
+        settings.UnrealAesKey = wrongHexKey;
+        svc.Scan();
+        var invalidNotice = svc.GetUnrealAesScanNotice();
+        Assert.All(settings.ReadScanErrors(), d => Assert.Equal(DiagnosticCode.UnrealAesInvalidKey, d.Code));
+        Assert.True(invalidNotice.HasIssues);
+        Assert.Equal(0, invalidNotice.MissingKeyPakCount);
+        Assert.Equal(2, invalidNotice.InvalidKeyPakCount);
+
+        // 3. With valid key -> AES notice clears and units are extracted
+        settings.UnrealAesKey = hexKey;
+        var okScan = svc.Scan();
+        var clearedNotice = svc.GetUnrealAesScanNotice();
+        Assert.False(clearedNotice.HasIssues);
+        Assert.Equal(0, clearedNotice.TotalEncryptedPakCount);
+        Assert.True(okScan.Units > 0);
+
+        // 4. Direct unit coverage for deduplication, invalid > missing precedence, and sample cap of 3
+        var synthetic = ProjectService.AnalyzeUnrealAesDiagnostics([
+            new Diagnostic(@"StarGame\Content\Paks\pakchunk0.pak", "حزمة Unreal مشفّرة بمفتاح AES — أدخل مفتاح التشفير (AES-256) ثم أعد الفحص."),
+            new Diagnostic("StarGame/Content/Paks/pakchunk0.pak", "مفتاح تشفير Unreal AES غير مطابق لهذه الحزمة."),
+            new Diagnostic("StarGame/Content/Paks/pakchunk1.pak", "حزمة Unreal مشفّرة بمفتاح AES — أدخل مفتاح التشفير (AES-256) ثم أعد الفحص."),
+            new Diagnostic("StarGame/Content/Paks/pakchunk2.pak", "حزمة Unreal مشفّرة بمفتاح AES — أدخل مفتاح التشفير (AES-256) ثم أعد الفحص."),
+            new Diagnostic("StarGame/Content/Paks/pakchunk3.pak", "حزمة Unreal مشفّرة بمفتاح AES — أدخل مفتاح التشفير (AES-256) ثم أعد الفحص."),
+            new Diagnostic("StarGame/Content/Paks/pakchunk4.pak", "حزمة Unreal مشفّرة بمفتاح AES — أدخل مفتاح التشفير (AES-256) ثم أعد الفحص.")
+        ]);
+        Assert.Equal(1, synthetic.InvalidKeyPakCount);
+        Assert.Equal(4, synthetic.MissingKeyPakCount);
+        Assert.Equal(5, synthetic.TotalEncryptedPakCount);
+        Assert.Equal(3, synthetic.SamplePaths.Count);
+    }
+
+    [Fact]
+    public void ScanDoesNotTreatUnrealAdviceAsAnEncryptedPackage()
+    {
+        using var ws = new TempWorkspace();
+        string game = Directory.CreateDirectory(ws.PathOf("empty-game")).FullName;
+        File.WriteAllText(Path.Combine(game, "readme.bin"), "demo");
+        using var store = ProjectStore.Create(ws.PathOf("empty"), "empty", game, "unreal");
+        var service = new ProjectService(store);
+        var scan = service.Scan();
+        Assert.Equal(0, scan.Files);
+        Assert.NotEmpty(scan.Diagnostics);
+        Assert.False(ProjectService.AnalyzeUnrealAesDiagnostics(scan.Diagnostics).HasIssues);
+        Assert.False(service.GetUnrealAesScanNotice().HasIssues);
+    }
+
+    [Fact]
+    public void ScanReportsEncryptedPakAlongsideReadablePakAndClearsObsoleteDiagnostics()
+    {
+        using var ws = new TempWorkspace();
+        string game = ws.PathOf("game");
+        string dir = Directory.CreateDirectory(Path.Combine(game, "Demo", "Content", "Paks")).FullName;
+        byte[] content = UnrealLocresFormat.Write(new UnrealLocresFormat.LocresDocument(3, [
+            new UnrealLocresFormat.LocresNamespace(10u, "UI", [
+                new UnrealLocresFormat.LocresEntry(20u, "Play", 30u, "Begin Journey")
+            ])
+        ]));
+        const string entry = "Demo/Content/Localization/Game/en/Game.locres";
+        WriteAesEncryptedV11Pak(Path.Combine(dir, "locked.pak"), "../../../", [(entry, content)], new byte[32]);
+        UnrealPakCodec.WritePatchPak(Path.Combine(dir, "open.pak"), "../../../", [new UnrealPakPatchFile(entry, content)]);
+        using var store = ProjectStore.Create(ws.PathOf("project"), "Mixed", game);
+        var service = new ProjectService(store);
+        var scan = service.Scan();
+        Assert.Equal(1, scan.Units);
+        Assert.Equal(1, ProjectService.AnalyzeUnrealAesDiagnostics(scan.Diagnostics).MissingKeyPakCount);
+        Assert.Equal(["locked.pak"], service.GetUnrealAesScanNotice().SamplePaths);
+        Assert.Empty(service.ClassifyScanErrors().Blocking);
+        var skipped = Assert.Single(service.ClassifyScanErrors().SkippedNonBlocking);
+        Assert.Equal(DiagnosticCode.UnrealAesMissingKey, skipped.Code);
+        var localized = skipped with { Message = "Localized diagnostic" };
+        Assert.Equal(1, ProjectService.AnalyzeUnrealAesDiagnostics([localized]).MissingKeyPakCount);
+
+        using (ZipFile.Open(Path.Combine(game, "texts.zip"), ZipArchiveMode.Create)) { }
+        service.SelectPackage("texts.zip");
+        Assert.False(service.GetUnrealAesScanNotice().HasIssues);
+        Assert.Empty(new ProjectSettings(store).ReadScanErrors());
+        service.SelectPackage(null);
+        service.Scan();
+        Assert.True(service.GetUnrealAesScanNotice().HasIssues);
+        store.ChangeSource(Directory.CreateDirectory(ws.PathOf("another")).FullName);
+        Assert.False(service.GetUnrealAesScanNotice().HasIssues);
+    }
+
+    [Fact]
+    public void IndependentSourceCannotInheritInclusionFromEditedFileAtSamePath()
+    {
+        using var ws = new TempWorkspace();
+        string first = Directory.CreateDirectory(ws.PathOf("first")).FullName;
+        string second = Directory.CreateDirectory(ws.PathOf("second")).FullName;
+        File.WriteAllText(Path.Combine(first, "config.ini"), "[Labels]\nWelcome=Welcome back to our kingdom!\n");
+        File.WriteAllText(Path.Combine(second, "config.ini"), "[Paths]\nRootDir=Game/Binaries/Win64\nAppId=123456\nShaderPath=Engine/Shaders/Cache\n");
+        using var store = ProjectStore.Create(ws.PathOf("demo"), "demo", first);
+        var service = new ProjectService(store);
+        service.Scan();
+        var original = Assert.Single(store.Units());
+        original.Target = "أهلا بك";
+        store.Save(original, approve: true);
+
+        store.ChangeSource(second);
+        Assert.Equal(0, service.Scan().Units);
+        Assert.False(Assert.Single(service.ScannedFiles()).Included);
+        Assert.Empty(new TranslationRunner(store).ResolveProjectPendingUnits());
+        // Manual choices stay scoped, and an edited source still recognizes its own historical edits.
+        service.SetFileIncluded("config.ini", false);
+        File.Copy(Path.Combine(second, "config.ini"), Path.Combine(first, "config.ini"), overwrite: true);
+        store.ChangeSource(first);
+        Assert.Equal(3, service.Scan().Units);
+        File.WriteAllText(Path.Combine(first, "config.ini"), "[Labels]\nWelcome=Welcome back to our kingdom!\n");
+        Assert.Equal(1, service.Scan().Units);
+        Assert.Equal(original.Target, store.FindUnit(original.Id).Target);
+    }
+
+    [Theory]
+    [InlineData("Zlib")]
+    [InlineData("Gzip")]
+    public void UnrealCompressedEntryRespectsDeclaredOutputLength(string method)
+    {
+        using var ws = new TempWorkspace();
+        byte[] content = Encoding.UTF8.GetBytes("Begin the journey");
+        using var compressed = new MemoryStream();
+        using (Stream encoder = method == "Zlib"
+            ? new ZLibStream(compressed, CompressionLevel.Fastest, leaveOpen: true)
+            : new GZipStream(compressed, CompressionLevel.Fastest, leaveOpen: true))
+            encoder.Write(content);
+
+        string path = ws.PathOf("entry.pak");
+        byte[] Read(long declared)
+        {
+            using (var writer = new BinaryWriter(File.Create(path)))
+            {
+                writer.Write(0L);
+                writer.Write(compressed.Length);
+                writer.Write(declared);
+                writer.Write(1u);
+                writer.Write(new byte[20]);
+                writer.Write(0); // Single stream, no split blocks.
+                writer.Write((byte)0);
+                writer.Write(0u);
+                writer.Write(compressed.ToArray());
+            }
+            var entry = new UnrealPakEntryInfo("demo.locres", 0, compressed.Length, content.Length, 1, method, false);
+            return UnrealPakCodec.ReadEntryBytes(path, entry, 11, [method]);
+        }
+
+        Assert.Equal(content, Read(content.Length));
+        Assert.Throws<InvalidDataException>(() => Read(content.Length - 1));
     }
 
     private static void WriteAesEncryptedV11Pak(

@@ -480,6 +480,7 @@
      <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
@@ -533,7 +534,8 @@
         <TextBlock Text="كلمة مرور ZIP:" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" Margin="0,0,6,0"/>
         <PasswordBox x:Name="ZipPassword" Width="145" Margin="0,0,14,0"/>
         <TextBlock Text="مفتاح Unreal AES:" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" Margin="0,0,6,0"/>
-        <TextBox x:Name="UnrealAesKey" Width="220" FlowDirection="LeftToRight" FontFamily="{StaticResource MonoFont}" Margin="0,0,10,0" ToolTip="اختياري لحزم Unreal المشفّرة (64 حرف Hex بصيغة 0x... أو Base64)"/>
+        <PasswordBox x:Name="UnrealAesKey" Width="220" FlowDirection="LeftToRight" FontFamily="{StaticResource MonoFont}" Margin="0,0,10,0" ToolTip="اختياري لحزم Unreal المشفّرة (64 حرف Hex بصيغة 0x... أو Base64)"/>
+        <CheckBox x:Name="RememberUnrealKey" Content="حفظ المفتاح في المشروع" VerticalAlignment="Center" Margin="0,0,10,0" ToolTip="عند الفحص يُحفظ المفتاح في قاعدة المشروع كنص مقروء. اتركه غير محدد لاستخدام المفتاح في هذه الجلسة فقط."/>
         <Button Content="ضبط حقول الاستخراج" Click="ConfigureExtraction"/>
         <Button Content="فحص القدرات" Click="ShowCapabilities"/>
        </WrapPanel>
@@ -544,7 +546,20 @@
        </WrapPanel>
       </StackPanel>
      </Expander>
-     <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Padding="12,9" Margin="0,5,0,0">
+     <Border x:Name="UnrealAesAlertBanner" Grid.Row="2" Background="{DynamicResource WarningBg}" BorderBrush="{DynamicResource WarningFg}" BorderThickness="1" CornerRadius="9" Padding="14,10" Margin="0,6,0,4" Visibility="Collapsed">
+      <Grid>
+       <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+       </Grid.ColumnDefinitions>
+       <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+        <TextBlock x:Name="UnrealAesAlertTitle" FontWeight="Bold" Foreground="{DynamicResource WarningFg}" TextWrapping="Wrap"/>
+        <TextBlock x:Name="UnrealAesAlertDetail" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+       </StackPanel>
+       <Button Grid.Column="1" x:Name="FocusUnrealAesKeyBtn" Content="إدخال مفتاح AES" Click="FocusUnrealAesKeyClick" VerticalAlignment="Center" Margin="0"/>
+      </Grid>
+     </Border>
+     <Border Grid.Row="3" Style="{StaticResource CardBorderStyle}" Padding="12,9" Margin="0,5,0,0">
       <Grid>
        <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
@@ -668,10 +683,10 @@
        </Grid>
       </Grid>
      </Border>
-     <Expander x:Name="ScanLogExpander" Grid.Row="4" Header="سجل الفحص والتشخيصات التقنية" IsExpanded="False" Margin="0,6,0,0">
+     <Expander x:Name="ScanLogExpander" Grid.Row="5" Header="سجل الفحص والتشخيصات التقنية" IsExpanded="False" Margin="0,6,0,0">
       <TextBox x:Name="ScanLog" BorderThickness="0" Height="84" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" FontFamily="{StaticResource MonoFont}" FontSize="11.5"/>
      </Expander>
-     <Border x:Name="FilesGuardBanner" Style="{StaticResource SubtleCardBorderStyle}" Margin="0,10,0,0" Visibility="Collapsed" Padding="12,7" Grid.Row="3">
+     <Border x:Name="FilesGuardBanner" Style="{StaticResource SubtleCardBorderStyle}" Margin="0,10,0,0" Visibility="Collapsed" Padding="12,7" Grid.Row="4">
       <Grid>
        <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*"/>
@@ -2112,7 +2127,7 @@
            </Grid.ColumnDefinitions>
            <TextBlock Grid.Column="0" Text="تحديثات Locara والإصدار" FontSize="16" FontWeight="Bold" VerticalAlignment="Center"/>
            <Border Grid.Column="1" Background="{DynamicResource AccentSoft}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="9,2.5" VerticalAlignment="Center">
-            <TextBlock x:Name="AppCurrentVersionText" Text="v1.8.1" FlowDirection="LeftToRight" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource AccentIndicator}"/>
+            <TextBlock x:Name="AppCurrentVersionText" Text="v1.8.2" FlowDirection="LeftToRight" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource AccentIndicator}"/>
            </Border>
           </Grid>
           <TextBlock Text="يتحقّق Locara بهدوء عند التشغيل من أحدث إصدار رسمي عبر GitHub Releases (y1nn/Locara) بمهلة قصيرة وبدون أي تتبّع أو خوادم خارجية." FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,8"/>
