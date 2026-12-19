@@ -121,9 +121,10 @@ public sealed class PoFormat : IFormatHandler
         return sb.ToString();
     }
 
-    private static List<PoBlock> Parse(byte[] bytes)
+    private static (List<PoBlock> Blocks, DecodedText Decoded) ParseWithMetadata(byte[] bytes)
     {
-        string content = Encoding.UTF8.GetString(bytes).TrimStart((char)0xFEFF);
+        var decoded = TextEncodingHelper.DecodeTextWithMetadata(bytes);
+        string content = decoded.Text;
         string[] lines = content.Split('\n');
         var blocks = new List<PoBlock>();
         var pendingComments = new List<string>();
@@ -235,26 +236,26 @@ public sealed class PoFormat : IFormatHandler
                 if (current == null || field == FieldKind.None)
                     throw new InvalidDataException($"Unexpected PO string continuation at line {lineIndex + 1}.");
                 current.RawLines.Add(line);
-                string decoded = DecodePoString(trimmed);
+                string decodedStr = DecodePoString(trimmed);
                 switch (field)
                 {
                     case FieldKind.MsgCtxt:
                         current.IdLines.Add(line);
-                        current.MsgCtxt += decoded;
+                        current.MsgCtxt += decodedStr;
                         break;
                     case FieldKind.MsgId:
                         current.IdLines.Add(line);
-                        current.MsgId += decoded;
+                        current.MsgId += decodedStr;
                         break;
                     case FieldKind.MsgIdPlural:
                         current.IdLines.Add(line);
-                        current.MsgIdPlural += decoded;
+                        current.MsgIdPlural += decodedStr;
                         break;
                     case FieldKind.MsgStr:
-                        current.MsgStr += decoded;
+                        current.MsgStr += decodedStr;
                         break;
                     case FieldKind.MsgStrPlural:
-                        current.Plurals[pluralIndex] = current.Plurals.GetValueOrDefault(pluralIndex, "") + decoded;
+                        current.Plurals[pluralIndex] = current.Plurals.GetValueOrDefault(pluralIndex, "") + decodedStr;
                         break;
                 }
                 continue;
@@ -265,7 +266,32 @@ public sealed class PoFormat : IFormatHandler
 
         FinishMessage();
         FlushComments();
-        return blocks;
+        ValidateCharset(blocks.FirstOrDefault(block => block.IsHeader));
+        return (blocks, decoded);
+    }
+
+    private static void ValidateCharset(PoBlock? header)
+    {
+        string contentType = HeaderValue(header, "Content-Type");
+        if (string.IsNullOrWhiteSpace(contentType)) return;
+        foreach (string part in contentType.Split(';'))
+        {
+            string trimmed = part.Trim();
+            int eq = trimmed.IndexOf('=');
+            if (eq <= 0 || !trimmed[..eq].Trim().Equals("charset", StringComparison.OrdinalIgnoreCase)) continue;
+            string charset = trimmed[(eq + 1)..].Trim().Trim('"');
+            if (charset.Length == 0) return;
+            bool supported = charset.Equals("UTF-8", StringComparison.OrdinalIgnoreCase)
+                || charset.Equals("UTF8", StringComparison.OrdinalIgnoreCase)
+                || charset.Equals("UTF-16", StringComparison.OrdinalIgnoreCase)
+                || charset.Equals("UTF-16LE", StringComparison.OrdinalIgnoreCase)
+                || charset.Equals("UTF-16BE", StringComparison.OrdinalIgnoreCase)
+                || charset.Equals("ASCII", StringComparison.OrdinalIgnoreCase)
+                || charset.Equals("US-ASCII", StringComparison.OrdinalIgnoreCase)
+                || charset.Equals("CHARSET", StringComparison.OrdinalIgnoreCase);
+            if (!supported)
+                throw new InvalidDataException($"ترميز ملف PO المصرّح به ({charset}) غير مدعوم لإعادة الكتابة الآمنة.");
+        }
     }
 
     private static bool TryKeyword(string trimmed, string keyword, out string rest)
@@ -310,7 +336,7 @@ public sealed class PoFormat : IFormatHandler
 
     public IReadOnlyList<TextSlot> Extract(byte[] bytes)
     {
-        var blocks = Parse(bytes);
+        var (blocks, _) = ParseWithMetadata(bytes);
         bool import = Formats.IsArabicTarget(HeaderValue(blocks.FirstOrDefault(block => block.IsHeader), "Language"));
         List<TextSlot> slots = [];
         foreach (var block in blocks)
@@ -332,7 +358,8 @@ public sealed class PoFormat : IFormatHandler
 
     internal byte[] Apply(byte[] bytes, IReadOnlyDictionary<string, string> translations, bool preserveLanguage)
     {
-        var blocks = Parse(bytes);
+        var (blocks, decoded) = ParseWithMetadata(bytes);
+        string eol = decoded.NewLine;
         int headerIndex = blocks.FindIndex(block => block.IsHeader);
         PoBlock header = headerIndex >= 0 ? blocks[headerIndex] : CreateEmptyHeader();
         bool keepTargets = preserveLanguage || Formats.IsArabicTarget(HeaderValue(header, "Language"));
@@ -354,26 +381,27 @@ public sealed class PoFormat : IFormatHandler
                 bool clearFuzzy = edited && targets.All(target => !string.IsNullOrWhiteSpace(target));
                 if (edited || !keepTargets)
                     block.RewrittenText = FormatMessage(block, clearFuzzy,
-                        targets.Select((target, form) => FormField(form) + " " + Quote(target)));
+                        targets.Select((target, form) => FormField(form) + " " + Quote(target)), eol);
             }
             else if (translations.TryGetValue(key, out var target))
             {
                 matched = true;
-                block.RewrittenText = FormatMessage(block, clearFuzzy: true, ["msgstr " + Quote(target)]);
+                block.RewrittenText = FormatMessage(block, clearFuzzy: true, ["msgstr " + Quote(target)], eol);
             }
             else if (!keepTargets)
             {
-                block.RewrittenText = FormatMessage(block, clearFuzzy: false, ["msgstr \"\""]);
+                block.RewrittenText = FormatMessage(block, clearFuzzy: false, ["msgstr \"\""], eol);
             }
         }
         if (!matched) return bytes;
 
-        header.RewrittenText = RewriteHeader(header, hasPlural, preserveLanguage);
+        string targetCharset = decoded.Encoding is UnicodeEncoding ? "UTF-16" : "UTF-8";
+        header.RewrittenText = RewriteHeader(header, hasPlural, eol, targetCharset, preserveLanguage);
         if (headerIndex < 0) blocks.Insert(0, header);
 
-        var serialized = blocks.Select(block => block.RewrittenText ?? string.Join('\n', block.RawLines));
-        bool bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
-        return Encoding.UTF8.GetBytes((bom ? "\uFEFF" : "") + string.Join("\n\n", serialized).TrimEnd() + "\n");
+        var serialized = blocks.Select(block => block.RewrittenText ?? string.Join(eol, block.RawLines));
+        string rebuilt = string.Join(eol + eol, serialized).TrimEnd('\r', '\n') + (decoded.HasTrailingNewLine ? eol : "");
+        return TextEncodingHelper.EncodeText(rebuilt, decoded.Encoding, decoded.Preamble);
     }
 
     private static PoBlock CreateEmptyHeader()
@@ -385,7 +413,7 @@ public sealed class PoFormat : IFormatHandler
         return header;
     }
 
-    private static string FormatMessage(PoBlock block, bool clearFuzzy, IEnumerable<string> targetFields)
+    private static string FormatMessage(PoBlock block, bool clearFuzzy, IEnumerable<string> targetFields, string eol)
     {
         var lines = new List<string>();
         foreach (string comment in block.CommentLines)
@@ -398,7 +426,7 @@ public sealed class PoFormat : IFormatHandler
         }
         lines.AddRange(block.IdLines);
         lines.AddRange(targetFields);
-        return string.Join('\n', lines);
+        return string.Join(eol, lines);
     }
 
     private static bool TryStripFuzzy(string comment, out string? updated)
@@ -412,7 +440,7 @@ public sealed class PoFormat : IFormatHandler
         return true;
     }
 
-    private static string RewriteHeader(PoBlock header, bool hasPlural, bool preserveLanguage = false)
+    private static string RewriteHeader(PoBlock header, bool hasPlural, string eol, string charset, bool preserveLanguage = false)
     {
         string oldLanguage = HeaderValue(header, "Language");
         var values = header.MsgStr.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.TrimEnd('\r')).ToList();
@@ -420,9 +448,9 @@ public sealed class PoFormat : IFormatHandler
             ? oldLanguage
             : (oldLanguage.Length > 0 && Formats.IsArabicTarget(oldLanguage) ? oldLanguage : "ar");
         Set("Language", targetLang);
-        Set("Content-Type", "text/plain; charset=UTF-8");
+        Set("Content-Type", $"text/plain; charset={charset}");
         if (!preserveLanguage && (hasPlural || HeaderValue(header, "Plural-Forms").Length > 0)) Set("Plural-Forms", ArabicPluralRule);
-        return FormatMessage(header, clearFuzzy: true, ["msgstr \"\"", .. values.Select(line => Quote(line + "\n"))]);
+        return FormatMessage(header, clearFuzzy: true, ["msgstr \"\"", .. values.Select(line => Quote(line + "\n"))], eol);
 
         void Set(string name, string value)
         {
@@ -587,20 +615,23 @@ public sealed class RenpyFormat : IFormatHandler
     public IReadOnlyList<TextSlot> Extract(byte[] bytes) => Extract(bytes, null);
 
     internal IReadOnlyList<TextSlot> Extract(byte[] bytes, Action<string>? advise) =>
-        Entries(Encoding.UTF8.GetString(bytes).TrimStart((char)0xFEFF).Split('\n'), advise)
+        Entries(TextEncodingHelper.DecodeTextWithMetadata(bytes).Text.Split('\n'), advise)
             .Select(entry => entry.Slot).ToList();
 
     public byte[] Apply(byte[] bytes, IReadOnlyDictionary<string, string> translations)
     {
-        string text = Encoding.UTF8.GetString(bytes);
-        bool bom = text.Length > 0 && text[0] == (char)0xFEFF;
-        string[] lines = (bom ? text[1..] : text).Split('\n');
+        var decoded = TextEncodingHelper.DecodeTextWithMetadata(bytes);
+        string[] lines = decoded.Text.Split('\n');
+        bool changed = false;
         foreach (var entry in Entries(lines))
         {
             if (!translations.TryGetValue(entry.Slot.Locator, out var target)) continue;
             string original = lines[entry.Line];
-            lines[entry.Line] = original[..entry.Start] + Encode(target, entry.Dialogue) + original[(entry.Start + entry.Length)..];
+            string updated = original[..entry.Start] + Encode(target, entry.Dialogue) + original[(entry.Start + entry.Length)..];
+            if (updated == original) continue;
+            lines[entry.Line] = updated;
+            changed = true;
         }
-        return Encoding.UTF8.GetBytes((bom ? "\uFEFF" : "") + string.Join('\n', lines));
+        return changed ? TextEncodingHelper.EncodeText(string.Join('\n', lines), decoded.Encoding, decoded.Preamble) : bytes;
     }
 }

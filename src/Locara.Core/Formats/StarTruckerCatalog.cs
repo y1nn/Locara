@@ -71,15 +71,16 @@ internal sealed class StarTruckerCatalog : IFormatHandler
     {
         var catalog = XmlFormat.Read(bytes);
         var entries = Entries(catalog).ToDictionary(entry => entry.Locator, StringComparer.Ordinal);
+        bool changed = false;
         foreach (var (locator, target) in translations)
         {
             if (!entries.TryGetValue(locator, out var entry))
                 throw new InvalidDataException("لم يعد موضع نص Star Trucker موجوداً. أعد فحص المصدر.");
+            if (entry.Element.Value == target) continue;
             entry.Element.Value = target;
+            changed = true;
         }
-        string contents = catalog.ToString(SaveOptions.DisableFormatting);
-        if (catalog.Declaration is { } declaration)
-            contents = new XDeclaration(declaration.Version, "UTF-8", declaration.Standalone) + "\n" + contents;
-        return Encoding.UTF8.GetBytes(contents);
+        if (!changed) return bytes;
+        return XmlFormat.Serialize(bytes, catalog);
     }
 }

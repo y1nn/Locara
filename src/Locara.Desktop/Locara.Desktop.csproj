@@ -4,7 +4,22 @@
     <UseWPF>true</UseWPF><EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ApplicationIcon>Assets\locara.ico</ApplicationIcon>
   </PropertyGroup>
-  <ItemGroup>
+  <PropertyGroup Condition="'$(PlayerSetup)' == 'true'">
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <AssemblyName>Arabic-Setup</AssemblyName>
+    <RootNamespace>Locara.Desktop</RootNamespace>
+    <Product>Arabic Setup</Product>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PlayerSetup)' == 'true'">
+    <Compile Include="PlayerSetup.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PlayerSetup)' != 'true'">
+    <Compile Remove="PlayerSetup.cs" />
+    <EmbeddedResource Include="$(PlayerSetupPath)" LogicalName="Locara.PlayerSetup" Condition="'$(PlayerSetupPath)' != ''" />
+    <EmbeddedResource Include="../../LICENSE" LogicalName="Locara.License" />
+    <EmbeddedResource Include="../../THIRD-PARTY-LICENSES.txt" LogicalName="Locara.Notices" />
     <Resource Include="Assets\atlas-dusk.png" />
     <Resource Include="Assets\locara.ico" />
     <Resource Include="Assets\locara-icon.png" />

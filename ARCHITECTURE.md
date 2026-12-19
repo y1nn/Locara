@@ -10,11 +10,19 @@ Locara is a local-first PC-game Arabic localization workbench built on **.NET 10
 | `src/Locara.UnityRtlFix` | `netstandard2.0` | Lightweight MIT BepInEx 5 runtime plugin (`com.locara.unity.rtlfix`) compiled against compile-only stubs (linking `src/Locara.Core/Engines/Unity/UnityClassicRtlReflow.cs`) and embedded in `Locara.Core` for classic Unity (`UI.Text` / `NGUI`) multi-line Arabic RTL reflow |
 | `src/Locara.Desktop` | `net10.0-windows` | Arabic RTL WPF Localization Studio (Dark/Light `ThemeManager`, 4-stage rail, slimmer command bar, **Bot Studio v2** with live Pre-Run Cost Estimator card, 1-click Ollama/LM Studio local presets & per-request timeout, 2-mode Subscription Chat Bridge & Agent Pack dialog, pre-run Lore Scout, real-bot Sample Preview, persistent World Brief & Player Gender/Address selector, live session cost/cache telemetry, graceful pause-after-batch, collapsible advanced tuning, auto-collapse during runs, and selective content category controls, Split Contextual Editor with read-only browsing during active runs, `bot-notes` filter/audit banner & mixed-status AI retry, lifted approve controls, tabbed live Arabic preview / scene context & glossary, and length-shortening banner, Packages-page install-first layout with auto-collapsing pre-build QA gate and target language slot selector, `PatchImportWindow`, quiet GitHub Releases update badge with verified 1-click self-update, and Windows Credential Manager) |
 | `src/Locara.Cli` | `net10.0` | Headless CLI (`scan`, `aes-key`, `files`, `clusters`, `scout`, `advice`, `translate`, `build`, `export-xunity`, `install`, `restore`, etc.) sharing unified project-wide category scope, `ClassifyScanErrors`, and `ResolveTargetLanguageSlot` with Desktop |
-| `checks/Locara.Checks` | `net10.0` | xUnit test suite (`518` tests) |
+| `checks/Locara.Checks` | `net10.0` | xUnit test suite (see the current validation record) |
+
+### Standalone player distribution
+
+`Publish-Windows.ps1` builds the desktop project with `PlayerSetup=true` to compile only the player entry point, then embeds that single-file executable in the studio. The release guard inspects both bundles. The player runs without the studio startup path, network services or a developer SDK.
+
+`ProjectService.CreatePlayerPackage` consumes a reviewed final build and streams only changed, supported resources and notices into a new ZIP. The versioned `Translation/share.json` holds public labels, relative paths and SHA-256 digests. Added overlays require a matching source fingerprint. Unsupported resources use the manual workflow. Archive replacements may include entire original assets. Authors must review redistribution rights.
+
+`PlayerInstallation` validates the extracted manifest and hashes, then passes the checked manifest directly to `PackageInstaller`. Per-destination state in local application data reuses the project schema and in-place recovery journal. Restoration does not depend on intact translation files. `LocaraPatchExchange` remains a separate text-only workflow.
 
 Build settings (`Directory.Build.props`, `global.json`, `.github/workflows/ci.yml`):
-- .NET SDK `10.0.404` (`rollForward: latestPatch`), `<Version>1.8.2</Version>`, `Nullable=enable`, `TreatWarningsAsErrors=true`, `RestorePackagesWithLockFile=true`.
-- CI runs privacy checks, locked restore, Release build, xUnit tests, tagged Windows x64 zip packaging, and automated GitHub Release publishing (`publish-release` job scoped to `v*` tags).
+- .NET SDK `10.0.404` (`rollForward: disable`), `<Version>1.9.0</Version>`, `Nullable=enable`, `TreatWarningsAsErrors=true`, `RestorePackagesWithLockFile=true`. The Windows single-file publish uses separate `packages.windows-x64.lock.json` files for SDK-dependent packages, including `Microsoft.NET.ILLink.Tasks`.
+- CI checks the SDK, restores locked dependencies, builds Release, runs xUnit and tests Windows x64 packaging. Package validation runs before the archive leaves staging. Only a push of a `v*` tag can upload the verified ZIP and checksum and trigger GitHub Release publishing.
 
 ## 2. Project Storage (`project.db`)
 
@@ -33,7 +41,7 @@ Typed access to `settings` goes through `Storage/ProjectSettings.cs`. User setti
 - `TranslationRunner` stops its ordered reader when a requested category window is full. It reuses IDs only for the same filter, limit and SQLite change counters. `ChatBridgeSession` owns the dialog queue, reloads revisions for each page and advances only after commit. Source, package, scan version and category changes invalidate the session scope.
 - `TeamBatchPlanner` shares section ordering, row and character limits, worker counts and scout eligibility across estimation and execution. A failed scout records a fallback activity.
 - `InstallationOverview` reads installation health and engine-specific choices outside the WPF event handler. Destination mismatches block updates and require explicit confirmation of the original path for recovery. `SteamTrialJournal` shares monitoring and recovery while each trial supplies its own validation.
-- The updater keeps the previous executable until the new window renders and acknowledges a unique startup ticket. A missing acknowledgement triggers an attempted executable rollback. A locked destination can leave the backup in place for manual recovery.
+- The updater keeps the previous executable until the new window renders and acknowledges a unique startup ticket. The dedicated Windows command process removes its own staging directory and exits in a single parsed block after acknowledgement. A missing acknowledgement triggers an attempted executable rollback. A locked destination can leave the backup in place for manual recovery.
 
 ## 3. Core Architecture (`src/Locara.Core/`)
 

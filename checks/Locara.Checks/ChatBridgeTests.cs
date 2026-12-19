@@ -6,6 +6,15 @@ namespace Locara.Checks;
 
 public sealed class ChatBridgeTests
 {
+    private static string[] ReadBatchIds(string batchFilePath)
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(batchFilePath));
+        return doc.RootElement.GetProperty("entries")
+            .EnumerateArray()
+            .Select(e => e.GetProperty("id").GetString() ?? "")
+            .ToArray();
+    }
+
     private static ProjectStore CreateScannedProject(TempWorkspace ws, Dictionary<string, string> entries, string engine = "generic")
     {
         string sourceDir = Directory.CreateDirectory(ws.PathOf("game")).FullName;
@@ -230,17 +239,18 @@ public sealed class ChatBridgeTests
         Assert.Equal(2, export.BatchCount);
 
         // Agent translates batch 1 only (leaving batch 2 missing):
-        // id 1 -> valid with restored token & glossary
-        // id 2 -> broken token (missing __LOCARA_0__)
-        // id 3 -> glossary violation ("الملاذ" instead of "ملاذ النجوم")
+        // entry 1 -> valid with restored token & glossary
+        // entry 2 -> broken token (missing __LOCARA_0__)
+        // entry 3 -> glossary violation ("الملاذ" instead of "ملاذ النجوم")
+        var b1Ids = ReadBatchIds(export.BatchFiles[0]);
         var batch1Reply = new Dictionary<string, string>
         {
-            ["1"] = "ادخلي إلى ملاذ النجوم، __LOCARA_0__",
-            ["2"] = "اضغطي للمتابعة.",
-            ["3"] = "زوري الملاذ"
+            [b1Ids[0]] = "ادخلي إلى ملاذ النجوم، __LOCARA_0__",
+            [b1Ids[1]] = "اضغطي للمتابعة.",
+            [b1Ids[2]] = "زوري الملاذ"
         };
-        for (int i = 4; i <= 20; i++)
-            batch1Reply[i.ToString()] = $"السطر {i}";
+        for (int i = 3; i < b1Ids.Length; i++)
+            batch1Reply[b1Ids[i]] = $"السطر {i + 1}";
 
         File.WriteAllText(
             Path.Combine(packDir, "translated", "batch-001.json"),
@@ -261,10 +271,11 @@ public sealed class ChatBridgeTests
         Assert.Equal(19, applied1.ApprovedCount);
         Assert.Equal(1, applied1.SkippedTokenErrorCount);
 
-        // Now agent translates batch 2 (ids 1..5) and user re-imports the same folder
+        // Now agent translates batch 2 and user re-imports the same folder
+        var b2Ids = ReadBatchIds(export.BatchFiles[1]);
         var batch2Reply = new Dictionary<string, string>();
-        for (int i = 1; i <= 5; i++)
-            batch2Reply[i.ToString()] = $"السطر الإضافي {i}";
+        for (int i = 0; i < b2Ids.Length; i++)
+            batch2Reply[b2Ids[i]] = $"السطر الإضافي {i + 1}";
         File.WriteAllText(
             Path.Combine(packDir, "translated", "batch-002.json"),
             JsonSerializer.Serialize(batch2Reply));
@@ -316,13 +327,14 @@ public sealed class ChatBridgeTests
         Assert.Equal(3, batchEntries.GetArrayLength());
         Assert.Equal("ابدأ", batchEntries[0].GetProperty("existingTarget").GetString());
 
+        var allIds = ReadBatchIds(export.BatchFiles[0]);
         File.WriteAllText(
             Path.Combine(packDir, "translated", "batch-001.json"),
             JsonSerializer.Serialize(new Dictionary<string, string>
             {
-                ["1"] = "ابدأ اللعبة",
-                ["2"] = "قائمة الخيارات",
-                ["3"] = "خروج من اللعبة"
+                [allIds[0]] = "ابدأ اللعبة",
+                [allIds[1]] = "قائمة الخيارات",
+                [allIds[2]] = "خروج من اللعبة"
             }));
 
         var preview1 = ChatBridge.PreviewAgentPackImport(store, packDir);
@@ -454,7 +466,10 @@ public sealed class ChatBridgeTests
         session.Apply(store, ChatBridge.ParseReply(first, """{"1":"البداية"}""", "generic"));
         var pack = session.ExportRemaining(store, ws.PathOf("mixed"), 20);
         Assert.Equal(2, pack.TotalUnits);
-        File.WriteAllText(Path.Combine(pack.OutputDirectory, "translated", "batch-001.json"), """{"1":"متابعة"}""");
+        var packIds = ReadBatchIds(pack.BatchFiles[0]);
+        File.WriteAllText(
+            Path.Combine(pack.OutputDirectory, "translated", "batch-001.json"),
+            JsonSerializer.Serialize(new Dictionary<string, string> { [packIds[0]] = "متابعة" }));
         var preview = ChatBridge.PreviewAgentPackImport(store, pack.OutputDirectory);
         var result = ChatBridge.ApplyAgentPack(store, preview);
         session.RecordPackImport(preview.UnitFilter, result);
@@ -472,8 +487,9 @@ public sealed class ChatBridgeTests
             ["a"] = "New Game", ["b"] = "Continue", ["c"] = "Options", ["d"] = "Exit Game"
         });
         var pack = ChatBridge.ExportAgentPack(store, ws.PathOf("partial"));
+        var packIds = ReadBatchIds(pack.BatchFiles[0]);
         var reply = Path.Combine(pack.OutputDirectory, "translated", "batch-001.json");
-        File.WriteAllText(reply, """{"1":"البداية"}""");
+        File.WriteAllText(reply, JsonSerializer.Serialize(new Dictionary<string, string> { [packIds[0]] = "البداية" }));
         var preview = ChatBridge.PreviewAgentPackImport(store, pack.OutputDirectory);
         Assert.Equal(0, preview.MissingBatchFiles);
         Assert.Equal(3, preview.MissingEntryCount);

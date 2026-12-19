@@ -341,7 +341,11 @@ public static partial class AppSelfUpdater
         int currentProcessId,
         string extractedDirectory,
         string installDirectory,
-        string executableName = DesktopExecutableName)
+        string executableName = DesktopExecutableName) =>
+        BuildSwapScript(currentProcessId, extractedDirectory, installDirectory, executableName, null);
+
+    private static string BuildSwapScript(int currentProcessId, string extractedDirectory,
+        string installDirectory, string executableName, ProcessStartInfo? command)
     {
         if (currentProcessId <= 0)
             throw new ArgumentOutOfRangeException(nameof(currentProcessId), "Process ID must be positive.");
@@ -358,16 +362,31 @@ public static partial class AppSelfUpdater
             && string.Equals(Path.GetFileName(safeExtracted), "extracted", StringComparison.OrdinalIgnoreCase)
             && !ContainsUnsafeBatchCharacters(parentDir);
 
+        // A hidden cmd.exe has no console code page to switch. Pass paths in the
+        // Unicode process environment and keep the on-disk command file ASCII.
+        if (command is not null)
+        {
+            command.Environment["LOCARA_SWAP_SOURCE"] = safeExtracted;
+            command.Environment["LOCARA_SWAP_TARGET"] = safeInstall;
+            command.Environment["LOCARA_SWAP_STAGE"] = parentDir;
+            safeExtracted = "%LOCARA_SWAP_SOURCE%";
+            safeInstall = "%LOCARA_SWAP_TARGET%";
+            parentDir = "%LOCARA_SWAP_STAGE%";
+        }
+
         string pidText = currentProcessId.ToString(CultureInfo.InvariantCulture);
+        string ticket = Guid.NewGuid().ToString("N");
+        // waitfor.exe accepts strictly alphanumeric ASCII signal names (rejects underscores/punctuation).
+        string waitCommand = $"\"%SystemRoot%\\System32\\waitfor.exe\" /T 1 LOCARAW{ticket[..16]} >nul 2>&1\r\n";
         var sb = new StringBuilder();
         sb.Append("@echo off\r\n");
-        sb.Append("setlocal\r\n");
+        sb.Append("setlocal DisableDelayedExpansion\r\n");
         sb.Append(CultureInfo.InvariantCulture, $"set \"PID={pidText}\"\r\n");
         sb.Append(CultureInfo.InvariantCulture, $"set \"SRC={safeExtracted}\"\r\n");
         sb.Append(CultureInfo.InvariantCulture, $"set \"DST={safeInstall}\"\r\n");
         sb.Append(CultureInfo.InvariantCulture, $"set \"EXE={safeExe}\"\r\n");
         sb.Append("set \"BAK=%DST%\\%EXE%.bak\"\r\n");
-        sb.Append($"set \"{StartupTicketVariable}={Guid.NewGuid():N}\"\r\n");
+        sb.Append($"set \"{StartupTicketVariable}={ticket}\"\r\n");
         sb.Append($"set \"READY=%DST%\\.locara-ready-%{StartupTicketVariable}%\"\r\n");
         if (canCleanParentStage)
             sb.Append(CultureInfo.InvariantCulture, $"set \"STAGE={parentDir}\"\r\n");
@@ -378,7 +397,7 @@ public static partial class AppSelfUpdater
         sb.Append("if errorlevel 1 goto apply_update\r\n");
         sb.Append("set /a TRIES+=1\r\n");
         sb.Append("if %TRIES% GEQ 60 goto end_fail\r\n");
-        sb.Append("ping -n 2 127.0.0.1 >nul\r\n");
+        sb.Append(waitCommand);
         sb.Append("goto wait_loop\r\n");
 
         sb.Append(":apply_update\r\n");
@@ -399,15 +418,18 @@ public static partial class AppSelfUpdater
         sb.Append("if exist \"%READY%\" goto confirmed\r\n");
         sb.Append("set /a TRIES+=1\r\n");
         sb.Append("if %TRIES% GEQ 60 goto rollback\r\n");
-        sb.Append("ping -n 2 127.0.0.1 >nul\r\n");
+        sb.Append(waitCommand);
         sb.Append("goto wait_ready\r\n");
         sb.Append(":confirmed\r\n");
         sb.Append("del /F /Q \"%READY%\" >nul 2>&1\r\n");
         sb.Append("if exist \"%BAK%\" del /F /Q \"%BAK%\" >nul 2>&1\r\n");
         sb.Append("if exist \"%SRC%\" rmdir /S /Q \"%SRC%\" >nul 2>&1\r\n");
+        // The helper runs in its own cmd /c. Parse cleanup and exit together because
+        // exit /b tries to reopen the script after its staging directory is gone.
         if (canCleanParentStage)
-            sb.Append("if exist \"%STAGE%\" rmdir /S /Q \"%STAGE%\" >nul 2>&1\r\n");
-        sb.Append("exit /b 0\r\n");
+            sb.Append("(\r\n    if exist \"%STAGE%\" rmdir /S /Q \"%STAGE%\" >nul 2>&1\r\n    exit 0\r\n)\r\n");
+        else
+            sb.Append("exit /b 0\r\n");
 
         sb.Append(":rollback\r\n");
         sb.Append("if exist \"%BAK%\" (\r\n");
@@ -440,29 +462,36 @@ public static partial class AppSelfUpdater
 
         VerifyWindowsPeExecutable(Path.Combine(extractedDir, DesktopExecutableName));
 
-        string script = BuildSwapScript(
-            Environment.ProcessId,
-            extractedDir,
-            eligibility.InstallDirectory,
-            DesktopExecutableName);
+        var startInfo = CreateSwapStartInfo(Environment.ProcessId, staged, eligibility.InstallDirectory);
+        using Process? process = Process.Start(startInfo);
+        if (process is null)
+            throw new InvalidOperationException("Failed to launch update swap helper process.");
+    }
 
+    public static ProcessStartInfo CreateSwapStartInfo(int processId, StagedAppUpdate staged, string installDirectory)
+    {
+        string stagingDir = ValidateSafeBatchPath(staged.StagingDirectory, nameof(staged));
+        string target = ValidateSafeBatchPath(installDirectory, nameof(installDirectory));
+        if (!string.Equals(Path.Combine(stagingDir, "extracted"), NormalizeDirectoryPath(staged.ExtractedDirectory),
+                StringComparison.OrdinalIgnoreCase) || target.Equals(stagingDir, StringComparison.OrdinalIgnoreCase)
+            || target.StartsWith(stagingDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Invalid update staging layout.");
         string scriptPath = Path.Combine(stagingDir, "apply-update.cmd");
-        File.WriteAllText(scriptPath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-
+        Identity.RequireNoLinks(scriptPath);
         var startInfo = new ProcessStartInfo
         {
             FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
             UseShellExecute = false,
             CreateNoWindow = true,
-            WorkingDirectory = eligibility.InstallDirectory
+            WorkingDirectory = target
         };
+        string script = BuildSwapScript(processId, staged.ExtractedDirectory, target, DesktopExecutableName, startInfo);
+        using (var file = new FileStream(scriptPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            file.Write(Encoding.ASCII.GetBytes(script));
         startInfo.ArgumentList.Add("/d");
         startInfo.ArgumentList.Add("/c");
         startInfo.ArgumentList.Add(scriptPath);
-
-        using Process? process = Process.Start(startInfo);
-        if (process is null)
-            throw new InvalidOperationException("Failed to launch update swap helper process.");
+        return startInfo;
     }
 
     private static async Task<HttpResponseMessage> SendWithTrustedRedirectsAsync(

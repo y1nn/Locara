@@ -22,7 +22,7 @@ public partial class MainWindow
         if (EditorChipLength != null)
         {
             EditorChipLength.Visibility = Visibility.Collapsed;
-            EditorChipLength.Content = "تحذيرات الطول";
+            EditorChipLength.Content = StudioStrings.L("تحذيرات الطول", "Length warnings");
         }
         if (ReviewStatus == "length" && ReviewFilter != null)
             ReviewFilter.SelectedValue = "";
@@ -34,14 +34,14 @@ public partial class MainWindow
     {
         if (QaGateCard == null) return;
         SetQaBadge("…", "TextMuted", "BgSubtle", "BorderSubtle");
-        QaGateSummaryText.Text = "افتح مشروعاً وافحص الملفات لتفعيل بوابة الجاهزية.";
+        QaGateSummaryText.Text = StudioStrings.L("افتح مشروعاً وافحص الملفات لتفعيل بوابة الجاهزية.", "Open a project and scan files to check readiness.");
         foreach (var (count, button) in QaRows())
         {
             count.Text = "—";
             count.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
             button.IsEnabled = false;
         }
-        if (QaLabelLength != null) QaLabelLength.Text = "تحذيرات طول الواجهة";
+        if (QaLabelLength != null) QaLabelLength.Text = StudioStrings.L("تحذيرات طول الواجهة", "UI length warnings");
         if (QaFixLengthBotButton != null) QaFixLengthBotButton.IsEnabled = false;
         SetQaDetailsExpanded(false);
     }
@@ -51,7 +51,7 @@ public partial class MainWindow
         if (QaGateDetailsPanel != null)
             QaGateDetailsPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
         if (QaGateToggleBtn != null)
-            QaGateToggleBtn.Content = expanded ? "إخفاء ▴" : "التفاصيل ▾";
+            QaGateToggleBtn.Content = expanded ? L("إخفاء ▴", "Hide ▴") : L("التفاصيل ▾", "Details ▾");
     }
 
     private IEnumerable<(TextBlock Count, Button Fix)> QaRows()
@@ -82,7 +82,7 @@ public partial class MainWindow
 
         int request = ++qaGateRequest;
         QaGateRescanButton.IsEnabled = false;
-        SetQaBadge("جارٍ الفحص…", "TextMuted", "BgSubtle", "BorderSubtle");
+        SetQaBadge(L("جارٍ الفحص…", "Checking…"), "TextMuted", "BgSubtle", "BorderSubtle");
         try
         {
             var report = await Task.Run(() =>
@@ -98,8 +98,8 @@ public partial class MainWindow
         {
             if (IsLoaded && request == qaGateRequest && projectPath == path)
             {
-                SetQaBadge("تعذّر الفحص", "WarningFg", "WarningBg", "WarningFg");
-                QaGateSummaryText.Text = error.Message;
+                SetQaBadge(L("تعذّر الفحص", "Check failed"), "WarningFg", "WarningBg", "WarningFg");
+                QaGateSummaryText.Text = StudioStrings.Error(error);
             }
             return null;
         }
@@ -113,6 +113,7 @@ public partial class MainWindow
     private void ApplyQaReport(PreBuildQaReport report)
     {
         lastQaReport = report;
+        UpdateDeliveryGuide();
         lengthWarningUnitIds = new HashSet<string>(report.LengthWarnings.UnitIds, StringComparer.Ordinal);
 
         if (QaGateCard != null)
@@ -121,17 +122,17 @@ public partial class MainWindow
             {
                 case QaReadinessLevel.Blocked:
                     SetQaBadge(
-                        report.BlockingScanErrors.Count > 0 ? "محظور — أخطاء فحص" : "أخطاء حرجة — ستُستبعد أسطر",
+                        report.BlockingScanErrors.Count > 0 ? L("محظور — أخطاء فحص", "Blocked by scan errors") : L("أخطاء حرجة — ستُستبعد أسطر", "Invalid lines excluded"),
                         "DangerFg", "DangerBg", "DangerFg");
                     break;
                 case QaReadinessLevel.WarningsOnly:
-                    SetQaBadge("جاهز مع تنبيهات", "WarningFg", "WarningBg", "WarningFg");
+                    SetQaBadge(L("جاهز مع تنبيهات", "Warnings"), "WarningFg", "WarningBg", "WarningFg");
                     break;
                 default:
-                    SetQaBadge("جاهز ✓", "SuccessFg", "SuccessBg", "SuccessFg");
+                    SetQaBadge(L("جاهز ✓", "Ready ✓"), "SuccessFg", "SuccessBg", "SuccessFg");
                     break;
             }
-            QaGateSummaryText.Text = report.Summary;
+            QaGateSummaryText.Text = QaSummary(report);
 
             var categories = new[] { report.TokenErrors, report.GlossaryViolations, report.UntranslatedUnits, report.LengthWarnings };
             var rows = QaRows().ToList();
@@ -146,10 +147,10 @@ public partial class MainWindow
             int lengthTotal = report.LengthWarnings.Count;
             int overflow = report.OverflowUnitIds.Count;
             int mild = Math.Max(0, lengthTotal - overflow);
-            QaLabelLength.Text = lengthTotal == 0 ? "تحذيرات طول الواجهة"
-                : overflow > 0 && mild > 0 ? $"تحذيرات طول الواجهة ({overflow:N0} فيض حرج · {mild:N0} تنبيه خفيف)"
-                : overflow > 0 ? $"تحذيرات طول الواجهة ({overflow:N0} فيض حرج)"
-                : $"تحذيرات طول الواجهة ({mild:N0} تنبيه خفيف)";
+            QaLabelLength.Text = English ? $"UI length warnings · {overflow} critical" : lengthTotal == 0 ? StudioStrings.L("تحذيرات طول الواجهة", "UI length warnings")
+                : overflow > 0 && mild > 0 ? (StudioStrings.English ? $"UI length ({overflow:N0} critical · {mild:N0} soft warnings)" : $"تحذيرات طول الواجهة ({overflow:N0} فيض حرج · {mild:N0} تنبيه خفيف)")
+                : overflow > 0 ? (StudioStrings.English ? $"UI length ({overflow:N0} critical)" : $"تحذيرات طول الواجهة ({overflow:N0} فيض حرج)")
+                : (StudioStrings.English ? $"UI length ({mild:N0} soft warnings)" : $"تحذيرات طول الواجهة ({mild:N0} تنبيه خفيف)");
             QaFixLengthBotButton.IsEnabled = lengthTotal > 0 && work == null;
             SetQaDetailsExpanded(report.Level is QaReadinessLevel.WarningsOnly or QaReadinessLevel.Blocked);
         }
@@ -158,7 +159,7 @@ public partial class MainWindow
         {
             bool hasLength = report.LengthWarnings.Count > 0;
             EditorChipLength.Visibility = hasLength ? Visibility.Visible : Visibility.Collapsed;
-            EditorChipLength.Content = hasLength ? $"تحذيرات الطول ({report.LengthWarnings.Count:N0})" : "تحذيرات الطول";
+            EditorChipLength.Content = hasLength ? (StudioStrings.English ? $"Length warnings ({report.LengthWarnings.Count:N0})" : $"تحذيرات الطول ({report.LengthWarnings.Count:N0})") : StudioStrings.L("تحذيرات الطول", "Length warnings");
         }
         UpdateLengthAuditBanner();
     }
@@ -176,12 +177,12 @@ public partial class MainWindow
         int total = report.LengthWarnings.Count;
         int overflow = report.OverflowUnitIds.Count;
         int mild = Math.Max(0, total - overflow);
-        LengthAuditBannerTitle.Text = $"تحذيرات طول الواجهة: {total:N0} سطر";
+        LengthAuditBannerTitle.Text = (StudioStrings.English ? $"UI length warnings · {total:N0} lines" : $"تحذيرات طول الواجهة: {total:N0} سطر");
         LengthAuditBannerDetail.Text = overflow > 0 && mild > 0
-            ? $"{overflow:N0} فيض حرج (تتجاوز الحد بوضوح) · {mild:N0} تنبيه خفيف. اختصار الفيض الحرج فقط أوفر للتوكنز."
-            : overflow > 0 ? $"{overflow:N0} سطر بفيض حرج يتجاوز حد الأحرف المقترح."
-            : $"{mild:N0} تنبيه خفيف قريب من حد الأحرف المقترح.";
-        EditorShortenOverflowBtn.Content = $"اختصار الفيض الحرج فقط بالبوت ({overflow:N0})";
+            ? (StudioStrings.English ? $"{overflow:N0} critical overflows · {mild:N0} near the recommended limit." : $"{overflow:N0} فيض حرج (تتجاوز الحد بوضوح) · {mild:N0} تنبيه خفيف. اختصار الفيض الحرج فقط أوفر للتوكنز.")
+            : overflow > 0 ? (StudioStrings.English ? $"{overflow:N0} lines exceed the recommended character limit." : $"{overflow:N0} سطر بفيض حرج يتجاوز حد الأحرف المقترح.")
+            : (StudioStrings.English ? $"{mild:N0} lines near the recommended character limit." : $"{mild:N0} تنبيه خفيف قريب من حد الأحرف المقترح.");
+        EditorShortenOverflowBtn.Content = (StudioStrings.English ? $"Shorten critical overflows only ({overflow:N0})" : $"اختصار الفيض الحرج فقط بالبوت ({overflow:N0})");
         EditorShortenOverflowBtn.Visibility = overflow > 0 && overflow < total ? Visibility.Visible : Visibility.Collapsed;
         EditorShortenAllLengthBtn.IsEnabled = work == null;
         EditorShortenOverflowBtn.IsEnabled = work == null;
@@ -203,19 +204,19 @@ public partial class MainWindow
         if (overflowIds.Count > 0 && overflowIds.Count < report.LengthWarnings.Count)
         {
             var choice = MessageBox.Show(this,
-                "اختر نطاق الاختصار بالبوت:\n\n" +
-                $"• نعم: اختصار حالات الفيض الحرج فقط ({overflowIds.Count:N0} سطر — موصى به وأوفر للتوكنز)\n" +
-                $"• لا: اختصار جميع تحذيرات الطول ({report.LengthWarnings.Count:N0} سطر)\n" +
-                "• إلغاء: إلغاء",
-                "اختصار بالبوت", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+                StudioStrings.L("اختر نطاق الاختصار بالبوت:\n\n", "Choose which lines to shorten\n\n") +
+                (StudioStrings.English ? $"• Yes — critical overflows only ({overflowIds.Count:N0} lines)\n" : $"• نعم: اختصار حالات الفيض الحرج فقط ({overflowIds.Count:N0} سطر — موصى به وأوفر للتوكنز)\n") +
+                (StudioStrings.English ? $"• No — all length warnings ({report.LengthWarnings.Count:N0} lines)\n" : $"• لا: اختصار جميع تحذيرات الطول ({report.LengthWarnings.Count:N0} سطر)\n") +
+                StudioStrings.L("• إلغاء: إلغاء", "• Cancel — leave unchanged"),
+                StudioStrings.L("اختصار بالبوت", "AI shorten"), MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
             if (choice == MessageBoxResult.Cancel) return;
             targetIds = choice == MessageBoxResult.Yes ? overflowIds : report.LengthWarnings.UnitIds;
         }
         else
         {
             var confirm = MessageBox.Show(this,
-                $"سيختصر البوت {report.LengthWarnings.Count:N0} سطراً طويلاً وفق حد الأحرف المقترح، ولن يمسّ الأسطر السليمة. متابعة؟",
-                "اختصار بالبوت", MessageBoxButton.YesNo, MessageBoxImage.Question);
+                (StudioStrings.English ? $"The model will shorten {report.LengthWarnings.Count:N0} long lines to the suggested limits and leave other lines unchanged. Continue?" : $"سيختصر البوت {report.LengthWarnings.Count:N0} سطراً طويلاً وفق حد الأحرف المقترح، ولن يمسّ الأسطر السليمة. متابعة؟"),
+                StudioStrings.L("اختصار بالبوت", "AI shorten"), MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (confirm != MessageBoxResult.Yes) return;
             targetIds = report.LengthWarnings.UnitIds;
         }
@@ -247,7 +248,7 @@ public partial class MainWindow
         if (!SaveEdits()) return;
         var report = await RefreshQaGateAsync();
         if (report != null && IsLoaded)
-            Status.Text = report.Summary;
+            Notify(QaSummary(report), report.HasBlockers ? NoticeKind.Warning : NoticeKind.Neutral);
     }
 
     private async void QaGateFixClick(object sender, RoutedEventArgs e)
@@ -258,12 +259,12 @@ public partial class MainWindow
         if (key == "glossary")
             ApplyGlossaryAuditReport(report.GlossaryAudit);
 
-        SelectStage(EditorPage);
-        Search.Clear();
-        offset = 0;
-        ReviewFilter.SelectedValue = key;
-        await RefreshRows();
+        await OpenEditorFilter(key);
     }
+
+    private static string QaSummary(PreBuildQaReport report) => English
+        ? $"Scan errors {report.BlockingScanErrors.Count} · Tokens or conflicts {report.TokenErrors.Count} · Glossary {report.GlossaryViolations.Count} · Pending {report.UntranslatedUnits.Count} · Length {report.LengthWarnings.Count}"
+        : report.Summary;
 
     private static string BuildQaConfirmSection(PreBuildQaReport? report)
     {
@@ -272,21 +273,23 @@ public partial class MainWindow
             && report.UntranslatedUnits.Count == 0)
             return "";
 
+        if (English) return "\n\n" + QaSummary(report)
+            + (report.HasBlockers ? "\nLines with token errors or conflicts are excluded." : "");
         var sb = new StringBuilder();
         sb.Append("\n\n");
         if (report.BlockingScanErrors.Count > 0)
         {
-            sb.Append("⛔ أخطاء فحص تمنع البناء: ").Append(report.Summary).Append('\n');
-            sb.Append("يجب معالجة أخطاء الفحص وإعادة الفحص قبل التثبيت.");
+            sb.Append(StudioStrings.L("⛔ أخطاء فحص تمنع البناء: ", "Blocking scan errors · ")).Append(report.Summary).Append('\n');
+            sb.Append(StudioStrings.L("يجب معالجة أخطاء الفحص وإعادة الفحص قبل التثبيت.", "Resolve scan errors and rescan before installation."));
         }
         else if (report.HasBlockers)
         {
-            sb.Append("⚠ أخطاء حرجة من بوابة الجاهزية: ").Append(report.Summary).Append('\n');
-            sb.Append("ستُستبعد أسطر الرموز المفقودة أو المتعارضة من البناء تلقائياً وتبقى بنصّها الأصلي — يُنصح بإصلاحها في المحرّر أولاً.");
+            sb.Append(StudioStrings.L("⚠ أخطاء حرجة من بوابة الجاهزية: ", "Critical readiness issues · ")).Append(report.Summary).Append('\n');
+            sb.Append(StudioStrings.L("ستُستبعد أسطر الرموز المفقودة أو المتعارضة من البناء تلقائياً وتبقى بنصّها الأصلي — يُنصح بإصلاحها في المحرّر أولاً.", "Lines with missing or conflicting placeholders will retain their original text. Fix these in the editor first."));
         }
         else
         {
-            sb.Append("⚠ تنبيهات بوابة الجاهزية (لا تمنع التثبيت):");
+            sb.Append(StudioStrings.L("⚠ تنبيهات بوابة الجاهزية (لا تمنع التثبيت):", "Readiness warnings (installation allowed)"));
         }
         foreach (var category in new[] { report.GlossaryViolations, report.UntranslatedUnits, report.LengthWarnings })
         {

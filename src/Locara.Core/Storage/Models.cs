@@ -6,7 +6,7 @@ namespace Locara.Core;
 
 public record TextSlot(string Locator, string Source, string Context = "", string? ExistingTarget = null);
 public record Resource(string Path, byte[] Bytes);
-public enum DiagnosticCode { Unspecified = 0, UnrealAesMissingKey = 1, UnrealAesInvalidKey = 2 }
+public enum DiagnosticCode { Unspecified = 0, UnrealAesMissingKey = 1, UnrealAesInvalidKey = 2, RenpyTemplatesMissing = 3 }
 public record Diagnostic(string Path, string Message)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
@@ -29,6 +29,7 @@ public record PackagePreview(string Package, bool Final, IReadOnlyList<PlannedRe
     public string Notice { get; init; } = "";
     public IReadOnlyList<string> SkippedUnroutableFiles { get; init; } = [];
     internal string Fingerprint { get; init; } = "";
+    public string? PlayerLocale { get; internal init; }
 }
 public record ExtractionRule(string? Key = null, string? Source = null, string? Target = null, string? Sheet = null, string[]? Fields = null, string[]? FieldPatterns = null);
 public record TablePreview(string Sheet, IReadOnlyList<string> Headers, IReadOnlyList<string[]> Rows,
@@ -147,16 +148,29 @@ public static class Identity
 
 public static class LocaraPaths
 {
-    public static string UserDataDirectory
+    public static string UserDataDirectory =>
+        ResolveStudioDirectory(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+
+    internal static string ResolveStudioDirectory(string localAppData)
     {
-        get
-        {
-            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string primary = Path.Combine(localAppData, "Locara");
-            if (Directory.Exists(primary)) return primary;
-            string legacy = Path.Combine(localAppData, "Locara2");
-            return Directory.Exists(legacy) ? legacy : primary;
-        }
+        string primary = Path.Combine(localAppData, "Locara");
+        string legacy = Path.Combine(localAppData, "Locara2");
+        if (!Directory.Exists(legacy)) return primary;
+        if (!Directory.Exists(primary)) return legacy;
+
+        // A standalone setup receipt or extracted UI fonts do not constitute a Studio workspace.
+        // Never merge or move projects, credentials or translation memories between profiles.
+        return !HasWorkspace(primary) && HasWorkspace(legacy) ? legacy : primary;
+    }
+
+    private static bool HasWorkspace(string root) =>
+        File.Exists(Path.Combine(root, "recent.json")) || File.Exists(Path.Combine(root, "workspace.txt"))
+        || Directory.Exists(Path.Combine(root, "Projects"));
+
+    public static string? PreviousProjectProfile(string localAppData)
+    {
+        string legacy = Path.Combine(localAppData, "Locara2");
+        return HasWorkspace(Path.Combine(localAppData, "Locara")) && HasWorkspace(legacy) ? legacy : null;
     }
 
     public static string SharedMemoryDatabasePath => Path.Combine(UserDataDirectory, "translation-memory.db");

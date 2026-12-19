@@ -17,15 +17,15 @@ internal sealed class SourcePickerWindow : Window
         Height = 520;
         MinWidth = 480;
         MinHeight = 320;
-        FlowDirection = FlowDirection.RightToLeft;
+        FlowDirection = StudioStrings.English ? FlowDirection.LeftToRight : FlowDirection.RightToLeft;
         UseLayoutRounding = true;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ThemeManager.AttachWindow(this);
 
-        var layout = DialogLayout.Create(Title, "ابحث بالاسم ثم اختر العنصر المطلوب.");
+        var layout = DialogLayout.Create(Title, StudioStrings.L("ابحث بالاسم ثم اختر العنصر المطلوب.", "Search by name, then choose an item."));
 
-        var search = new TextBox { ToolTip = "ابحث بالاسم…" };
-        System.Windows.Automation.AutomationProperties.SetName(search, "بحث");
+        var search = new TextBox { ToolTip = StudioStrings.L("ابحث بالاسم…", "Search by name…") };
+        System.Windows.Automation.AutomationProperties.SetName(search, StudioStrings.L("بحث", "Search"));
         search.Margin = new Thickness(0, 0, 0, 10);
         DockPanel.SetDock(search, Dock.Top);
         layout.Children.Add(search);
@@ -33,7 +33,7 @@ internal sealed class SourcePickerWindow : Window
         var actions = DialogLayout.AddFooter(layout);
         var confirm = new Button
         {
-            Content = "اختيار المحدد",
+            Content = StudioStrings.L("اختيار المحدد", "Use selection"),
             IsDefault = true,
             IsEnabled = false
         };
@@ -106,7 +106,7 @@ internal static class DialogLayout
 
     internal static Button CancelButton()
     {
-        var cancel = new Button { Content = "إلغاء", IsCancel = true };
+        var cancel = new Button { Content = StudioStrings.L("إلغاء", "Cancel"), IsCancel = true };
         cancel.SetResourceReference(FrameworkElement.StyleProperty, "GhostButtonStyle");
         return cancel;
     }

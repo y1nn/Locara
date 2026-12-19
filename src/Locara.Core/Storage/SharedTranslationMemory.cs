@@ -10,7 +10,10 @@ public sealed record SharedMemoryPrefillResult(
     int SavedCharacters,
     int SkippedTokenMismatches,
     int SkippedGlossaryConflicts,
-    bool AutoApproved);
+    bool AutoApproved)
+{
+    public int HeldForReview { get; init; }
+}
 
 public sealed record SharedMemoryPrefillEstimate(
     int MatchedUnits,
@@ -36,24 +39,36 @@ public sealed class SharedTranslationMemory : IDisposable
     public string DatabasePath { get; }
 
     public SharedTranslationMemory(string? databasePath = null, int commandTimeout = 10)
+        : this(databasePath, commandTimeout, readOnly: false) { }
+
+    public static SharedTranslationMemory? OpenExistingReadOnly()
+    {
+        string path = LocaraPaths.SharedMemoryDatabasePath;
+        return File.Exists(path) ? new(path, 10, readOnly: true) : null;
+    }
+
+    private SharedTranslationMemory(string? databasePath, int commandTimeout, bool readOnly)
     {
         DatabasePath = Path.GetFullPath(string.IsNullOrWhiteSpace(databasePath)
             ? LocaraPaths.SharedMemoryDatabasePath
             : databasePath);
 
         string? parentDir = Path.GetDirectoryName(DatabasePath);
-        if (!string.IsNullOrWhiteSpace(parentDir))
+        if (!readOnly && !string.IsNullOrWhiteSpace(parentDir))
             Directory.CreateDirectory(parentDir);
 
         connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = DatabasePath,
+            Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate,
+            Pooling = false,
             DefaultTimeout = commandTimeout
         }.ToString());
 
         try
         {
             connection.Open();
+            if (readOnly) return;
             Execute($"PRAGMA busy_timeout={Math.Min(commandTimeout, 15) * 1000}; PRAGMA journal_mode=WAL;");
             InitializeSchema();
         }
@@ -238,7 +253,11 @@ public sealed class SharedTranslationMemory : IDisposable
     public SharedMemoryPrefillResult PrefillProject(
         ProjectStore store,
         IEnumerable<Unit>? scope = null,
-        bool autoApprove = false)
+        bool autoApprove = false) => PrefillProject(store, scope, autoApprove, null);
+
+    // Check routes against the exact matches being applied, before writing even the first chunk.
+    public SharedMemoryPrefillResult PrefillProject(ProjectStore store, IEnumerable<Unit>? scope,
+        bool autoApprove, Action<IReadOnlySet<string>>? validateMatches)
     {
         var pending = (scope ?? store.Units(limit: -1, status: "pending"))
             .Where(u => u.Status == "pending" && !string.IsNullOrWhiteSpace(u.Source))
@@ -252,13 +271,17 @@ public sealed class SharedTranslationMemory : IDisposable
         var compiledGlossary = GlossaryConsistencyChecker.Compile(store.Glossary());
         var (matches, skippedTokens, skippedGlossary) = FindEligibleMatches(pending, engine, compiledGlossary);
 
+        validateMatches?.Invoke(matches.Select(match => match.Unit.Id).ToHashSet(StringComparer.Ordinal));
         if (matches.Count == 0)
             return new(0, 0, skippedTokens, skippedGlossary, autoApprove);
 
+        // The shared database only identifies a line by source. Check the whole active project
+        // once, including rows outside the selected scope, before granting direct approval.
+        var ambiguous = autoApprove ? FindContextConflicts(store, matches) : null;
         List<Unit> applied;
         if (matches.Count <= ApplyWriteChunkSize)
         {
-            applied = store.ApplyPendingTranslations(matches, autoApprove);
+            applied = store.ApplyPendingTranslations(matches, autoApprove, ambiguous);
         }
         else
         {
@@ -266,7 +289,7 @@ public sealed class SharedTranslationMemory : IDisposable
             for (int offset = 0; offset < matches.Count; offset += ApplyWriteChunkSize)
             {
                 int count = Math.Min(ApplyWriteChunkSize, matches.Count - offset);
-                applied.AddRange(store.ApplyPendingTranslations(matches.GetRange(offset, count), autoApprove));
+                applied.AddRange(store.ApplyPendingTranslations(matches.GetRange(offset, count), autoApprove, ambiguous));
             }
         }
 
@@ -275,7 +298,32 @@ public sealed class SharedTranslationMemory : IDisposable
 
         IncrementUseCounts(applied.Select(a => a.Source));
         int savedChars = applied.Sum(a => a.Source.Length);
-        return new(applied.Count, savedChars, skippedTokens, skippedGlossary, autoApprove);
+        int held = autoApprove ? applied.Count(row => row.Status != "approved") : 0;
+        return new(applied.Count, savedChars, skippedTokens, skippedGlossary, autoApprove && held == 0)
+            { HeldForReview = held };
+    }
+
+    private static HashSet<string> FindContextConflicts(ProjectStore store, List<(Unit Unit, string Target)> matches)
+    {
+        var proposals = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (unit, target) in matches) proposals.TryAdd(unit.Source, target);
+        var conflicts = new HashSet<string>(StringComparer.Ordinal);
+        // Generic formats may repeat the locator as context. Different keys alone do not
+        // signal different meanings when the strings live in the same file.
+        foreach (var row in store.Query("""
+            SELECT source, min(context_hint) <> max(context_hint) OR min(path) <> max(path),
+                   min(nullif(trim(target), '')), max(nullif(trim(target), ''))
+            FROM (SELECT source, path, target, coalesce(nullif(context, locator), '') AS context_hint
+                  FROM units WHERE active=1)
+            GROUP BY source HAVING count(*) > 1
+            """, r => (Source: r.GetString(0), DifferentContext: r.GetBoolean(1),
+                First: r.IsDBNull(2) ? null : r.GetString(2), Last: r.IsDBNull(3) ? null : r.GetString(3))))
+        {
+            if (proposals.TryGetValue(row.Source, out string? proposal) &&
+                (row.DifferentContext || row.First != row.Last || row.First != null && row.First != proposal.Trim()))
+                conflicts.Add(row.Source);
+        }
+        return conflicts;
     }
 
     private (List<(Unit Unit, string Target)> Matches, int SkippedTokens, int SkippedGlossary) FindEligibleMatches(

@@ -87,6 +87,11 @@ public static class PreBuildQaGate
     public static PreBuildQaReport Evaluate(ProjectStore store)
     {
         ArgumentNullException.ThrowIfNull(store);
+        return Evaluate(store, store.Units(limit: -1));
+    }
+
+    internal static PreBuildQaReport Evaluate(ProjectStore store, List<Unit> activeUnits)
+    {
 
         var settings = new ProjectSettings(store);
         string engine = settings.ScannedEngine;
@@ -95,7 +100,6 @@ public static class PreBuildQaGate
             .Select(FormatDiagnostic)
             .ToList();
 
-        var activeUnits = store.Units(limit: -1);
 
         var tokenErrorIds = new List<string>();
         var untranslatedIds = new List<string>();

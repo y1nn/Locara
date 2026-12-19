@@ -25,7 +25,7 @@ public partial class MainWindow
         if (string.IsNullOrWhiteSpace(text))
         {
             InspectorLivePreviewText.Text = "";
-            InspectorLivePreviewSummary.Text = "اكتب الترجمة العربية لرؤية شكلها داخل صندوق اللعبة.";
+            InspectorLivePreviewSummary.Text = English ? "Type Arabic text to preview it in game." : StudioStrings.L("اكتب الترجمة العربية لرؤية شكلها داخل صندوق اللعبة.", "Enter Arabic text to preview it in the game text box.");
             InspectorLivePreviewSummary.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
             return;
         }
@@ -33,11 +33,11 @@ public partial class MainWindow
         var result = ArabicPreviewFormatter.Format(text, livePreviewBoxWidth, livePreviewMode, scannedEngine);
         InspectorLivePreviewText.Text = result.DisplayText;
 
-        string lineWord = result.LineCount == 1 ? "سطر" : "أسطر";
-        string summary = string.Create(CultureInfo.InvariantCulture,
-            $"{result.LineCount} {lineWord} · أطول سطر {result.MaxVisibleLineLength}/{result.BoxWidthChars} حرفاً");
+        string lineWord = result.LineCount == 1 ? StudioStrings.L("سطر", "line") : StudioStrings.L("أسطر", "lines");
+        string summary = L($"{result.LineCount} {lineWord} · أطول سطر {result.MaxVisibleLineLength}/{result.BoxWidthChars} حرفاً",
+            $"{result.LineCount} {lineWord} · longest line {result.MaxVisibleLineLength}/{result.BoxWidthChars} characters");
         if (result.ExceedsBoxWidth)
-            summary += " — يتجاوز عرض الصندوق";
+            summary += L(" — يتجاوز عرض الصندوق", " · Exceeds box width");
         InspectorLivePreviewSummary.Text = summary;
         InspectorLivePreviewSummary.SetResourceReference(TextBlock.ForegroundProperty,
             result.ExceedsBoxWidth ? "DangerFg" : "SuccessFg");

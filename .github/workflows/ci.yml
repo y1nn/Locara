@@ -6,12 +6,12 @@ on:
     tags: [ 'v*' ]
   pull_request:
     branches: [ main, dev ]
-    paths-ignore:
-      - 'README.md'
-      - 'ARCHITECTURE.md'
-      - 'LICENSE'
-      - 'THIRD-PARTY-LICENSES.txt'
-      - 'docs/**'
+    paths:
+      - '**'
+      - '!README.md'
+      - '!ARCHITECTURE.md'
+      - '!docs/**'
+      - 'docs/Windows-Release.md'
   workflow_dispatch:
 
 concurrency:
@@ -25,6 +25,8 @@ jobs:
   build-and-test:
     name: Build, Privacy Guard & Test (Windows x64)
     runs-on: windows-latest
+    env:
+      MSBUILDDISABLENODEREUSE: '1'
     defaults:
       run:
         shell: pwsh
@@ -35,34 +37,49 @@ jobs:
 
       - name: Privacy and credential leak guard
         run: |
-          $trackedLocal = git ls-files '.local/*'
+          $trackedLocal = git ls-files -- '.local/*'
+          if ($LASTEXITCODE -ne 0) {
+            throw "git ls-files failed with exit code $LASTEXITCODE."
+          }
           if ($trackedLocal) {
-            throw "Tracked files found under .local/: $trackedLocal"
+            throw 'Tracked files found under .local/.'
           }
-          $leaks = git grep -n -I -E "(C:[/\\\\]Users|E:[/\\\\]test|E:[/\\\\]projects|D:[/\\\\]|/Users/|/home/|sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{16,}|nfp_[A-Za-z0-9]{16,})" -- ':!.github/workflows/ci.yml'
-          if ($LASTEXITCODE -eq 0 -and $leaks) {
-            Write-Error "Potential local path or secret leak detected:`n$leaks"
-            exit 1
+          git grep -q -I -E "(C:[/\\\\]Users|E:[/\\\\]test|E:[/\\\\]projects|D:[/\\\\]|/Users/|/home/|sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{16,}|nfp_[A-Za-z0-9]{16,})" -- ':!.github/workflows/ci.yml'
+          if ($LASTEXITCODE -eq 0) {
+            throw 'Potential local path or secret leak detected in tracked files.'
           }
-          if ($LASTEXITCODE -gt 1) {
-            throw "git grep failed with exit code $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 1) {
+            throw "git grep failed with exit code $LASTEXITCODE."
           }
           Write-Host "Privacy guard passed: 0 leaks in tracked files."
           $global:LASTEXITCODE = 0
           exit 0
 
-      - name: Setup .NET 10 SDK
+      - name: Setup pinned .NET SDK
         uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
           cache: true
           cache-dependency-path: '**/packages*.lock.json'
 
+      - name: Verify pinned .NET SDK
+        run: |
+          $expected = (Get-Content -LiteralPath global.json -Raw | ConvertFrom-Json).sdk.version
+          $actual = dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) {
+            throw "Expected .NET SDK $expected, got '$actual'."
+          }
+          Write-Host "Using .NET SDK $actual."
+
       - name: Restore NuGet packages (locked mode)
         run: dotnet restore --locked-mode
 
       - name: Build solution (Release, warnings as errors)
         run: dotnet build -c Release --no-restore -p:TreatWarningsAsErrors=true
+
+      - name: Verify release tag against compiled assemblies
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: ./scripts/Test-ReleaseVersion.ps1 -Tag $env:GITHUB_REF_NAME
 
       - name: Run xUnit test suite (fast)
         if: github.event_name == 'pull_request'
@@ -72,18 +89,33 @@ jobs:
         if: github.event_name != 'pull_request'
         run: dotnet test -c Release --no-build --verbosity minimal
 
-      - name: Package Windows x64 release on version tags
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: powershell -ExecutionPolicy Bypass -File scripts/Publish-Windows.ps1
+      - name: Test Windows package validation
+        run: powershell -ExecutionPolicy Bypass -File scripts/Test-WindowsPackage.Tests.ps1
+
+      - name: Build and verify Windows x64 release package
+        id: package
+        run: |
+          $files = @(
+            & ./scripts/Publish-Windows.ps1 | ForEach-Object {
+              if ($_ -is [IO.FileInfo]) { $_ } else { Write-Host $_ }
+            }
+          )
+          $archive = $files | Where-Object Name -CEQ 'Locara-windows-x64.zip'
+          $checksum = $files | Where-Object Name -CEQ 'Locara-windows-x64.zip.sha256'
+          if ($files.Count -ne 2 -or !$archive -or !$checksum -or $archive.DirectoryName -cne $checksum.DirectoryName) {
+            throw 'Packaging must return the verified archive and checksum from a single directory.'
+          }
+          "archive=$($archive.FullName)" >> $env:GITHUB_OUTPUT
+          "checksum=$($checksum.FullName)" >> $env:GITHUB_OUTPUT
 
       - name: Upload Windows x64 release artifact
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v7
         with:
           name: Locara-windows-x64
           path: |
-            artifacts/release/*/Locara-windows-x64.zip
-            artifacts/release/*/Locara-windows-x64.zip.sha256
+            ${{ steps.package.outputs.archive }}
+            ${{ steps.package.outputs.checksum }}
           if-no-files-found: error
 
   publish-release:
@@ -114,13 +146,18 @@ jobs:
           mkdir -p dist
           cp "${zip_files[0]}" dist/Locara-windows-x64.zip
           cp "${sha_files[0]}" dist/Locara-windows-x64.zip.sha256
-          (cd dist && tr -d '\r' < Locara-windows-x64.zip.sha256 | sha256sum -c -)
-          sha_line="$(tr -d '\r\n' < dist/Locara-windows-x64.zip.sha256)"
-          if [[ ! "$sha_line" =~ ^[0-9a-f]{64}\ \ Locara-windows-x64\.zip$ ]]; then
-            echo "Unexpected SHA-256 file format: $sha_line" >&2
+          checksum=dist/Locara-windows-x64.zip.sha256
+          if ! IFS= read -r sha_line < "$checksum" || ! cmp -s "$checksum" <(printf '%s\n' "$sha_line"); then
+            echo 'Expected exactly one SHA-256 checksum line.' >&2
             exit 1
           fi
-          echo "SHA256_LINE=${sha_line}" >> "$GITHUB_ENV"
+          sha_line="${sha_line%$'\r'}"
+          if [[ ! "$sha_line" =~ ^[0-9a-f]{64}\ \ Locara-windows-x64\.zip$ ]]; then
+            echo 'Unexpected SHA-256 file format.' >&2
+            exit 1
+          fi
+          (cd dist && printf '%s\n' "$sha_line" | sha256sum --strict -c -)
+          printf 'SHA256_LINE=%s\n' "$sha_line" >> "$GITHUB_ENV"
 
       - name: Create or update GitHub Release
         shell: bash
@@ -135,6 +172,10 @@ jobs:
               dist/Locara-windows-x64.zip \
               dist/Locara-windows-x64.zip.sha256 \
               --clobber
+            gh release view "$tag" --json body --jq .body > release-notes.md
+            sed -i -E '/[[:xdigit:]]{64}  Locara-windows-x64\.zip/d' release-notes.md
+            printf '\n%s\n' "$SHA256_LINE" >> release-notes.md
+            gh release edit "$tag" --notes-file release-notes.md
           else
             read -r -d '' notes_template <<'EOF' || true
           <div dir="rtl">

@@ -35,20 +35,20 @@ internal sealed class ScoutPlanWindow : Window
         public ScoutRow(ScoutClusterRecommendation rec, FileSchemaCluster cluster)
         {
             ClusterId = rec.ClusterId;
-            GroupSummary = $"{cluster.DirectoryGroup} [{cluster.Format}] · {cluster.FileCount:N0} ملف ({cluster.TotalUnits:N0} نص)";
+            GroupSummary = (StudioStrings.English ? $"{cluster.DirectoryGroup} [{cluster.Format}] · {cluster.FileCount:N0} files ({cluster.TotalUnits:N0} lines)" : $"{cluster.DirectoryGroup} [{cluster.Format}] · {cluster.FileCount:N0} ملف ({cluster.TotalUnits:N0} نص)");
             Action = rec.Action;
             ActionLabel = rec.Action switch
             {
-                "include_all" => "تضمين الكل",
-                "include_fields" => "حقول محددة فقط",
-                _ => "استبعاد"
+                "include_all" => StudioStrings.L("تضمين الكل", "Include all"),
+                "include_fields" => StudioStrings.L("حقول محددة فقط", "Selected fields only"),
+                _ => StudioStrings.L("استبعاد", "Exclude")
             };
-            FieldsSummary = rec.FieldPatterns.Count == 0 ? "—" : string.Join("، ", rec.FieldPatterns);
+            FieldsSummary = rec.FieldPatterns.Count == 0 ? "—" : string.Join(StudioStrings.L("، ", ", "), rec.FieldPatterns);
             ConfidenceLabel = rec.Confidence switch
             {
-                "high" => "عالية",
-                "low" => "منخفضة",
-                _ => "متوسطة"
+                "high" => StudioStrings.L("عالية", "High"),
+                "low" => StudioStrings.L("منخفضة", "Low"),
+                _ => StudioStrings.L("متوسطة", "Medium")
             };
             Reason = rec.Reason;
         }
@@ -60,13 +60,15 @@ internal sealed class ScoutPlanWindow : Window
 
     internal ScoutPlanWindow(ScoutPlan plan)
     {
-        Title = "خطة كشّاف الذكاء الاصطناعي (AI Localization Scout)";
+        Title = StudioStrings.L("خطة كشّاف الذكاء الاصطناعي (AI Localization Scout)", "AI Localization Scout plan");
         Width = 980;
         Height = 580;
         MinWidth = 680;
         MinHeight = 380;
-        FlowDirection = FlowDirection.RightToLeft;
+        FlowDirection = StudioStrings.English ? FlowDirection.LeftToRight : FlowDirection.RightToLeft;
         UseLayoutRounding = true;
+        Width = Math.Min(Width, SystemParameters.WorkArea.Width);
+        Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ThemeManager.AttachWindow(this);
 
@@ -76,17 +78,17 @@ internal sealed class ScoutPlanWindow : Window
             .Select(r => new ScoutRow(r, byId[r.ClusterId]))
             .ToList();
 
-        var layout = DialogLayout.Create(Title, "اختر المجموعات التي تريد تطبيق توصيات الكشّاف عليها.");
+        var layout = DialogLayout.Create(Title, StudioStrings.L("اختر المجموعات التي تريد تطبيق توصيات الكشّاف عليها.", "Select the groups whose recommendations you want to apply."));
 
         int totalFiles = plan.Recommendations.Where(r => byId.ContainsKey(r.ClusterId)).Sum(r => byId[r.ClusterId].FileCount);
         var summary = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
         var metrics = new List<(string, string)>
         {
-            ("مجموعات هيكلية", rows.Count.ToString("N0")),
-            ("ملفات", totalFiles.ToString("N0"))
+            (StudioStrings.L("مجموعات هيكلية", "Structure groups"), rows.Count.ToString("N0")),
+            (StudioStrings.L("ملفات", "Files"), totalFiles.ToString("N0"))
         };
-        if (plan.Tokens.TotalTokens > 0) metrics.Add(("توكنات التحليل", plan.Tokens.TotalTokens.ToString("N0")));
-        metrics.Add(("المزوّد والنموذج", $"{plan.Provider} / {plan.Model}"));
+        if (plan.Tokens.TotalTokens > 0) metrics.Add((StudioStrings.L("توكنات التحليل", "Analysis tokens"), plan.Tokens.TotalTokens.ToString("N0")));
+        metrics.Add((StudioStrings.L("المزوّد والنموذج", "Provider and model"), $"{plan.Provider} / {plan.Model}"));
         DialogLayout.SetMetrics(summary, metrics.ToArray());
         DockPanel.SetDock(summary, Dock.Top);
         layout.Children.Add(summary);
@@ -94,7 +96,7 @@ internal sealed class ScoutPlanWindow : Window
         var buttons = DialogLayout.AddFooter(layout);
         var apply = new Button
         {
-            Content = "تطبيق التوصيات المحددة",
+            Content = StudioStrings.L("تطبيق التوصيات المحددة", "Apply selected recommendations"),
             IsDefault = true,
             IsEnabled = rows.Count > 0
         };
@@ -102,11 +104,11 @@ internal sealed class ScoutPlanWindow : Window
         apply.Click += (_, _) => DialogResult = true;
         buttons.Children.Add(apply);
 
-        var selectAll = new Button { Content = "تحديد الكل" };
+        var selectAll = new Button { Content = StudioStrings.L("تحديد الكل", "Select all") };
         selectAll.Click += (_, _) => { foreach (var r in rows) r.Selected = true; };
         buttons.Children.Add(selectAll);
 
-        var clearAll = new Button { Content = "إلغاء الكل" };
+        var clearAll = new Button { Content = StudioStrings.L("إلغاء الكل", "Clear all") };
         clearAll.Click += (_, _) => { foreach (var r in rows) r.Selected = false; };
         buttons.Children.Add(clearAll);
 
@@ -116,22 +118,23 @@ internal sealed class ScoutPlanWindow : Window
         {
             AutoGenerateColumns = false,
             CanUserAddRows = false,
-            RowHeight = 40,
+            MinRowHeight = 40,
             FontSize = 12.5,
             ItemsSource = rows
         };
 
         grid.Columns.Add(new DataGridCheckBoxColumn
         {
-            Header = "تطبيق",
+            Header = StudioStrings.L("تطبيق", "Apply"),
             Binding = new Binding(nameof(ScoutRow.Selected)) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged },
             Width = 58
         });
 
         var ltrStyle = DialogLayout.SourceCellStyle();
+        ltrStyle.Setters.Add(new Setter(ToolTipProperty, new Binding("Text") { RelativeSource = RelativeSource.Self }));
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "المجموعة الهيكلية",
+            Header = StudioStrings.L("المجموعة الهيكلية", "Structure group"),
             Binding = new Binding(nameof(ScoutRow.GroupSummary)),
             IsReadOnly = true,
             Width = new DataGridLength(1.4, DataGridLengthUnitType.Star),
@@ -151,16 +154,17 @@ internal sealed class ScoutPlanWindow : Window
         actionStyle.Setters.Add(new Setter(TextBlock.PaddingProperty, new Thickness(8, 0, 8, 0)));
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "التوصية",
+            Header = StudioStrings.L("التوصية", "Recommendation"),
             Binding = new Binding(nameof(ScoutRow.ActionLabel)),
             IsReadOnly = true,
-            Width = 120,
+            Width = DataGridLength.Auto,
+            MinWidth = 144,
             ElementStyle = actionStyle
         });
 
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "الحقول المختارة",
+            Header = StudioStrings.L("الحقول المختارة", "Selected fields"),
             Binding = new Binding(nameof(ScoutRow.FieldsSummary)),
             IsReadOnly = true,
             Width = new DataGridLength(1.1, DataGridLengthUnitType.Star),
@@ -169,10 +173,11 @@ internal sealed class ScoutPlanWindow : Window
 
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "الثقة",
+            Header = StudioStrings.L("الثقة", "Confidence"),
             Binding = new Binding(nameof(ScoutRow.ConfidenceLabel)),
             IsReadOnly = true,
-            Width = 68
+            Width = DataGridLength.Auto,
+            MinWidth = 100
         });
 
         var reasonStyle = new Style(typeof(TextBlock));
@@ -181,9 +186,10 @@ internal sealed class ScoutPlanWindow : Window
         reasonStyle.Setters.Add(new Setter(TextBlock.PaddingProperty, new Thickness(8, 0, 8, 0)));
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "السبب",
+            Header = StudioStrings.L("السبب", "Reason"),
             Binding = new Binding(nameof(ScoutRow.Reason)),
             IsReadOnly = true,
+            MinWidth = 160,
             Width = new DataGridLength(1.6, DataGridLengthUnitType.Star),
             ElementStyle = reasonStyle
         });

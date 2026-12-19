@@ -165,8 +165,13 @@ public static class LocalizationScout
     {
         var byId = candidates.ToDictionary(c => c.ClusterId, StringComparer.Ordinal);
         string cleaned = ExtractJsonObject(rawJson);
-        using var doc = JsonDocument.Parse(cleaned);
-        if (!doc.RootElement.TryGetProperty("clusters", out var arr) || arr.ValueKind != JsonValueKind.Array)
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(cleaned, ApiProvider.LenientJson); }
+        catch (JsonException) { throw new InvalidDataException("رد كشّاف الذكاء الاصطناعي لا يحتوي كائن JSON صالحاً."); }
+        using var docScope = doc;
+        if (doc.RootElement.ValueKind != JsonValueKind.Object
+            || !doc.RootElement.TryGetProperty("clusters", out var arr)
+            || arr.ValueKind != JsonValueKind.Array)
             throw new InvalidDataException("رد كشّاف الذكاء الاصطناعي لا يحتوي مصفوفة clusters صالحة.");
 
         var results = new List<ScoutClusterRecommendation>();

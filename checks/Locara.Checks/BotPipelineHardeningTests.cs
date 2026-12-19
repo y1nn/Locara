@@ -205,7 +205,8 @@ public sealed class BotPipelineHardeningTests
         var plan = team.Capture(store.Units(), Options, settings);
         var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var healthy = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var result = await team.Run(plan, Options, null, send: async (req, hard) =>
+        var collector = new ActivityCollector();
+        var result = await team.Run(plan, Options, collector, send: async (req, hard) =>
         {
             if (req.Model == "offline")
             {
@@ -218,6 +219,7 @@ public sealed class BotPipelineHardeningTests
             return await Reply(Read(req).Entries, _ => "جاهز");
         });
         Assert.Equal((1, 1, 0), (result.Completed, result.Saved, result.Unknown));
+        Assert.Contains(collector.Activities, a => a.Stage == "متوقف");
         Assert.Equal("route denied", Assert.Single(team.Notes(plan)).Issue);
         Assert.Contains("route denied", result.PauseReason);
         store.Execute("UPDATE team_runs SET supervisor_error='scout denied', supervisor_inflight=0 WHERE id=$id", ("$id", plan.Id));
@@ -239,6 +241,16 @@ public sealed class BotPipelineHardeningTests
         });
         Assert.Equal(1, result.Saved);
         Assert.Equal("Exit", Assert.Single(team.Notes(plan)).Source);
+    }
+
+    private sealed class ActivityCollector : IProgress<TeamProgress>
+    {
+        public System.Collections.Concurrent.ConcurrentBag<AgentActivity> Activities { get; } = [];
+
+        public void Report(TeamProgress value)
+        {
+            if (value.Activity != null) Activities.Add(value.Activity);
+        }
     }
 
     private sealed class ScoutProgress : IProgress<TeamProgress>

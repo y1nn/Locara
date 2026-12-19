@@ -143,6 +143,7 @@ public sealed partial class TranslationTeam
             tokens += response.Tokens;
             requests++;
             var reviewed = ReadMapPartial<Review>(response.Content, review.WireToReal.Keys, out _);
+            var knownSecrets = CollectSecrets(options, profileMap);
             foreach (var row in reviewRows)
             {
                 var verdict = reviewed.GetValueOrDefault(review.RealToWire[row.Id])
@@ -153,7 +154,7 @@ public sealed partial class TranslationTeam
                     drafts[row.Id] = suggestion;
                     verdict = new Review(true);
                 }
-                verdicts[row.Id] = verdict;
+                verdicts[row.Id] = verdict with { Reason = ProviderErrorSanitizer.SanitizeText(verdict.Reason, knownSecrets) };
             }
         }
 

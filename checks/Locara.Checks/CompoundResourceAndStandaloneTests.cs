@@ -149,6 +149,23 @@ public sealed class CompoundResourceAndStandaloneTests
     }
 
     [Fact]
+    public void StandaloneGameMakerDiagnosticPreservesInput()
+    {
+        using var ws = new TempWorkspace();
+        string path = ws.PathOf("data.win");
+        byte[] original = BuildMinimalDataWin();
+        File.WriteAllBytes(path, original);
+        using var store = ProjectStore.Create(ws.PathOf("project"), "Demo", path);
+        var service = new ProjectService(store);
+        service.Scan();
+        var sample = service.DiagnosticSamples().First();
+        var test = service.BuildDiagnostic(ws.PathOf("probe"), [sample.Id]);
+        var rows = GameMakerDataWinFormat.ExtractFromFile(Path.Combine(test.Package.Directory, "resources", "data.win"));
+        Assert.Contains(rows, r => r.Source == sample.Probe);
+        Assert.Equal(original, File.ReadAllBytes(path));
+    }
+
+    [Fact]
     public void StandaloneDataWinSourceScansPreviewsAndBuildsWithoutDoubledPath()
     {
         using var ws = new TempWorkspace();

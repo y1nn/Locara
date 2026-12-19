@@ -242,6 +242,90 @@ public sealed class ProjectSettings(ProjectStore store)
         store.Set("unity_arabic_contrast", options.ContrastBoost ? "1" : "0");
     }
 
+    public UnrealArabicDisplayOptions ResolveUnrealDisplayOptions()
+    {
+        var options = UnrealArabicDisplayOptions.Parse(
+            store.Get("unreal_arabic_mode"), store.Get("unreal_arabic_ltr_ui_anchor") == "1");
+        if (!HasCurrentUnrealScan) return options;
+
+        options = options with { AutoDetect = store.Get(UnrealDetectionKey) == "1" };
+        var entries = UnrealDisplayGroups.Read(store.Get(UnrealDisplayModesKey));
+        if (entries.Count == 0) return options;
+
+        var activeEntries = store.Query("""
+            SELECT u.id
+            FROM json_each($ids) AS selected
+            CROSS JOIN units AS u ON u.id = selected.value
+            WHERE u.active=1
+            """, row => row.GetString(0), ("$ids", JsonSerializer.Serialize(entries.Keys)))
+            .ToDictionary(id => id, id => entries[id], StringComparer.Ordinal);
+        return activeEntries.Count == 0 ? options : options with { Overrides = new UnrealDisplayGroups(activeEntries) };
+    }
+
+    public void SetUnrealDisplayModes(IEnumerable<string> unitIds, UnrealDisplayMode mode, string? expectedScanVersion = null)
+    {
+        ArgumentNullException.ThrowIfNull(unitIds);
+        if (!Enum.IsDefined(mode))
+            throw new ArgumentOutOfRangeException(nameof(mode));
+        var ids = unitIds.ToHashSet(StringComparer.Ordinal);
+        if (ids.Any(string.IsNullOrWhiteSpace))
+            throw new ArgumentException("Unit IDs must be nonempty.", nameof(unitIds));
+        if (ids.Count == 0) return;
+
+        store.Execute("BEGIN IMMEDIATE");
+        try
+        {
+            if (!HasCurrentUnrealScan)
+                throw new InvalidOperationException("يلزم فحص مصدر Unreal الحالي لتعديل طريقة عرض النصوص.");
+            if ((expectedScanVersion is not null && expectedScanVersion != ScanVersion)
+                || store.CountUnitsByIds(ids) != ids.Count)
+                throw new InvalidOperationException("تغيّرت النصوص النشطة. حدّث المجموعة وحاول مجددًا.");
+
+            string key = UnrealDisplayModesKey;
+            var entries = UnrealDisplayGroups.Read(store.Get(key));
+            foreach (string id in ids)
+            {
+                if (mode == UnrealDisplayMode.Inherit)
+                    entries.Remove(id);
+                else
+                    entries[id] = mode;
+            }
+
+            if (entries.Count == 0)
+                store.Execute("DELETE FROM settings WHERE key=$key", ("$key", key));
+            else
+                store.Set(key, JsonSerializer.Serialize(entries));
+            store.Execute("COMMIT");
+        }
+        catch
+        {
+            store.Execute("ROLLBACK");
+            throw;
+        }
+    }
+
+    private bool HasCurrentUnrealScan =>
+        ScannedEngine == "unreal" && ScannedSource is { Length: > 0 } source && source == Source && SourceScope.Length > 0;
+
+    private string UnrealDisplayModesKey => "unreal_display_modes:" + UnrealDisplayScope;
+    private string UnrealDetectionKey => "unreal_auto_detect:" + UnrealDisplayScope;
+    private string UnrealDisplayScope =>
+        Identity.Hash(JsonSerializer.SerializeToUtf8Bytes(new[] { SourceScope, ScannedPackage }));
+
+    public void SaveUnrealDisplayOptions(UnrealArabicDisplayOptions options)
+    {
+        string detectionKey = HasCurrentUnrealScan ? UnrealDetectionKey : "";
+        if (options.AutoDetect && detectionKey.Length == 0)
+            throw new InvalidOperationException("يلزم فحص مصدر Unreal الحالي لتعديل طريقة عرض النصوص.");
+        store.Execute("""
+            INSERT INTO settings(key,value)
+            SELECT 'unreal_arabic_mode',$mode UNION ALL SELECT 'unreal_arabic_ltr_ui_anchor',$anchor
+            UNION ALL SELECT $key,$enabled WHERE $key<>''
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value
+            """, ("$mode", options.Mode), ("$anchor", options.AnchorUiLeft ? "1" : "0"),
+            ("$key", detectionKey), ("$enabled", options.AutoDetect ? "1" : "0"));
+    }
+
     public string RenpySdk
     {
         get => store.Get("renpy_sdk");

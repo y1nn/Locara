@@ -60,15 +60,21 @@ public sealed partial class ProjectService
         return paths;
     }
 
-    public ScanResult Scan(string? password = null, CancellationToken cancellation = default)
+    public ScanResult Scan(string? password = null, CancellationToken cancellation = default) =>
+        ScanCore(password, cancellation);
+
+    private sealed record ScoutChanges(Dictionary<string, bool> Selection, Dictionary<string, string> Modes,
+        Dictionary<string, ExtractionRule?> Rules, Action Publish);
+
+    private ScanResult ScanCore(string? password, CancellationToken cancellation, ScoutChanges? scout = null)
     {
         string source = settings.Source;
         if (string.IsNullOrWhiteSpace(source)) throw new InvalidOperationException("Choose a source before scanning.");
-        EnsureCatalogSelected();
+        if (scout == null) EnsureCatalogSelected();
         string engine = settings.Engine;
         string scope = settings.SourceScope;
         string scanVersion = settings.ScanVersion;
-        var input = CurrentSource(cancellation);
+        var input = CurrentSource(cancellation, scout == null ? null : settings.ScannedPackage);
         using var resources = Open(input, password, cancellation);
         var profile = Engines.Resolve(engine, resources.Entries.Select(entry => entry.Path).ToList(), input.Path);
         bool rpgDataAtRoot = profile.Name == "rpgmaker" && Engines.RpgDataAtRoot(input.Path);
@@ -82,7 +88,7 @@ public sealed partial class ProjectService
             && settings.ScannedPackage == input.Package && settings.ExtractionRevision == ExtractionRevision;
         var priorAdvisories = (sameSource ? settings.ReadScanAdvisories() : [])
             .ToLookup(item => item.Path, StringComparer.Ordinal);
-        var fileSelection = settings.LoadFileSelection(input.Package);
+        var fileSelection = scout?.Selection ?? settings.LoadFileSelection(input.Package);
         var userEditedPaths = ReadEditedPaths(scope, cancellation);
         bool earlyHasPrimaryPathLocale = resources.Entries.Any(e =>
             !Engines.IsEngineInternalMetadata(e.Path)
@@ -139,11 +145,12 @@ public sealed partial class ProjectService
                 if (format is UnrealStringTableFormat && !input.IsArchive)
                     hash = UnrealStringTableFormat.ComputePairFingerprint(diskPath, hash, cancellation);
                 var oldFile = previous.GetValueOrDefault(path);
-                if (!sameSource || oldFile.Hash != hash || oldFile.Format != format.Name)
+                if (scout?.Rules.ContainsKey(path) == true || !sameSource || oldFile.Hash != hash || oldFile.Format != format.Name)
                 {
                     IReadOnlyList<TextSlot> slots = streamedAccess && provider != null
                         ? provider.ExtractFromDisk(diskPath, input.UnrealAesKey, d => advisories.Add(d), cancellation)
-                        : Formats.Extract(profile, resource.Path, bytes!, format, settings.GetExtractionRule(path), rpgDataAtRoot,
+                        : Formats.Extract(profile, resource.Path, bytes!, format,
+                            scout != null && scout.Rules.TryGetValue(path, out var rule) ? rule : settings.GetExtractionRule(path), rpgDataAtRoot,
                             message => advisories.Add(new(path, message)));
                     if (slots.Select(slot => slot.Locator).Distinct().Count() != slots.Count)
                         throw new InvalidDataException("Ambiguous duplicate text locators.");
@@ -221,8 +228,8 @@ public sealed partial class ProjectService
             diagnostics.Add(new(input.Path, EmptyScanMessage(profile.Name, resources.Entries)));
 
         cancellation.ThrowIfCancellationRequested();
-        fileSelection = settings.LoadFileSelection(input.Package);
-        var fileSelectionModes = settings.LoadFileSelectionModes(input.Package);
+        fileSelection = scout?.Selection ?? settings.LoadFileSelection(input.Package);
+        var fileSelectionModes = scout?.Modes ?? settings.LoadFileSelectionModes(input.Package);
 
         // Compute file & slot text-quality classifications outside the SQLite writer lock so large scans
         // do not block concurrent readers/writers during CPU-intensive classification.
@@ -268,12 +275,14 @@ public sealed partial class ProjectService
             }
         }
 
+        int count;
         store.Execute("BEGIN IMMEDIATE");
         try
         {
             if (settings.Source != source || settings.Engine != engine || settings.SourceScope != scope || settings.ScanVersion != scanVersion)
                 throw new InvalidOperationException("Project settings changed. Scan again.");
 
+            scout?.Publish();
             foreach (string path in previous.Keys.Where(path => !seen.Contains(path)))
             {
                 cancellation.ThrowIfCancellationRequested();
@@ -314,6 +323,25 @@ public sealed partial class ProjectService
             settings.ScannedSource = source;
             settings.ScannedEngine = profile.Name;
             settings.ScannedPackage = input.Package;
+            count = store.Query("SELECT COUNT(*) FROM units WHERE active=1", reader => reader.GetInt32(0))[0];
+            if (seen.Count > 0 && count == 0 && advisories.Count == 0)
+            {
+                int excludedUnits = store.Query("SELECT COUNT(*) FROM units WHERE active=2", reader => reader.GetInt32(0))[0];
+                if (excludedUnits > 0)
+                    advisories.Add(new(input.Path,
+                        $"جميع الملفات المكتشفة ({seen.Count}) مستبعدة حالياً ({excludedUnits:N0} نص). افتح تبويب «الملفات» لمعاينة العينات أو تحديد ما تريد ترجمته."));
+            }
+            if (profile.Name == "renpy" && seen.Count > 0
+                && resources.Entries.Any(entry => Formats.For(entry.Path) is RenpyFormat)
+                && !store.Query("""
+                    SELECT EXISTS(SELECT 1 FROM units JOIN files USING(path)
+                        WHERE units.active=1 AND files.active=1 AND files.format='renpy-template')
+                    """, row => row.GetBoolean(0)).Single())
+            {
+                advisories.Add(new(input.Path,
+                    "لم تُستخرج حوارات من قوالب Ren’Py. إذا كان المدخل ملفات السيناريو الأصلية، ولّد قوالب العربية عبر Generate Translations في SDK المطابق، ثم افحص game/tl/arabic.")
+                { Code = DiagnosticCode.RenpyTemplatesMissing });
+            }
             settings.WriteScanErrors(diagnostics);
             settings.WriteScanAdvisories(advisories);
             settings.ExtractionRevision = ExtractionRevision;
@@ -322,24 +350,6 @@ public sealed partial class ProjectService
         }
         catch { store.Execute("ROLLBACK"); throw; }
 
-        int count = store.Query("SELECT COUNT(*) FROM units WHERE active=1", reader => reader.GetInt32(0))[0];
-        if (seen.Count > 0 && count == 0 && advisories.Count == 0)
-        {
-            int excludedUnits = store.Query("SELECT COUNT(*) FROM units WHERE active=2", reader => reader.GetInt32(0))[0];
-            if (excludedUnits > 0)
-                advisories.Add(new(input.Path,
-                    $"جميع الملفات المكتشفة ({seen.Count}) مستبعدة حالياً ({excludedUnits:N0} نص). افتح تبويب «الملفات» لمعاينة العينات أو تحديد ما تريد ترجمته."));
-        }
-        if (profile.Name == "renpy" && advisories.Count == 0 && seen.Count > 0
-            && resources.Entries.Any(entry => Formats.For(entry.Path) is RenpyFormat)
-            && !store.Query("""
-                SELECT EXISTS(SELECT 1 FROM units JOIN files USING(path)
-                    WHERE units.active=1 AND files.active=1 AND files.format='renpy-template')
-                """, row => row.GetBoolean(0)).Single())
-        {
-            diagnostics.Add(new(input.Path,
-                "لم تُستخرج حوارات من قوالب Ren’Py. إذا كان المدخل ملفات السيناريو الأصلية، ولّد قوالب العربية عبر Generate Translations في SDK المطابق، ثم افحص game/tl/arabic."));
-        }
         diagnostics.AddRange(advisories);
         return new(seen.Count, count, diagnostics, input.Package);
     }
@@ -690,100 +700,118 @@ public sealed partial class ProjectService
         ScoutPlan plan,
         IReadOnlySet<string>? selectedClusterIds = null,
         string? password = null,
-        CancellationToken cancellation = default)
+        CancellationToken cancellation = default) =>
+        ApplyScoutPlan(plan, selectedClusterIds, password, cancellation, null);
+
+    public ScoutApplyResult ApplyScoutPlan(ScoutPlan plan, IReadOnlySet<string>? selectedClusterIds,
+        string? password, CancellationToken cancellation, (string Source, string Package, string Version)? expected)
     {
         var clustersById = plan.AnalyzedClusters.ToDictionary(c => c.ClusterId, StringComparer.Ordinal);
-        string package = settings.ScannedPackage;
+        cancellation.ThrowIfCancellationRequested();
         int appliedClusters = 0, includedFiles = 0, excludedFiles = 0, ruleFiles = 0;
-        bool needsRescan = false;
+        long DataVersion() => store.Query("PRAGMA data_version", row => row.GetInt64(0)).Single();
+        long baseline = DataVersion();
+        var affected = new HashSet<string>(StringComparer.Ordinal);
+        var rules = new Dictionary<string, ExtractionRule?>(StringComparer.Ordinal);
+        string package = settings.ScannedPackage;
+        if (expected is { } scope && scope != (store.Info.Source, package, settings.ScanVersion))
+            throw new InvalidOperationException("Scan changed. Run Scout again.");
+        var saved = settings.LoadFileSelection(package);
+        var modes = settings.LoadFileSelectionModes(package);
 
-        store.Execute("BEGIN IMMEDIATE");
-        try
+        foreach (var rec in plan.Recommendations)
         {
-            var saved = settings.LoadFileSelection(package);
-            var modes = settings.LoadFileSelectionModes(package);
+            cancellation.ThrowIfCancellationRequested();
+            if (selectedClusterIds != null && !selectedClusterIds.Contains(rec.ClusterId))
+                continue;
+            if (!clustersById.TryGetValue(rec.ClusterId, out var cluster))
+                continue;
+            appliedClusters++;
 
-            foreach (var rec in plan.Recommendations)
+            if (rec.Action == "exclude")
             {
-                if (selectedClusterIds != null && !selectedClusterIds.Contains(rec.ClusterId))
-                    continue;
-                if (!clustersById.TryGetValue(rec.ClusterId, out var cluster))
-                    continue;
-                appliedClusters++;
-
-                if (rec.Action == "exclude")
+                foreach (string path in cluster.FilePaths)
                 {
-                    foreach (string path in cluster.FilePaths)
-                    {
-                        saved[path] = false;
-                        modes.Remove(path);
-                        store.Execute("UPDATE units SET active=2 WHERE path=$p AND active=1", ("$p", path));
-                        excludedFiles++;
-                    }
-                }
-                else if (rec.Action == "include_all")
-                {
-                    foreach (string path in cluster.FilePaths)
-                    {
-                        saved[path] = true;
-                        modes.Remove(path);
-                        var existingRule = settings.GetExtractionRule(path);
-                        if (existingRule?.FieldPatterns is { Length: > 0 })
-                        {
-                            var cleared = existingRule with { FieldPatterns = null };
-                            bool empty = cleared.Key == null && cleared.Source == null && cleared.Target == null
-                                && cleared.Sheet == null && (cleared.Fields == null || cleared.Fields.Length == 0);
-                            settings.SetExtractionRuleRaw(path, empty ? "" : JsonSerializer.Serialize(cleared));
-                            store.Execute("UPDATE files SET hash='' WHERE path=$p", ("$p", path));
-                            needsRescan = true;
-                        }
-                        store.Execute("UPDATE units SET active=1 WHERE path=$p AND active=2", ("$p", path));
-                        includedFiles++;
-                    }
-                }
-                else if (rec.Action == "include_fields" && rec.FieldPatterns.Count > 0)
-                {
-                    string[] patterns = rec.FieldPatterns.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                    foreach (string path in cluster.FilePaths)
-                    {
-                        saved[path] = true;
-                        modes.Remove(path);
-                        var existing = settings.GetExtractionRule(path);
-                        var updated = (existing ?? new ExtractionRule()) with { FieldPatterns = patterns };
-                        string serialized = JsonSerializer.Serialize(updated);
-                        if (settings.GetExtractionRuleRaw(path) != serialized)
-                        {
-                            settings.SetExtractionRuleRaw(path, serialized);
-                            store.Execute("UPDATE files SET hash='' WHERE path=$p", ("$p", path));
-                            needsRescan = true;
-                        }
-                        ruleFiles++;
-                        includedFiles++;
-                    }
+                    saved[path] = false;
+                    modes.Remove(path);
+                    affected.Add(path);
+                    excludedFiles++;
                 }
             }
-
-            if (appliedClusters > 0)
+            else if (rec.Action == "include_all")
             {
-                settings.SaveFileSelection(package, saved);
-                settings.SaveFileSelectionModes(package, modes);
-                settings.TouchScanVersion();
+                foreach (string path in cluster.FilePaths)
+                {
+                    saved[path] = true;
+                    modes.Remove(path);
+                    var existingRule = settings.GetExtractionRule(path);
+                    if (existingRule?.FieldPatterns is { Length: > 0 })
+                    {
+                        var cleared = existingRule with { FieldPatterns = null };
+                        bool empty = cleared.Key == null && cleared.Source == null && cleared.Target == null
+                            && cleared.Sheet == null && (cleared.Fields == null || cleared.Fields.Length == 0);
+                        rules[path] = empty ? null : cleared;
+                    }
+                    affected.Add(path);
+                    includedFiles++;
+                }
             }
-            store.Execute("COMMIT");
+            else if (rec.Action == "include_fields" && rec.FieldPatterns.Count > 0)
+            {
+                string[] patterns = rec.FieldPatterns.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                foreach (string path in cluster.FilePaths)
+                {
+                    saved[path] = true;
+                    modes.Remove(path);
+                    var existing = settings.GetExtractionRule(path);
+                    var updated = (existing ?? new ExtractionRule()) with { FieldPatterns = patterns };
+                    string serialized = JsonSerializer.Serialize(updated);
+                    if (settings.GetExtractionRuleRaw(path) != serialized)
+                    {
+                        rules[path] = updated;
+                    }
+                    affected.Add(path);
+                    ruleFiles++;
+                    includedFiles++;
+                }
+            }
         }
-        catch { store.Execute("ROLLBACK"); throw; }
 
+        void Publish()
+        {
+            if (DataVersion() != baseline) throw new InvalidOperationException("Project changed. Run Scout again.");
+            foreach (string path in affected)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                store.Execute("UPDATE units SET active=$state WHERE path=$p AND active IN (1,2)",
+                    ("$state", saved[path] ? 1 : 2), ("$p", path));
+            }
+            foreach (var (path, rule) in rules)
+                settings.SetExtractionRuleRaw(path, rule == null ? "" : JsonSerializer.Serialize(rule));
+            if (appliedClusters == 0) return;
+            settings.SaveFileSelection(package, saved);
+            settings.SaveFileSelectionModes(package, modes);
+            settings.TouchScanVersion();
+        }
+
+        bool rescan = rules.Count > 0 || affected.Any(path => saved[path] && store.Query(
+            "SELECT EXISTS(SELECT 1 FROM files WHERE path=$p AND active=1 AND hash LIKE $lazy || '%')",
+            row => row.GetBoolean(0), ("$p", path), ("$lazy", LazySkippedHashPrefix)).Single());
         int activeUnits;
-        if (needsRescan)
-        {
-            var scan = Scan(password, cancellation);
-            activeUnits = scan.Units;
-        }
+        if (rescan)
+            activeUnits = ScanCore(password, cancellation, new(saved, modes, rules, Publish)).Units;
         else
         {
-            activeUnits = store.Query("SELECT COUNT(*) FROM units WHERE active=1", r => r.GetInt32(0))[0];
+            store.Execute("BEGIN IMMEDIATE");
+            try
+            {
+                Publish();
+                activeUnits = store.Query("SELECT COUNT(*) FROM units WHERE active=1", r => r.GetInt32(0))[0];
+                cancellation.ThrowIfCancellationRequested();
+                store.Execute("COMMIT");
+            }
+            catch { store.Execute("ROLLBACK"); throw; }
         }
-
         return new ScoutApplyResult(appliedClusters, includedFiles, excludedFiles, ruleFiles, activeUnits);
     }
 

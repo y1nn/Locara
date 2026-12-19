@@ -37,12 +37,13 @@ public sealed partial class XUnityTranslationFormat : IFormatHandler
 
     public IReadOnlyList<TextSlot> Extract(byte[] bytes)
     {
-        string text = DecodeUtf8(bytes);
+        var decoded = TextEncodingHelper.DecodeTextWithMetadata(bytes);
         var slots = new List<TextSlot>();
-        string[] lines = SplitLines(text, out _);
+        string[] lines = decoded.Text.Split('\n');
         for (int i = 0; i < lines.Length; i++)
         {
-            if (!TrySplitKeyValue(lines[i], out string rawKey, out string rawVal))
+            string lineContent = lines[i].EndsWith('\r') ? lines[i][..^1] : lines[i];
+            if (!TrySplitKeyValue(lineContent, out string rawKey, out string rawVal))
                 continue;
             if (rawKey.StartsWith("r:", StringComparison.Ordinal)
                 || rawKey.StartsWith("sr:", StringComparison.Ordinal))
@@ -60,16 +61,18 @@ public sealed partial class XUnityTranslationFormat : IFormatHandler
 
     public byte[] Apply(byte[] bytes, IReadOnlyDictionary<string, string> translations)
     {
+        var decoded = TextEncodingHelper.DecodeTextWithMetadata(bytes);
         if (translations.Count == 0) return bytes;
-        string text = DecodeUtf8(bytes);
-        string[] lines = SplitLines(text, out string eol);
+        string[] lines = decoded.Text.Split('\n');
         bool changed = false;
 
         for (int i = 0; i < lines.Length; i++)
         {
             if (!translations.TryGetValue($"line:{i}", out string? translated)) continue;
-            if (!TrySplitKeyValue(lines[i], out string rawKey, out _)) continue;
-            string updatedLine = $"{rawKey}={Escape(translated)}";
+            bool hasCr = lines[i].EndsWith('\r');
+            string lineContent = hasCr ? lines[i][..^1] : lines[i];
+            if (!TrySplitKeyValue(lineContent, out string rawKey, out _)) continue;
+            string updatedLine = $"{rawKey}={Escape(translated)}{(hasCr ? "\r" : "")}";
             if (updatedLine != lines[i])
             {
                 lines[i] = updatedLine;
@@ -78,14 +81,7 @@ public sealed partial class XUnityTranslationFormat : IFormatHandler
         }
 
         if (!changed) return bytes;
-        bool hadBom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
-        string rebuilt = string.Join(eol, lines);
-        byte[] utf8 = Encoding.UTF8.GetBytes(rebuilt);
-        if (!hadBom) return utf8;
-        byte[] withBom = new byte[utf8.Length + 3];
-        withBom[0] = 0xEF; withBom[1] = 0xBB; withBom[2] = 0xBF;
-        Buffer.BlockCopy(utf8, 0, withBom, 3, utf8.Length);
-        return withBom;
+        return TextEncodingHelper.EncodeText(string.Join('\n', lines), decoded.Encoding, decoded.Preamble);
     }
 
     internal static string Escape(string text)
@@ -162,19 +158,6 @@ public sealed partial class XUnityTranslationFormat : IFormatHandler
         return true;
     }
 
-    private static string DecodeUtf8(byte[] bytes)
-    {
-        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
-            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
-        return Encoding.UTF8.GetString(bytes);
-    }
-
-    private static string[] SplitLines(string text, out string eol)
-    {
-        eol = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-        return text.Replace("\r\n", "\n").Split('\n');
-    }
-
     [GeneratedRegex(@"(?:^|/)(?:BepInEx|AutoTranslator)/Translation/[^/]+/Text/[^/]+\.txt$", RegexOptions.IgnoreCase)]
     private static partial Regex XUnityFolderPattern();
 }
@@ -191,9 +174,95 @@ public static class XUnityAutoTranslatorExporter
         ArabicFontChoice fontChoice,
         UnityArabicDisplayOptions displayOptions,
         bool finalOnly,
-        string engineName = "unity")
+        string engineName = "unity", CancellationToken cancellation = default)
     {
-        string dest = Path.GetFullPath(destinationDirectory);
+        cancellation.ThrowIfCancellationRequested();
+        string dest = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destinationDirectory));
+        Identity.RequireNoLinks(dest);
+        string parent = Path.GetDirectoryName(dest) ?? throw new IOException("Choose a dedicated XUnity export folder.");
+        string staging = Path.Combine(parent, ".locara-xunity-" + Guid.NewGuid().ToString("N"));
+        bool existing = Directory.Exists(dest);
+        Directory.CreateDirectory(staging);
+        bool retainRecovery = false;
+        try
+        {
+            string payload = Path.Combine(staging, "package");
+            var result = WritePackage(payload, units, fontChoice, displayOptions, finalOnly, engineName, cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            Identity.RequireNoLinks(dest);
+            if (!existing)
+            {
+                // Studio always chooses a new destination. Publish only the complete tree.
+                Directory.Move(payload, dest);
+            }
+            else
+            {
+                // CLI users can re-export into a populated directory. Preserve unrelated files.
+                var undo = new Stack<Action>();
+                try
+                {
+                    foreach (string source in Directory.GetFiles(payload, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        string relative = Path.GetRelativePath(payload, source);
+                        string target = Path.Combine(dest, relative);
+                        Identity.RequireNoLinks(target);
+                        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                        string expected = PackageInstaller.FileHash(source, cancellation);
+                        bool replace = File.Exists(target);
+                        string backup = Path.Combine(staging, "previous", relative);
+                        if (replace)
+                        {
+                            Directory.CreateDirectory(Path.GetDirectoryName(backup)!);
+                            File.Replace(source, target, backup);
+                        }
+                        else File.Move(source, target);
+                        undo.Push(() =>
+                        {
+                            Identity.RequireNoLinks(target);
+                            if (PackageInstaller.FileHash(target) != expected)
+                                throw new IOException("The XUnity output changed during export.");
+                            if (replace) File.Replace(backup, target, null);
+                            else File.Delete(target);
+                        });
+                    }
+                    cancellation.ThrowIfCancellationRequested();
+                }
+                catch (Exception failure)
+                {
+                    while (undo.TryPop(out var restore))
+                    {
+                        try { restore(); }
+                        catch (Exception) { retainRecovery = true; }
+                    }
+                    if (retainRecovery)
+                        throw new IOException($"تعذّرت استعادة بعض ملفات التصدير. / Partial export. Recovery folder: {staging}", failure);
+                    throw;
+                }
+            }
+            return result with
+            {
+                OutputDirectory = dest,
+                TranslationFile = Path.Combine(dest, Path.GetRelativePath(payload, result.TranslationFile)),
+                ConfigFile = Path.Combine(dest, Path.GetRelativePath(payload, result.ConfigFile))
+            };
+        }
+        finally
+        {
+            if (!retainRecovery && Directory.Exists(staging))
+            {
+                try { Directory.Delete(staging, recursive: true); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    System.Diagnostics.Trace.TraceWarning($"XUnity temporary folder {staging}: {error.Message}");
+                }
+            }
+        }
+    }
+
+    private static XUnityExportResult WritePackage(string dest, IEnumerable<Unit> units, ArabicFontChoice fontChoice,
+        UnityArabicDisplayOptions displayOptions, bool finalOnly, string engineName, CancellationToken cancellation)
+    {
         string textDir = Path.Combine(dest, "BepInEx", "Translation", "ar", "Text");
         string configDir = Path.Combine(dest, "BepInEx", "config");
         string fontDir = Path.Combine(dest, "BepInEx", "Translation", "ar", "Fonts");
@@ -213,6 +282,7 @@ public static class XUnityAutoTranslatorExporter
         int exported = 0;
         foreach (var unit in units)
         {
+            cancellation.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(unit.Source) || string.IsNullOrWhiteSpace(unit.Target))
                 continue;
             if (finalOnly && unit.Status != "approved")
@@ -231,19 +301,20 @@ public static class XUnityAutoTranslatorExporter
             exported++;
         }
 
+        cancellation.ThrowIfCancellationRequested();
         string translationFile = Path.Combine(textDir, "_LocaraTranslations.txt");
-        File.WriteAllText(translationFile, string.Join("\r\n", lines) + "\r\n", new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        WriteAtomicText(translationFile, string.Join("\r\n", lines) + "\r\n", new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true));
 
         string safeFontName = string.IsNullOrWhiteSpace(fontChoice.FontFamilyName)
             ? "LocaraArabic.ttf"
             : Regex.Replace(fontChoice.FontFamilyName, @"[^A-Za-z0-9._-]+", "") + ".ttf";
         string fontPath = Path.Combine(fontDir, safeFontName);
         byte[] fontBytes = ArabicFontCatalog.LoadBytes(fontChoice);
-        File.WriteAllBytes(fontPath, fontBytes);
+        WriteAtomicBytes(fontPath, fontBytes);
         ArabicFontCatalog.WriteLicense(fontDir, fontChoice);
 
-        File.WriteAllBytes(Path.Combine(pluginDir, "Locara.UnityRtlFix.dll"), UnityClassicRtlPlugin.LoadPluginBytes());
-        File.WriteAllBytes(Path.Combine(configDir, "Locara.UnityRtlFix.cfg"), UnityClassicRtlPlugin.BuildDefaultConfigBytes());
+        WriteAtomicBytes(Path.Combine(pluginDir, "Locara.UnityRtlFix.dll"), UnityClassicRtlPlugin.LoadPluginBytes());
+        WriteAtomicBytes(Path.Combine(configDir, "Locara.UnityRtlFix.cfg"), UnityClassicRtlPlugin.BuildDefaultConfigBytes());
 
         string configFile = Path.Combine(configDir, "AutoTranslatorConfig.ini");
         string configContent = """
@@ -282,7 +353,7 @@ public static class XUnityAutoTranslatorExporter
             OverrideFontTextMeshPro=
             FallbackFontTextMeshPro=
             """;
-        File.WriteAllText(configFile, configContent.Replace("\r\n", "\n").Replace("\n", "\r\n") + "\r\n", new UTF8Encoding(false));
+        WriteAtomicText(configFile, configContent.Replace("\r\n", "\n").Replace("\n", "\r\n") + "\r\n", new UTF8Encoding(false, true));
 
         string readmeFile = Path.Combine(dest, "README_XUnity_Arabic.txt");
         string readme = $"""
@@ -301,8 +372,25 @@ public static class XUnityAutoTranslatorExporter
             4. لتعريب النصوص الجديدة التي يلتقطها XUnity أثناء اللعب: افتح ملف
                BepInEx/Translation/ar/Text/_AutoGeneratedTranslations.txt داخل Locara وترجمه مباشرة!
             """;
-        File.WriteAllText(readmeFile, readme, new UTF8Encoding(false));
+        WriteAtomicText(readmeFile, readme, new UTF8Encoding(false, true));
 
         return new XUnityExportResult(dest, translationFile, configFile, exported, displayOptions.ShapeArabic, safeFontName);
+    }
+
+    private static void WriteAtomicText(string path, string content, Encoding encoding) =>
+        WriteAtomicBytes(path, encoding.GetBytes(content));
+
+    private static void WriteAtomicBytes(string path, byte[] data)
+    {
+        string staging = path + ".locara-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllBytes(staging, data);
+            File.Move(staging, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(staging)) File.Delete(staging);
+        }
     }
 }

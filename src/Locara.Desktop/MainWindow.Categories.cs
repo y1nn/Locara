@@ -70,13 +70,13 @@ public partial class MainWindow
     {
         lastCategoryCounts = counts;
         if (CatDialogueCheck != null)
-            CatDialogueCheck.Content = $"القصة والحوارات ({counts.DialogueAndSubtitles:N0})";
+            CatDialogueCheck.Content = $"{L("القصة والحوارات", "Dialogue")} ({counts.DialogueAndSubtitles:N0})";
         if (CatUiCheck != null)
-            CatUiCheck.Content = $"القوائم والإعدادات ({counts.UiAndSettings:N0})";
+            CatUiCheck.Content = $"{L("القوائم والإعدادات", "Menus")} ({counts.UiAndSettings:N0})";
         if (CatLoreCheck != null)
-            CatLoreCheck.Content = $"المهام والعناصر ({counts.LoreQuestsAndItems:N0})";
+            CatLoreCheck.Content = $"{L("المهام والعناصر", "Quests and items")} ({counts.LoreQuestsAndItems:N0})";
         if (CatGeneralCheck != null)
-            CatGeneralCheck.Content = $"نصوص عامة ({counts.GeneralOther:N0})";
+            CatGeneralCheck.Content = $"{L("نصوص عامة", "General")} ({counts.GeneralOther:N0})";
         UpdateCategoryScopeSummary();
         SchedulePreRunCostEstimate();
     }
@@ -93,16 +93,17 @@ public partial class MainWindow
 
         string summary;
         if (TranslationMode?.SelectedValue as string == "editor-scope")
-            summary = "نطاق المحرّر يعتمد فلاتر صفحة المحرّر (البحث، الحالة، وفئة المحرّر)";
+            summary = English ? "Using editor filters" : StudioStrings.L("نطاق المحرّر يعتمد فلاتر صفحة المحرّر (البحث، الحالة، وفئة المحرّر)", "Editor scope uses the search, status and category filters on the editor page.");
         else if (counts.Total == 0)
-            summary = "افحص اللعبة لعرض توزيع الفئات";
+            summary = English ? "Scan for categories" : StudioStrings.L("افحص اللعبة لعرض توزيع الفئات", "Scan the game to see categories");
         else if (selected == ContentCategory.All)
-            summary = $"جميع الفئات مشمولة ({counts.Total:N0} نص)";
+            summary = English ? $"All categories ({counts.Total:N0} lines)" : (StudioStrings.English ? $"All categories selected ({counts.Total:N0} lines)" : $"جميع الفئات مشمولة ({counts.Total:N0} نص)");
         else
-            summary = $"مشمول: {included:N0} من {counts.Total:N0} نص";
+            summary = English ? $"{included:N0} of {counts.Total:N0} lines" : (StudioStrings.English ? $"Included {included:N0} of {counts.Total:N0} lines" : $"مشمول: {included:N0} من {counts.Total:N0} نص");
 
         if (CategoryScopeSummaryText != null)
             CategoryScopeSummaryText.Text = summary;
+        UpdateScopeDisclosure();
         if (ScopeSummary != null)
             ScopeSummary.Text = summary;
     }
@@ -160,10 +161,11 @@ public partial class MainWindow
         {
             using var project = new ProjectStore(path);
             new ProjectSettings(project).SelectedContentCategories = mask;
+            UpdateOverview();
         }
         catch (Exception error)
         {
-            Status.Text = error.Message;
+            Notify(StudioStrings.Error(error), NoticeKind.Error);
         }
     }
 
@@ -185,7 +187,7 @@ public partial class MainWindow
                 try { box.IsChecked = true; }
                 finally { updatingCategoryChecks = false; }
             }
-            Status.Text = "يجب اختيار فئة واحدة على الأقل للتعريب.";
+            Notify(StudioStrings.L("يجب اختيار فئة واحدة على الأقل للتعريب.", "Select at least one translation category."), NoticeKind.Warning);
             UpdateCategoryScopeSummary();
             return;
         }
@@ -207,7 +209,7 @@ public partial class MainWindow
         SchedulePreRunCostEstimate();
         if (Rows?.SelectedItem is Unit selectedRow && InspectorTargetBox?.IsKeyboardFocusWithin != true)
             PopulateEditorInspector(selectedRow);
-        Status.Text = "تم تحديد جميع فئات النصوص للتعريب.";
+        Notify(StudioStrings.L("تم تحديد جميع فئات النصوص للتعريب.", "All text categories selected."));
     }
 
     private void SelectDialogueOnlyCategoriesClick(object sender, RoutedEventArgs e)
@@ -219,7 +221,7 @@ public partial class MainWindow
         SchedulePreRunCostEstimate();
         if (Rows?.SelectedItem is Unit selectedRow && InspectorTargetBox?.IsKeyboardFocusWithin != true)
             PopulateEditorInspector(selectedRow);
-        Status.Text = "تم تحديد فئة «القصة والحوارات» فقط — ستبقى القوائم والإعدادات بالإنجليزية.";
+        Notify(StudioStrings.L("تم تحديد فئة «القصة والحوارات» فقط — ستبقى القوائم والإعدادات بالإنجليزية.", "Only story and dialogue selected. Menus and settings will remain in English."));
     }
 
     private async void ChangeEditorCategoryFilter(object sender, SelectionChangedEventArgs e)

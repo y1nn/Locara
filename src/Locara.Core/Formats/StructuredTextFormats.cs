@@ -1052,27 +1052,177 @@ public sealed class LuaFormat : IFormatHandler
     }
 }
 
+internal readonly record struct DecodedText(
+    string Text,
+    Encoding Encoding,
+    bool HasBom,
+    byte[] Preamble,
+    string NewLine,
+    bool HasTrailingNewLine);
+
 internal static class TextEncodingHelper
 {
+    internal static readonly UTF8Encoding StrictUtf8NoBom =
+        new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    internal static readonly UnicodeEncoding StrictUtf16LeNoBom =
+        new(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: true);
+    internal static readonly UnicodeEncoding StrictUtf16BeNoBom =
+        new(bigEndian: true, byteOrderMark: false, throwOnInvalidBytes: true);
+
+    internal static bool HasUtf32Bom(ReadOnlySpan<byte> bytes) =>
+        bytes.Length >= 4
+        && ((bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0x00 && bytes[3] == 0x00)
+            || (bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0xFE && bytes[3] == 0xFF));
+
+    internal static bool HasUtf8Bom(ReadOnlySpan<byte> bytes) =>
+        bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
+
+    internal static bool HasUtf16LeBom(ReadOnlySpan<byte> bytes) =>
+        bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE && !HasUtf32Bom(bytes);
+
+    internal static bool HasUtf16BeBom(ReadOnlySpan<byte> bytes) =>
+        bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF;
+
+    public static DecodedText DecodeTextWithMetadata(byte[] bytes) =>
+        DecodeTextWithMetadata(bytes.AsSpan());
+
+    public static DecodedText DecodeTextWithMetadata(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length == 0)
+            return new("", StrictUtf8NoBom, false, [], "\n", false);
+
+        if (HasUtf32Bom(bytes))
+            throw new InvalidDataException("الترميز UTF-32 غير مدعوم لإعادة الكتابة الآمنة.");
+
+        if (HasUtf8Bom(bytes))
+        {
+            ReadOnlySpan<byte> payload = bytes[3..];
+            if (payload.IndexOf((byte)0) >= 0)
+                throw new InvalidDataException("الملف يحتوي على بايتات ثنائية (NUL) ولا يمكن فك ترميزه بأمان كـ UTF-8.");
+            string text = DecodeStrict(StrictUtf8NoBom, payload, "UTF-8");
+            return BuildDecoded(text, StrictUtf8NoBom, hasBom: true, [0xEF, 0xBB, 0xBF]);
+        }
+
+        if (HasUtf16LeBom(bytes))
+        {
+            ReadOnlySpan<byte> payload = bytes[2..];
+            if ((payload.Length & 1) != 0)
+                throw new InvalidDataException("ملف UTF-16LE غير مكتمل (عدد البايتات فردي).");
+            string text = DecodeStrict(StrictUtf16LeNoBom, payload, "UTF-16LE");
+            return BuildDecoded(text, StrictUtf16LeNoBom, hasBom: true, [0xFF, 0xFE]);
+        }
+
+        if (HasUtf16BeBom(bytes))
+        {
+            ReadOnlySpan<byte> payload = bytes[2..];
+            if ((payload.Length & 1) != 0)
+                throw new InvalidDataException("ملف UTF-16BE غير مكتمل (عدد البايتات فردي).");
+            string text = DecodeStrict(StrictUtf16BeNoBom, payload, "UTF-16BE");
+            return BuildDecoded(text, StrictUtf16BeNoBom, hasBom: true, [0xFE, 0xFF]);
+        }
+
+        if (bytes.IndexOf((byte)0) >= 0)
+            throw new InvalidDataException("الملف يحتوي على بايتات ثنائية (NUL) أو ترميز غير محدد بعلامة BOM ولا يمكن فك ترميزه بأمان كـ UTF-8.");
+
+        string utf8Text = DecodeStrict(StrictUtf8NoBom, bytes, "UTF-8");
+        return BuildDecoded(utf8Text, StrictUtf8NoBom, hasBom: false, []);
+    }
+
     public static (string Text, Encoding Encoding, byte[] Preamble) DecodeText(byte[] bytes)
     {
-        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
-            return (Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3), new UTF8Encoding(false), [0xEF, 0xBB, 0xBF]);
-        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
-            return (Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2), new UnicodeEncoding(bigEndian: false, byteOrderMark: false), [0xFF, 0xFE]);
-        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
-            return (Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2), new UnicodeEncoding(bigEndian: true, byteOrderMark: false), [0xFE, 0xFF]);
-        return (Encoding.UTF8.GetString(bytes), new UTF8Encoding(false), []);
+        var decoded = DecodeTextWithMetadata(bytes);
+        return (decoded.Text, decoded.Encoding, decoded.Preamble);
+    }
+
+    internal static string DecodeStreamStrict(Stream stream, long maxBytes, string sizeErrorMessage, out long bytesRead)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        if (maxBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
+
+        int initialCapacity = 0;
+        if (stream.CanSeek)
+        {
+            long remaining = Math.Max(0, stream.Length - stream.Position);
+            if (remaining > maxBytes)
+                throw new InvalidDataException(sizeErrorMessage);
+            initialCapacity = (int)Math.Min(remaining, 1024 * 1024);
+        }
+
+        using var buffer = initialCapacity > 0 ? new MemoryStream(initialCapacity) : new MemoryStream();
+        byte[] chunk = System.Buffers.ArrayPool<byte>.Shared.Rent(64 * 1024);
+        bytesRead = 0;
+        try
+        {
+            int read;
+            while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
+            {
+                bytesRead += read;
+                if (bytesRead > maxBytes)
+                    throw new InvalidDataException(sizeErrorMessage);
+                buffer.Write(chunk, 0, read);
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(chunk);
+        }
+
+        ReadOnlySpan<byte> span = buffer.TryGetBuffer(out ArraySegment<byte> segment)
+            ? segment.AsSpan()
+            : buffer.ToArray();
+        return DecodeTextWithMetadata(span).Text;
     }
 
     public static byte[] EncodeText(string text, Encoding encoding, byte[] preamble)
     {
-        byte[] body = encoding.GetBytes(text);
+        byte[] body;
+        try
+        {
+            body = encoding.GetBytes(text);
+        }
+        catch (EncoderFallbackException error)
+        {
+            throw new InvalidDataException("تعذّر ترميز النص بأمان باستخدام الترميز المحدد.", error);
+        }
+
         if (preamble.Length == 0) return body;
         byte[] combined = new byte[preamble.Length + body.Length];
         Buffer.BlockCopy(preamble, 0, combined, 0, preamble.Length);
         Buffer.BlockCopy(body, 0, combined, preamble.Length, body.Length);
         return combined;
+    }
+
+    internal static string DetectNewLine(string text)
+    {
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\r')
+                return i + 1 < text.Length && text[i + 1] == '\n' ? "\r\n" : "\r";
+            if (text[i] == '\n')
+                return "\n";
+        }
+        return "\n";
+    }
+
+    private static string DecodeStrict(Encoding encoding, ReadOnlySpan<byte> bytes, string encodingLabel)
+    {
+        try
+        {
+            return encoding.GetString(bytes);
+        }
+        catch (DecoderFallbackException error)
+        {
+            throw new InvalidDataException($"الملف يحتوي على بايتات {encodingLabel} غير صالحة أو ترميز قديم غير مدعوم.", error);
+        }
+    }
+
+    private static DecodedText BuildDecoded(string text, Encoding encoding, bool hasBom, byte[] preamble)
+    {
+        string newLine = DetectNewLine(text);
+        bool hasTrailingNewLine = text.EndsWith("\r\n", StringComparison.Ordinal)
+            || text.EndsWith('\n')
+            || text.EndsWith('\r');
+        return new DecodedText(text, encoding, hasBom, preamble, newLine, hasTrailingNewLine);
     }
 }
 
@@ -1191,9 +1341,9 @@ public sealed class LocalizationTextFormat : IFormatHandler
 
     private static bool LooksBinary(byte[] bytes)
     {
-        bool hasUtf16Bom = bytes.Length >= 2
-            && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF));
-        if (hasUtf16Bom) return false;
+        if (TextEncodingHelper.HasUtf32Bom(bytes)) return true;
+        if (TextEncodingHelper.HasUtf16LeBom(bytes) || TextEncodingHelper.HasUtf16BeBom(bytes))
+            return false;
         int check = Math.Min(bytes.Length, 4096);
         int badControl = 0;
         for (int i = 0; i < check; i++)

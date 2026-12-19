@@ -1225,7 +1225,8 @@ public sealed class UnrealPakFormat : IFormatHandler
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last", Justification = "Preserves backwards-compatible trailing optional parameters.")]
     internal static (string MountPoint, int Version, ulong PathHashSeed, List<UnrealPakPatchFile> PatchedFiles, string? InjectedFontName, int PatchedFontCount) BuildPatchedLocresEntries(
         string pakPath, IReadOnlyDictionary<string, string> translations, ArabicFontChoice? fontChoice = null,
-        CancellationToken cancellation = default, byte[]? aesKey = null, string? targetLocaleCode = null)
+        CancellationToken cancellation = default, byte[]? aesKey = null, string? targetLocaleCode = null,
+        DisplayGroups? displayGroups = null, DiagnosticSlots? diagnostic = null)
     {
         var info = UnrealPakCodec.ReadIndex(pakPath, cancellation, aesKey);
         var grouped = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
@@ -1297,7 +1298,7 @@ public sealed class UnrealPakFormat : IFormatHandler
         int patchedFonts = 0;
         if (anyArabic && patched.Count > 0)
         {
-            var (fontPatches, fontDisplayName) = BuildArabicFontPatches(pakPath, info, fontChoice, cancellation, aesKey);
+            var (fontPatches, fontDisplayName) = BuildArabicFontPatches(pakPath, info, fontChoice, cancellation, aesKey, displayGroups, diagnostic);
             if (fontPatches.Count > 0)
             {
                 patched.AddRange(fontPatches);
@@ -1323,9 +1324,9 @@ public sealed class UnrealPakFormat : IFormatHandler
 
     private static (List<UnrealPakPatchFile> Patches, string FontDisplayName) BuildArabicFontPatches(
         string pakPath, UnrealPakArchiveInfo info, ArabicFontChoice? fontChoice, CancellationToken cancellation,
-        byte[]? aesKey = null)
+        byte[]? aesKey, DisplayGroups? displayGroups, DiagnosticSlots? diagnostic)
     {
-        var (resolvedChoice, rawFontBytes) = ArabicFontCatalog.ResolveForUnreal(fontChoice);
+        var (resolvedChoice, defaultFontBytes) = ArabicFontCatalog.ResolveForUnreal(fontChoice);
         var candidates = info.Entries
             .Where(e => (!e.IsEncrypted || aesKey != null) && IsPatchableUnrealFont(e.Path))
             .ToList();
@@ -1346,12 +1347,17 @@ public sealed class UnrealPakFormat : IFormatHandler
             catch { }
         }
         bool ue5UfontWrapped = detectedUe5Envelope ?? (info.Version >= 10);
-        byte[] wrappedUfontBytes = ue5UfontWrapped ? WrapUe5Ufont(rawFontBytes) : rawFontBytes;
+        var fonts = new Dictionary<string, byte[]> { [resolvedChoice.Id] = defaultFontBytes };
+        var wrapped = new Dictionary<string, byte[]>();
 
         var patches = new List<UnrealPakPatchFile>(candidates.Count);
         foreach (var entry in candidates)
         {
             cancellation.ThrowIfCancellationRequested();
+            var choice = displayGroups == null ? resolvedChoice : displayGroups.Resolve(entry.Path, resolvedChoice);
+            if (choice == null) continue;
+            if (!fonts.TryGetValue(choice.Id, out byte[]? rawFontBytes))
+                fonts[choice.Id] = rawFontBytes = ArabicFontCatalog.ResolveForUnreal(choice).Bytes;
             bool isUfont = entry.Path.EndsWith(".ufont", StringComparison.OrdinalIgnoreCase);
 
             // For small game fonts, check if the font ALREADY supports Arabic (skip if already Arabic-capable).
@@ -1363,19 +1369,33 @@ public sealed class UnrealPakFormat : IFormatHandler
                     ReadOnlySpan<byte> innerFont = isUfont && IsUe5WrappedUfont(existing)
                         ? existing.AsSpan(4, existing.Length - 8)
                         : existing.AsSpan();
-                    if (ArabicFontCatalog.SupportsLatinAndArabic(innerFont))
+                    if (ArabicFontCatalog.SupportsLatinAndArabic(innerFont) && diagnostic == null
+                        && displayGroups?.Slots.ContainsKey(entry.Path) != true
+                        && displayGroups?.Fonts.ContainsKey(DisplayGroups.ClassifyFont(entry.Path)) != true)
                         continue;
 
+                    if (diagnostic != null) rawFontBytes = diagnostic.Mark(entry.Path);
                     byte[] payload = isUfont
                         ? (IsUe5WrappedUfont(existing) ? WrapUe5Ufont(rawFontBytes, existing.AsSpan(existing.Length - 4)) : rawFontBytes)
                         : rawFontBytes;
                     patches.Add(new UnrealPakPatchFile(entry.Path, payload));
                     continue;
                 }
-                catch { }
+                catch (Exception e) when (diagnostic == null && e is not OperationCanceledException) { }
             }
 
-            patches.Add(new UnrealPakPatchFile(entry.Path, isUfont ? wrappedUfontBytes : rawFontBytes));
+            if (diagnostic != null) rawFontBytes = diagnostic.Mark(entry.Path);
+            if (isUfont && ue5UfontWrapped)
+            {
+                if (diagnostic != null) rawFontBytes = WrapUe5Ufont(rawFontBytes);
+                else
+                {
+                    if (!wrapped.TryGetValue(choice.Id, out var bytes))
+                        wrapped[choice.Id] = bytes = WrapUe5Ufont(rawFontBytes);
+                    rawFontBytes = bytes;
+                }
+            }
+            patches.Add(new UnrealPakPatchFile(entry.Path, rawFontBytes));
         }
         return (patches, resolvedChoice.DisplayName);
     }

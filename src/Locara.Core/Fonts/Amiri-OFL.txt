@@ -1,9 +1,8 @@
-Copyright (c) 2010-2022, Khaled Hosny (khaled@aliftype.com),
-with Reserved Font Name "Amiri".
+Copyright 2010-2022 The Amiri Project Authors (https://github.com/aliftype/amiri).
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
-https://openfontlicense.org
+https://openfontlicense.org/
 
 
 -----------------------------------------------------------

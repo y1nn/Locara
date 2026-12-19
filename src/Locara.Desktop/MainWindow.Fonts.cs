@@ -35,7 +35,8 @@ public partial class MainWindow
                 using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
                 {
                     DataSource = Path.Combine(path, "project.db"),
-                    Mode = SqliteOpenMode.ReadOnly
+                    Mode = SqliteOpenMode.ReadOnly,
+                    Pooling = false
                 }.ToString());
                 connection.Open();
                 using var query = connection.CreateCommand();
@@ -56,12 +57,23 @@ public partial class MainWindow
         }
     }
 
+    private static ArabicFontChoice DisplayFont(ArabicFontChoice font) => English ? font with
+    {
+        DisplayName = font.IsCustom ? Path.GetFileNameWithoutExtension(font.FilePath) ?? font.DisplayName
+            : font.DisplayName.Split(" — ")[0] + (font.Id == ArabicFontCatalog.DefaultFontId ? " (default)" : ""),
+        Category = font.IsCustom ? "Custom" : font.ResourceName != null ? "Built-in" : "Windows"
+    } : font;
+
+    private static string FontStatus(FontCompatibility result) => !English ? result.Summary :
+        !result.IsValidFont ? "Invalid TrueType or OpenType font." :
+        (result.FullyCompatible ? "Compatible" : "Limited support") + $" · {result.PresentationFormsCount}/141 Arabic forms";
+
     private void LoadDisplayFontSelector(string? savedFontId, string? savedUnityWrap = null, string? savedUnityScale = null, string? savedUnityShaping = null, string? savedUnityContrast = null)
     {
         loadingDisplayFont = true;
         try
         {
-            var all = ArabicFontCatalog.All(CustomFontsDir);
+            var all = ArabicFontCatalog.All(CustomFontsDir).Select(DisplayFont).ToList();
             DisplayFontSelector.ItemsSource = all;
             var chosen = ArabicFontCatalog.Resolve(savedFontId, CustomFontsDir);
             DisplayFontSelector.SelectedItem = all.FirstOrDefault(f => f.Id.Equals(chosen.Id, StringComparison.OrdinalIgnoreCase))
@@ -107,10 +119,10 @@ public partial class MainWindow
             var opts = UnityArabicDisplayOptions.Parse(wrap, scale, shape ? "1" : "0", contrast ? "1" : "0");
             using var project = new ProjectStore(projectPath);
             new ProjectSettings(project).SaveUnityDisplayOptions(opts);
-            string contrastLabel = opts.ContrastBoost ? " · تباين معزّز" : "";
-            Status.Text = $"تم حفظ إعدادات العرض العربي لـ Unity (الالتفاف: {opts.WrapLabel} · الحجم: {opts.ScaleLabel}{contrastLabel}).";
+            string contrastLabel = opts.ContrastBoost ? StudioStrings.L(" · تباين معزّز", " · Enhanced contrast") : "";
+            Notify((StudioStrings.English ? $"Saved Unity Arabic display settings (wrap {opts.WrapMode} · size {opts.ScaleLabel}{contrastLabel})." : $"تم حفظ إعدادات العرض العربي لـ Unity (الالتفاف: {opts.WrapLabel} · الحجم: {opts.ScaleLabel}{contrastLabel})."), NoticeKind.Success);
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     private void SelectDisplayFont(object sender, SelectionChangedEventArgs e)
@@ -122,17 +134,17 @@ public partial class MainWindow
         {
             using var project = new ProjectStore(projectPath);
             new ProjectSettings(project).DisplayFont = chosen.Id;
-            Status.Text = $"تم اختيار الخط «{chosen.DisplayName}» — سيُطبّق تلقائياً عند التجربة أو بناء الحزمة.";
+            Notify((StudioStrings.English ? $"Selected {chosen.DisplayName}. The font will apply to trials and builds." : $"تم اختيار الخط «{chosen.DisplayName}» — سيُطبّق تلقائياً عند التجربة أو بناء الحزمة."));
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     private void AddCustomFont(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFileDialog
         {
-            Title = "اختر ملف خط عربي (.ttf أو .otf)",
-            Filter = "ملفات الخطوط (*.ttf;*.otf)|*.ttf;*.otf"
+            Title = StudioStrings.L("اختر ملف خط عربي (.ttf أو .otf)", "Select an Arabic font (.ttf or .otf)"),
+            Filter = StudioStrings.L("ملفات الخطوط (*.ttf;*.otf)|*.ttf;*.otf", "Fonts (*.ttf;*.otf)|*.ttf;*.otf")
         };
         if (dialog.ShowDialog(this) != true) return;
 
@@ -142,13 +154,13 @@ public partial class MainWindow
             var compat = ArabicFontCatalog.Inspect(bytes);
             if (!compat.IsValidFont)
             {
-                MessageBox.Show(this, compat.Summary, "ملف خط غير صالح", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, FontStatus(compat), StudioStrings.L("ملف خط غير صالح", "Invalid font file"), MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
             if (!compat.FullyCompatible)
             {
-                string warning = compat.Summary + "\n\nهل تريد إضافته على أي حال؟ (يفضّل اختيار خط يدعم 115+ شكلاً عربياً حتى لا تختفي أي حروف داخل اللعبة.)";
-                if (MessageBox.Show(this, warning, "فحص توافق الخط العربي", MessageBoxButton.YesNo,
+                string warning = FontStatus(compat) + StudioStrings.L("\n\nهل تريد إضافته على أي حال؟ (يفضّل اختيار خط يدعم 115+ شكلاً عربياً حتى لا تختفي أي حروف داخل اللعبة.)", "\n\nAdd it anyway? A font with full Arabic coverage is recommended.");
+                if (MessageBox.Show(this, warning, StudioStrings.L("فحص توافق الخط العربي", "Arabic font compatibility"), MessageBoxButton.YesNo,
                     MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                     return;
             }
@@ -165,11 +177,11 @@ public partial class MainWindow
                 new ProjectSettings(project).DisplayFont = newId;
             }
             LoadDisplayFontSelector(newId);
-            Status.Text = $"أُضيف الخط الخاص «{Path.GetFileNameWithoutExtension(fileName)}» وحُفظ لمشاريعك.";
+            Notify((StudioStrings.English ? $"Added {Path.GetFileNameWithoutExtension(fileName)} to your project fonts." : $"أُضيف الخط الخاص «{Path.GetFileNameWithoutExtension(fileName)}» وحُفظ لمشاريعك."), NoticeKind.Success);
         }
         catch (Exception error)
         {
-            Status.Text = "تعذّرت إضافة الخط. " + error.Message;
+            Notify(StudioStrings.L("تعذّرت إضافة الخط. ", "Cannot add font. ") + StudioStrings.Error(error), NoticeKind.Error);
         }
     }
 
@@ -177,8 +189,8 @@ public partial class MainWindow
     {
         if (DisplayFontSelector.SelectedItem is not ArabicFontChoice { IsCustom: true } chosen || string.IsNullOrEmpty(chosen.FilePath))
             return;
-        if (MessageBox.Show(this, $"هل تريد حذف الخط الخاص «{chosen.DisplayName}» من مكتبتك؟",
-            "حذف خط خاص", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+        if (MessageBox.Show(this, (StudioStrings.English ? $"Remove {chosen.DisplayName} from your font library?" : $"هل تريد حذف الخط الخاص «{chosen.DisplayName}» من مكتبتك؟"),
+            StudioStrings.L("حذف خط خاص", "Delete custom font"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
         try
         {
@@ -189,9 +201,9 @@ public partial class MainWindow
                 new ProjectSettings(project).DisplayFont = ArabicFontCatalog.DefaultFontId;
             }
             LoadDisplayFontSelector(ArabicFontCatalog.DefaultFontId);
-            Status.Text = "حُذف الخط الخاص وأُعيد الخط الافتراضي.";
+            Notify(StudioStrings.L("حُذف الخط الخاص وأُعيد الخط الافتراضي.", "Deleted custom font and restored the default."));
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     private void UpdateFontPreview(ArabicFontChoice choice)
@@ -201,31 +213,35 @@ public partial class MainWindow
         {
             byte[] bytes = ArabicFontCatalog.LoadBytes(choice);
             var compat = ArabicFontCatalog.Inspect(bytes);
-            FontCompatibilityStatus.Text = $"[{choice.Category}]  {compat.Summary}";
+            FontCompatibilityStatus.Text = $"[{choice.Category}]  {FontStatus(compat)}";
             FontCompatibilityStatus.SetResourceReference(TextBlock.ForegroundProperty, compat.FullyCompatible ? "SuccessFg" : "WarningFg");
 
-            string? previewPath = choice.FilePath;
-            if (string.IsNullOrEmpty(previewPath))
-            {
-                Directory.CreateDirectory(FontPreviewCacheDir);
-                string safeName = choice.Id.Replace(':', '_') + ".ttf";
-                previewPath = Path.Combine(FontPreviewCacheDir, safeName);
-                if (!File.Exists(previewPath) || new FileInfo(previewPath).Length != bytes.Length)
-                    File.WriteAllBytes(previewPath, bytes);
-            }
+            string previewPath = FontPreviewCacheHelper.ResolveIsolatedCachePath(FontPreviewCacheDir, bytes, choice.FilePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(previewPath)!);
+            if (!File.Exists(previewPath) || new FileInfo(previewPath).Length != bytes.Length)
+                File.WriteAllBytes(previewPath, bytes);
 
             FontFamily? family = TryLoadWpfFontFamily(previewPath, choice.FontFamilyName);
             if (family != null)
             {
+                var typeface = family.FamilyTypefaces.FirstOrDefault();
+                FontWeight weight = typeface?.Weight ?? FontWeights.Normal;
+                FontStyle style = typeface?.Style ?? FontStyles.Normal;
                 FontPreviewTitle.FontFamily = family;
+                FontPreviewTitle.FontWeight = weight;
+                FontPreviewTitle.FontStyle = style;
                 FontPreviewBody.FontFamily = family;
+                FontPreviewBody.FontWeight = weight;
+                FontPreviewBody.FontStyle = style;
                 FontPreviewMenu.FontFamily = family;
+                FontPreviewMenu.FontWeight = weight;
+                FontPreviewMenu.FontStyle = style;
                 activePreviewFontFamily = family;
             }
         }
         catch (Exception error)
         {
-            FontCompatibilityStatus.Text = "تعذّرت معاينة الخط: " + error.Message;
+            FontCompatibilityStatus.Text = StudioStrings.L("تعذّرت معاينة الخط: ", "Cannot preview font. ") + StudioStrings.Error(error);
             FontCompatibilityStatus.SetResourceReference(TextBlock.ForegroundProperty, "DangerFg");
         }
         RefreshEditorLivePreview();
@@ -238,8 +254,9 @@ public partial class MainWindow
             string? dir = Path.GetDirectoryName(fontFilePath);
             if (!string.IsNullOrEmpty(dir))
             {
-                var uri = new Uri(fontFilePath, UriKind.Absolute);
-                var families = Fonts.GetFontFamilies(uri);
+                string normalizedDir = dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                var dirUri = new Uri(normalizedDir, UriKind.Absolute);
+                var families = Fonts.GetFontFamilies(dirUri);
                 var first = families.FirstOrDefault();
                 if (first != null) return first;
             }

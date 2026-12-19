@@ -293,6 +293,22 @@ public sealed class BotPreviewAndNotesTests
         Assert.Equal(0, team.CarryForwardNotes(plan, extra));
     }
 
+    [Theory]
+    [InlineData("review", true)]
+    [InlineData("verify", true)]
+    [InlineData("translate", false)]
+    public async Task ResumeDetectsPersistedReviewerStagesBeforePreparingRun(string stage, bool required)
+    {
+        using var workspace = new TempWorkspace();
+        using var store = CreateProject(workspace, "Start a new game");
+        var plan = await PauseTeam(new TranslationTeam(store), store);
+        store.Execute("UPDATE team_batches SET stage=$stage WHERE run_id=$id", ("$stage", stage), ("$id", plan.Id));
+        using var view = ProjectStore.OpenReadOnly(store.DirectoryPath);
+        var team = new TranslationTeam(view);
+        Assert.Equal(required, team.RequiresSavedReviewer(plan));
+        Assert.Equal(plan.Id, team.Latest?.Id);
+    }
+
     private static ProjectStore CreateProject(TempWorkspace workspace, params string[] lines)
     {
         string path = workspace.PathOf("strings.json");

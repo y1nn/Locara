@@ -130,7 +130,30 @@ public sealed class SmartDiscoveryTests
         Assert.Equal(530, ledger.Sum(e => e.TotalTokens));
 
         // Apply plan -> extracts ONLY title & summary across all 3 quest files (6 units total), zero technical IDs!
+        string version = new ProjectSettings(store).ScanVersion;
+        var before = store.Units().Select(row => row.Id).ToArray();
+        Assert.Throws<OperationCanceledException>(() => service.ApplyScoutPlan(plan,
+            new HashSet<string> { worldCluster.ClusterId }, cancellation: new CancellationToken(canceled: true)));
+        Assert.Throws<InvalidOperationException>(() => service.ApplyScoutPlan(plan, null, null, CancellationToken.None,
+            (store.Info.Source, new ProjectSettings(store).ScannedPackage, "obsolete")));
+        Assert.Equal(version, new ProjectSettings(store).ScanVersion);
+        Assert.Equal(before, store.Units().Select(row => row.Id));
+
+        // Fail late in the dependent scan. Its field rules and selection must roll back too.
+        store.Execute("CREATE TEMP TRIGGER fail_scan BEFORE INSERT ON settings WHEN NEW.key='scanned_source' BEGIN SELECT RAISE(ABORT,'scan failed'); END;");
+        var failure = Assert.Throws<Microsoft.Data.Sqlite.SqliteException>(() => service.ApplyScoutPlan(plan));
+        Assert.Contains("scan failed", failure.Message);
+        store.Execute("DROP TRIGGER fail_scan");
+        Assert.Equal(version, new ProjectSettings(store).ScanVersion);
+        Assert.Equal(before, store.Units().Select(row => row.Id));
+
+        // An archive appearing after analysis must not change this loose-file scan's package.
+        string archive = Path.Combine(game, StarTruckerCatalog.LanguageArchive);
+        Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
+        new ZipContainer().Write(archive, [new Resource("strings.xml",
+            "<data><string id='STR_NEWGAME'>New Game</string></data>"u8.ToArray())], null, default);
         var applied = service.ApplyScoutPlan(plan);
+        Assert.Equal("", new ProjectSettings(store).ScannedPackage);
         Assert.Equal(2, applied.AppliedClusters);
         Assert.Equal(3, applied.ConfiguredRuleFiles);
         Assert.Equal(6, applied.ActiveUnitsAfterScan);

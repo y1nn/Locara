@@ -33,11 +33,14 @@ if(args.Length==0||args[0] is "help" or "--help")
         export-xunity <project-folder> <output-folder> [--final]
         install <project-folder> <output-folder> <game-copy-folder>
         restore <project-folder> <installation-receipt-folder> [--destination <game-copy-folder>]
+          Legacy receipts require --destination and both original package manifests.
         estimate <project-folder> [--all-categories]
         translate <project-folder> <gemini|anthropic|deepseek|openai-compatible|azure> <model> [base-url] [--all-categories]
         acknowledge <project-folder>
         glossary <project-folder> <source-term> <target-term>
-        Use LOCARA_API_KEY, LOCARA_ZIP_PASSWORD and LOCARA_REGION for session credentials.
+        To use LOCARA_API_KEY, set LOCARA_API_PROVIDER and LOCARA_API_ORIGIN
+        (scheme, host and optional port) to the trusted destination for scout and translate.
+        Leave LOCARA_API_KEY unset for keyless servers. Use LOCARA_ZIP_PASSWORD and LOCARA_REGION as needed.
         Translate limits default to 50,000 source characters / 100 requests. Configure
         LOCARA_MAX_CHARACTERS and LOCARA_MAX_REQUESTS to set explicit limits.
         """);return;
@@ -125,9 +128,7 @@ try
             string[] positional = args.Skip(2).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
             if (positional.Length < 2) throw new ArgumentException("scout <project-folder> <provider> <model> [base-url] [--apply]");
             bool applyScout = args.Contains("--apply");
-            string apiKey = Environment.GetEnvironmentVariable("LOCARA_API_KEY") ?? "";
-            string? baseUrl = positional.ElementAtOrDefault(2);
-            var scoutOpts = new ProviderOptions(positional[0], positional[1], apiKey, baseUrl, Environment.GetEnvironmentVariable("LOCARA_REGION"));
+            var scoutOpts = SessionProvider(positional);
             var scoutPlan = await LocalizationScout.AnalyzeAsync(project, scoutOpts, stop.Token);
             if (applyScout && scoutPlan.Recommendations.Count > 0)
             {
@@ -180,10 +181,11 @@ try
             if (positional.Length < 2 || positional.Length > 3)
                 throw new ArgumentException("Provider and model required.");
             await new TranslationRunner(project).Run(
-                new(positional[0], positional[1], Environment.GetEnvironmentVariable("LOCARA_API_KEY") ?? "",
-                    positional.ElementAtOrDefault(2), Environment.GetEnvironmentVariable("LOCARA_REGION"),
-                    MaxCharacters: int.Parse(Environment.GetEnvironmentVariable("LOCARA_MAX_CHARACTERS") ?? "50000"),
-                    MaxRequests: int.Parse(Environment.GetEnvironmentVariable("LOCARA_MAX_REQUESTS") ?? "100")),
+                SessionProvider(positional) with
+                {
+                    MaxCharacters = int.Parse(Environment.GetEnvironmentVariable("LOCARA_MAX_CHARACTERS") ?? "50000"),
+                    MaxRequests = int.Parse(Environment.GetEnvironmentVariable("LOCARA_MAX_REQUESTS") ?? "100")
+                },
                 new Progress<TranslationProgress>(p => Console.WriteLine($"{p.Completed}/{p.Total} {p.Message}")),
                 stop.Token,
                 includeExcludedCategories: includeExcluded);
@@ -197,8 +199,15 @@ try
         default:throw new ArgumentException("Unknown command. Use --help.");
     }
 }
-catch(OperationCanceledException){Console.Error.WriteLine("Cancelled. Saved work is retained.");Environment.ExitCode=2;}
-catch(Exception ex){Console.Error.WriteLine(ex.Message);Environment.ExitCode=1;}
+catch(OperationCanceledException) when (stop.IsCancellationRequested){Console.Error.WriteLine("Cancelled. Saved work is retained.");Environment.ExitCode=2;}
+catch(Exception ex){Console.Error.WriteLine(ProviderErrorSanitizer.SanitizeUserFacing(ex));Environment.ExitCode=1;}
+
+static ProviderOptions SessionProvider(string[] args) =>
+    ProviderCredentialScope.FromSession(
+        new(args[0], args[1], "", args.ElementAtOrDefault(2), Environment.GetEnvironmentVariable("LOCARA_REGION")),
+        Environment.GetEnvironmentVariable("LOCARA_API_KEY"),
+        Environment.GetEnvironmentVariable("LOCARA_API_PROVIDER"),
+        Environment.GetEnvironmentVariable("LOCARA_API_ORIGIN"));
 
 // Check the complete shape before opening a project or changing its settings.
 static void ValidateArguments(string[] args)

@@ -44,35 +44,35 @@ internal static class ThemeManager
         {
             if (dark)
             {
-                SetBrush(res, "BgCanvas", "#171820");
-                SetBrush(res, "BgSidebar", "#13141B");
-                SetBrush(res, "BgSurface", "#20212B");
-                SetBrush(res, "BgSubtle", "#23242F");
-                SetBrush(res, "BgElevated", "#2B2C39");
-                SetBrush(res, "BgHover", "#383948");
-                SetBrush(res, "NavActiveBg", "#2E3040");
-                SetBrush(res, "NavHoverBg", "#292A35");
-                SetBrush(res, "MenuBg", "#252633");
-                SetBrush(res, "MenuBorder", "#484756");
-                SetBrush(res, "MenuHoverBg", "#333546");
-                SetBrush(res, "MenuSelectedBg", "#413138");
-                SetBrush(res, "BgInput", "#191A23");
-                SetBrush(res, "BorderSubtle", "#363640");
-                SetBrush(res, "CardBorder", "#363640");
-                SetBrush(res, "BorderStrong", "#494855");
-                SetBrush(res, "TextPrimary", "#F7F3ED");
-                SetBrush(res, "Ink", "#F7F3ED");
-                SetBrush(res, "TextSecondary", "#C0BAC5");
-                SetBrush(res, "TextMuted", "#A29BA8");
+                SetBrush(res, "BgCanvas", "#101520");
+                SetBrush(res, "BgSidebar", "#121927");
+                SetBrush(res, "BgSurface", "#192233");
+                SetBrush(res, "BgSubtle", "#202C3E");
+                SetBrush(res, "BgElevated", "#253349");
+                SetBrush(res, "BgHover", "#33465E");
+                SetBrush(res, "NavActiveBg", "#203F47");
+                SetBrush(res, "NavHoverBg", "#253349");
+                SetBrush(res, "MenuBg", "#1C2739");
+                SetBrush(res, "MenuBorder", "#43556D");
+                SetBrush(res, "MenuHoverBg", "#2F4259");
+                SetBrush(res, "MenuSelectedBg", "#204147");
+                SetBrush(res, "BgInput", "#111B2B");
+                SetBrush(res, "BorderSubtle", "#324158");
+                SetBrush(res, "CardBorder", "#324158");
+                SetBrush(res, "BorderStrong", "#586B85");
+                SetBrush(res, "TextPrimary", "#F1F6FC");
+                SetBrush(res, "Ink", "#F1F6FC");
+                SetBrush(res, "TextSecondary", "#C2CEDF");
+                SetBrush(res, "TextMuted", "#A5B5CA");
 
-                SetBrush(res, "Accent", "#F3B58F");
-                SetBrush(res, "AccentHover", "#FFCAA7");
-                SetBrush(res, "AccentSoft", "#403035");
-                SetBrush(res, "AccentIndicator", "#F5BA95");
-                SetBrush(res, "OnAccent", "#2D1E21");
+                SetBrush(res, "Accent", "#64E1CB");
+                SetBrush(res, "AccentHover", "#91F1DD");
+                SetBrush(res, "AccentSoft", "#183C43");
+                SetBrush(res, "AccentIndicator", "#76E7D6");
+                SetBrush(res, "OnAccent", "#062D2F");
 
                 SetBrush(res, "SuccessFg", "#99D8BB");
-                SetBrush(res, "SuccessBg", "#263A33");
+                SetBrush(res, "SuccessBg", "#1A3D38");
                 SetBrush(res, "WarningFg", "#E9C47D");
                 SetBrush(res, "WarningBg", "#3B3428");
                 SetBrush(res, "Danger", "#BA4B56");
@@ -80,41 +80,41 @@ internal static class ThemeManager
                 SetBrush(res, "DangerBg", "#402A31");
                 SetBrush(res, "InfoFg", "#ADBAF5");
                 SetBrush(res, "InfoBg", "#2D3247");
-                SetBrush(res, "FocusRing", "#C9B5FF");
+                SetBrush(res, "FocusRing", "#9FCFFF");
                 SetBrush(res, "HudBg", "#111218");
                 SetBrush(res, "HudBorder", "#343542");
-                SetBrush(res, "HudText", "#F7F3ED");
+                SetBrush(res, "HudText", "#F1F6FC");
                 SetBrush(res, "HudTitle", "#F6C86E");
                 SetBrush(res, "HudSubtle", "#AEA8B5");
             }
             else
             {
-                SetBrush(res, "BgCanvas", "#F4F0E9");
-                SetBrush(res, "BgSidebar", "#EFEAE2");
-                SetBrush(res, "BgSurface", "#FFFDF9");
-                SetBrush(res, "BgSubtle", "#F6F2EE");
-                SetBrush(res, "BgElevated", "#EBE5E1");
-                SetBrush(res, "BgHover", "#E3DBD6");
-                SetBrush(res, "NavActiveBg", "#FFFDF9");
-                SetBrush(res, "NavHoverBg", "#EFEAE5");
-                SetBrush(res, "MenuBg", "#FFFDF9");
-                SetBrush(res, "MenuBorder", "#CFC5BE");
-                SetBrush(res, "MenuHoverBg", "#F3ECE6");
-                SetBrush(res, "MenuSelectedBg", "#F6E2D5");
-                SetBrush(res, "BgInput", "#FFFEF9");
-                SetBrush(res, "BorderSubtle", "#DAD3CF");
-                SetBrush(res, "CardBorder", "#DAD3CF");
-                SetBrush(res, "BorderStrong", "#BDB2B1");
-                SetBrush(res, "TextPrimary", "#2B252E");
-                SetBrush(res, "Ink", "#2B252E");
-                SetBrush(res, "TextSecondary", "#584F5A");
-                SetBrush(res, "TextMuted", "#6D6371");
+                SetBrush(res, "BgCanvas", "#F2F6FB");
+                SetBrush(res, "BgSidebar", "#E9F1F8");
+                SetBrush(res, "BgSurface", "#FFFFFF");
+                SetBrush(res, "BgSubtle", "#F1F6FA");
+                SetBrush(res, "BgElevated", "#E6EDF5");
+                SetBrush(res, "BgHover", "#DAE6F0");
+                SetBrush(res, "NavActiveBg", "#FFFFFF");
+                SetBrush(res, "NavHoverBg", "#E4EEF6");
+                SetBrush(res, "MenuBg", "#FFFFFF");
+                SetBrush(res, "MenuBorder", "#C3CFDD");
+                SetBrush(res, "MenuHoverBg", "#E8F2FA");
+                SetBrush(res, "MenuSelectedBg", "#CDEFE9");
+                SetBrush(res, "BgInput", "#FBFDFF");
+                SetBrush(res, "BorderSubtle", "#D2DFE9");
+                SetBrush(res, "CardBorder", "#D2DFE9");
+                SetBrush(res, "BorderStrong", "#95A9BC");
+                SetBrush(res, "TextPrimary", "#16253A");
+                SetBrush(res, "Ink", "#16253A");
+                SetBrush(res, "TextSecondary", "#445672");
+                SetBrush(res, "TextMuted", "#556783");
 
-                SetBrush(res, "Accent", "#974A35");
-                SetBrush(res, "AccentHover", "#7B3627");
-                SetBrush(res, "AccentSoft", "#F4DED1");
-                SetBrush(res, "AccentIndicator", "#8C402D");
-                SetBrush(res, "OnAccent", "#FFFAF4");
+                SetBrush(res, "Accent", "#006E65");
+                SetBrush(res, "AccentHover", "#00554E");
+                SetBrush(res, "AccentSoft", "#D7F4EE");
+                SetBrush(res, "AccentIndicator", "#006D64");
+                SetBrush(res, "OnAccent", "#FFFFFF");
 
                 SetBrush(res, "SuccessFg", "#326B50");
                 SetBrush(res, "SuccessBg", "#DEEEE3");
@@ -125,12 +125,12 @@ internal static class ThemeManager
                 SetBrush(res, "DangerBg", "#F7DEDD");
                 SetBrush(res, "InfoFg", "#465D9B");
                 SetBrush(res, "InfoBg", "#E2E6F5");
-                SetBrush(res, "FocusRing", "#563B88");
-                SetBrush(res, "HudBg", "#171820");
+                SetBrush(res, "FocusRing", "#1B5AA6");
+                SetBrush(res, "HudBg", "#101520");
                 SetBrush(res, "HudBorder", "#3A3A47");
-                SetBrush(res, "HudText", "#F7F3ED");
+                SetBrush(res, "HudText", "#F1F6FC");
                 SetBrush(res, "HudTitle", "#F6C86E");
-                SetBrush(res, "HudSubtle", "#C0BAC5");
+                SetBrush(res, "HudSubtle", "#C2CEDF");
             }
 
             // Override SystemColors inside App resources so native popups/menus never render white-on-white
@@ -240,9 +240,9 @@ internal static class ThemeManager
             int useDark = dark ? 1 : 0;
             _ = DwmSetWindowAttribute(hwnd, 20, ref useDark, sizeof(int));
 
-            int captionColor = ToColorRef(dark ? "#13141B" : "#EFEAE2");
-            int textColor = ToColorRef(dark ? "#F7F3ED" : "#2B252E");
-            int borderColor = ToColorRef(dark ? "#363640" : "#DAD3CF");
+            int captionColor = ToColorRef(dark ? "#121927" : "#E9F1F8");
+            int textColor = ToColorRef(dark ? "#F1F6FC" : "#16253A");
+            int borderColor = ToColorRef(dark ? "#324158" : "#D2DFE9");
             _ = DwmSetWindowAttribute(hwnd, 35, ref captionColor, sizeof(int));
             _ = DwmSetWindowAttribute(hwnd, 36, ref textColor, sizeof(int));
             _ = DwmSetWindowAttribute(hwnd, 34, ref borderColor, sizeof(int));

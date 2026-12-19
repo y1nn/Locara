@@ -111,6 +111,7 @@ public partial class MainWindow
         bool compact = width < 1240;
         bool narrow = width < 1080;
         bool minimum = width < 990;
+        StudioModeLabel.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
         SettingsLabel.Visibility = ThemeToggleText.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         BrandLabel.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
         EngineBadge.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
@@ -125,7 +126,7 @@ public partial class MainWindow
     }
 
     private void UpdateAtlasBadge(string tag) =>
-        UpdateAvailableBadgeText.Text = AtlasHeader.ActualWidth < 1240 ? tag : $"تحديث متاح · {tag}";
+        UpdateAvailableBadgeText.Text = AtlasHeader.ActualWidth < 1240 ? tag : (StudioStrings.English ? $"Update available · {tag}" : $"تحديث متاح · {tag}");
 
     private void ApprovalProgressChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
@@ -168,25 +169,6 @@ public partial class MainWindow
         return false;
     }
 
-    private void AtlasHeroSizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        double width = e.NewSize.Width, height = e.NewSize.Height;
-        double radius = Math.Min(13, Math.Min(width / 2, height));
-        var clip = new StreamGeometry();
-        using (var path = clip.Open())
-        {
-            path.BeginFigure(new Point(0, height), true, true);
-            path.LineTo(new Point(0, radius), true, false);
-            var arc = new Size(radius, radius);
-            path.ArcTo(new Point(radius, 0), arc, 0, false, SweepDirection.Clockwise, true, false);
-            path.LineTo(new Point(width - radius, 0), true, false);
-            path.ArcTo(new Point(width, radius), arc, 0, false, SweepDirection.Clockwise, true, false);
-            path.LineTo(new Point(width, height), true, false);
-        }
-        clip.Freeze();
-        ((UIElement)sender).Clip = clip;
-    }
-
     private void ToggleWritingFocus(object sender, RoutedEventArgs e)
     {
         bool focused = FocusWriting.IsChecked == true;
@@ -221,9 +203,9 @@ public sealed class StageStatusConverter : IValueConverter
     {
         if (value is not string tag) return "";
         if (tag.Contains('!')) return "Warning";
-        if (tag.Contains("نشط")) return "Active";
-        if (tag.Contains("استئناف")) return "Resume";
-        if (tag.Contains("مثبّت") || tag.Contains('✓')) return "Success";
+        if (tag.Contains(StudioStrings.L("نشط", "Active"))) return "Active";
+        if (tag.Contains(StudioStrings.L("استئناف", "Resume"))) return "Resume";
+        if (tag.Contains(StudioStrings.L("مثبّت", "Installed")) || tag.Contains('✓')) return "Success";
         return "";
     }
 

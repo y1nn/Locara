@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <EmbeddedResource Include="Translation/validate.py" LogicalName="Locara.validate.py" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
     <PackageReference Include="SharpZipLib" Version="1.4.2" />
@@ -18,8 +19,14 @@
                       UndefineProperties="RuntimeIdentifier;SelfContained;PublishSingleFile" />
   </ItemGroup>
   <Target Name="EmbedUnityRtlFixPlugin" BeforeTargets="SplitResourcesByCulture" DependsOnTargets="ResolveProjectReferences">
+    <MSBuild Projects="../Locara.UnityRtlFix/Locara.UnityRtlFix.csproj"
+             Targets="GetTargetPath"
+             Properties="Configuration=$(Configuration)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile">
+      <Output TaskParameter="TargetOutputs" ItemName="_UnityRtlFixPluginAssembly" />
+    </MSBuild>
     <ItemGroup>
-      <EmbeddedResource Include="$(MSBuildThisFileDirectory)..\Locara.UnityRtlFix\bin\$(Configuration)\netstandard2.0\Locara.UnityRtlFix.dll"
+      <EmbeddedResource Include="@(_UnityRtlFixPluginAssembly)"
                         LogicalName="Locara.UnityRtlFix.dll" />
     </ItemGroup>
   </Target>

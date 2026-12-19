@@ -80,11 +80,25 @@ public sealed class JsonFormat : IFormatHandler
     public string Name => "json";
     public bool Supports(string path) => path.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
     private static string Escape(string key) => key.Replace("~", "~0").Replace("/", "~1");
-    private static bool HasUtf8Bom(byte[] bytes) =>
-        bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
-    private static JsonNode? ParseNode(byte[] bytes)
+    private static bool HasUtf8Bom(byte[] bytes) => TextEncodingHelper.HasUtf8Bom(bytes);
+    private static string DetectUtf8NewLine(ReadOnlySpan<byte> payload)
     {
+        for (int i = 0; i < payload.Length; i++)
+        {
+            if (payload[i] == (byte)'\r')
+                return i + 1 < payload.Length && payload[i + 1] == (byte)'\n' ? "\r\n" : "\r";
+            if (payload[i] == (byte)'\n')
+                return "\n";
+        }
+        return "\n";
+    }
+    internal static JsonNode? ParseNode(byte[] bytes)
+    {
+        if (TextEncodingHelper.HasUtf32Bom(bytes))
+            throw new InvalidDataException("ملف JSON بترميز UTF-32 غير مدعوم.");
         ReadOnlySpan<byte> payload = HasUtf8Bom(bytes) ? bytes.AsSpan(3) : bytes.AsSpan();
+        if (!System.Text.Unicode.Utf8.IsValid(payload))
+            throw new InvalidDataException("ملف JSON يحتوي على ترميز UTF-8 غير صالح.");
         try
         {
             return JsonNode.Parse(payload, nodeOptions: null, documentOptions: ParseOptions);
@@ -127,13 +141,20 @@ public sealed class JsonFormat : IFormatHandler
             foreach (var part in parts[..^1]) parent = parent is JsonArray a ? a[int.Parse(part)] : parent![part];
             if (parent is JsonArray arr) arr[int.Parse(parts[^1])] = target; else parent![parts[^1]] = target;
         }
-        string serialized = root?.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) ?? "null";
-        byte[] body = Encoding.UTF8.GetBytes(serialized);
-        if (!HasUtf8Bom(bytes)) return body;
-        byte[] withBom = new byte[body.Length + 3];
-        withBom[0] = 0xEF; withBom[1] = 0xBB; withBom[2] = 0xBF;
-        Buffer.BlockCopy(body, 0, withBom, 3, body.Length);
-        return withBom;
+        ReadOnlySpan<byte> payload = HasUtf8Bom(bytes) ? bytes.AsSpan(3) : bytes.AsSpan();
+        string newLine = DetectUtf8NewLine(payload);
+        string serialized = root?.ToJsonString(new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            NewLine = newLine == "\r\n" ? "\r\n" : "\n",
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        }) ?? "null";
+        if (newLine == "\r")
+            serialized = serialized.Replace("\n", "\r", StringComparison.Ordinal);
+        return TextEncodingHelper.EncodeText(
+            serialized,
+            TextEncodingHelper.StrictUtf8NoBom,
+            HasUtf8Bom(bytes) ? [0xEF, 0xBB, 0xBF] : []);
     }
 }
 
@@ -221,7 +242,35 @@ public sealed class DelimitedFormat(char delimiter) : IFormatHandler
         return (key, source, target);
     }
 
-    private List<List<string>> Read(byte[] bytes) => Parse(Encoding.UTF8.GetString(bytes).TrimStart((char)0xFEFF), delimiter);
+    private static string DetectRowNewLine(string text, string fallback)
+    {
+        bool quoted = false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '"')
+            {
+                if (quoted && i + 1 < text.Length && text[i + 1] == '"') { i++; }
+                else quoted = !quoted;
+            }
+            else if (!quoted)
+            {
+                if (c == '\r')
+                    return i + 1 < text.Length && text[i + 1] == '\n' ? "\r\n" : "\r";
+                if (c == '\n')
+                    return "\n";
+            }
+        }
+        return fallback;
+    }
+
+    private (List<List<string>> Rows, DecodedText Decoded) ReadWithMetadata(byte[] bytes)
+    {
+        var decoded = TextEncodingHelper.DecodeTextWithMetadata(bytes);
+        return (Parse(decoded.Text, delimiter), decoded);
+    }
+
+    private List<List<string>> Read(byte[] bytes) => ReadWithMetadata(bytes).Rows;
     internal TablePreview Inspect(byte[] bytes)
     {
         var rows = Read(bytes);
@@ -255,7 +304,7 @@ public sealed class DelimitedFormat(char delimiter) : IFormatHandler
     public byte[] Apply(byte[] bytes, IReadOnlyDictionary<string, string> translations) => Apply(bytes, translations, null);
     internal byte[] Apply(byte[] bytes, IReadOnlyDictionary<string, string> translations, ExtractionRule? rule)
     {
-        var rows = Read(bytes);
+        var (rows, decoded) = ReadWithMetadata(bytes);
         if (rows.Count == 0) return bytes;
         var columns = Columns(rows[0], rule);
         var entries = Entries(rows, columns).Where(entry =>
@@ -274,7 +323,10 @@ public sealed class DelimitedFormat(char delimiter) : IFormatHandler
             rows[row][col] = translations[slot.Locator];
         }
         string Quote(string s) => s.IndexOfAny([delimiter,'"','\r','\n'])>=0 ? "\""+s.Replace("\"","\"\"")+"\"" : s;
-        return Encoding.UTF8.GetBytes(string.Join("\r\n",rows.Select(r=>string.Join(delimiter,r.Select(Quote))))+"\r\n");
+        string rowEol = DetectRowNewLine(decoded.Text, decoded.NewLine);
+        string rebuilt = string.Join(rowEol, rows.Select(r => string.Join(delimiter, r.Select(Quote))));
+        if (decoded.HasTrailingNewLine) rebuilt += rowEol;
+        return TextEncodingHelper.EncodeText(rebuilt, decoded.Encoding, decoded.Preamble);
     }
 }
 
@@ -284,10 +336,91 @@ public sealed class XmlFormat : IFormatHandler
     public bool Supports(string path)=>new[]{".xml",".xlf",".xliff"}.Contains(Path.GetExtension(path).ToLowerInvariant());
     internal static XDocument Read(byte[] bytes)
     {
+        if (TextEncodingHelper.HasUtf32Bom(bytes))
+            throw new InvalidDataException("ملف XML بترميز UTF-32 غير مدعوم لإعادة الكتابة الآمنة.");
+        if (TextEncodingHelper.HasUtf16LeBom(bytes) || TextEncodingHelper.HasUtf16BeBom(bytes))
+            _ = TextEncodingHelper.DecodeTextWithMetadata(bytes);
         using var stream=new MemoryStream(bytes);
         using var reader=System.Xml.XmlReader.Create(stream,new System.Xml.XmlReaderSettings{ DtdProcessing=System.Xml.DtdProcessing.Prohibit,XmlResolver=null });
         return XDocument.Load(reader,LoadOptions.PreserveWhitespace);
     }
+
+    internal static byte[] Serialize(byte[] originalBytes, XDocument doc)
+    {
+        if (TextEncodingHelper.HasUtf32Bom(originalBytes))
+            throw new InvalidDataException("ملف XML بترميز UTF-32 غير مدعوم لإعادة الكتابة الآمنة.");
+
+        string? declared = doc.Declaration?.Encoding?.Trim();
+        Encoding targetEncoding;
+        byte[] preamble;
+        string defaultDeclEncoding;
+
+        if (TextEncodingHelper.HasUtf16LeBom(originalBytes))
+        {
+            if (!string.IsNullOrEmpty(declared) && !IsUtf16XmlEncoding(declared, bigEndian: false))
+                throw new InvalidDataException($"تعارض بين علامة BOM (UTF-16LE) وتصريح ترميز XML ({declared}).");
+            targetEncoding = TextEncodingHelper.StrictUtf16LeNoBom;
+            preamble = [0xFF, 0xFE];
+            defaultDeclEncoding = "utf-16";
+        }
+        else if (TextEncodingHelper.HasUtf16BeBom(originalBytes))
+        {
+            if (!string.IsNullOrEmpty(declared) && !IsUtf16XmlEncoding(declared, bigEndian: true))
+                throw new InvalidDataException($"تعارض بين علامة BOM (UTF-16BE) وتصريح ترميز XML ({declared}).");
+            targetEncoding = TextEncodingHelper.StrictUtf16BeNoBom;
+            preamble = [0xFE, 0xFF];
+            defaultDeclEncoding = "utf-16";
+        }
+        else if (TextEncodingHelper.HasUtf8Bom(originalBytes))
+        {
+            if (!string.IsNullOrEmpty(declared) && !IsUtf8XmlEncoding(declared))
+                throw new InvalidDataException($"تعارض بين علامة BOM (UTF-8) وتصريح ترميز XML ({declared}).");
+            targetEncoding = TextEncodingHelper.StrictUtf8NoBom;
+            preamble = [0xEF, 0xBB, 0xBF];
+            defaultDeclEncoding = "UTF-8";
+        }
+        else
+        {
+            if (!string.IsNullOrEmpty(declared) && !IsUtf8XmlEncoding(declared))
+                throw new InvalidDataException($"ترميز XML المصرّح به ({declared}) غير مدعوم لإعادة الكتابة الآمنة باللغة العربية.");
+            targetEncoding = TextEncodingHelper.StrictUtf8NoBom;
+            preamble = [];
+            defaultDeclEncoding = "UTF-8";
+        }
+
+        var decoded = TextEncodingHelper.DecodeTextWithMetadata(originalBytes);
+        string contents = doc.ToString(SaveOptions.DisableFormatting);
+        if (doc.Declaration is { } declaration)
+        {
+            string declEncoding = string.IsNullOrWhiteSpace(declaration.Encoding)
+                ? defaultDeclEncoding
+                : declaration.Encoding;
+            string declText = new XDeclaration(declaration.Version, declEncoding, declaration.Standalone).ToString();
+            contents = contents.StartsWith('\n') || contents.StartsWith('\r')
+                ? declText + contents
+                : declText + "\n" + contents;
+        }
+        if (decoded.NewLine == "\r\n")
+            contents = contents.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", "\r\n", StringComparison.Ordinal);
+        else if (decoded.NewLine == "\n")
+            contents = contents.Replace("\r\n", "\n", StringComparison.Ordinal);
+        else if (decoded.NewLine == "\r")
+            contents = contents.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", "\r", StringComparison.Ordinal);
+        if (decoded.HasTrailingNewLine && !contents.EndsWith(decoded.NewLine, StringComparison.Ordinal))
+            contents += decoded.NewLine;
+        return TextEncodingHelper.EncodeText(contents, targetEncoding, preamble);
+    }
+
+    private static bool IsUtf8XmlEncoding(string value) =>
+        value.Equals("utf-8", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("utf8", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsUtf16XmlEncoding(string value, bool bigEndian) =>
+        value.Equals("utf-16", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("utf16", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("ucs-2", StringComparison.OrdinalIgnoreCase)
+        || (!bigEndian && value.Equals("utf-16le", StringComparison.OrdinalIgnoreCase))
+        || (bigEndian && value.Equals("utf-16be", StringComparison.OrdinalIgnoreCase));
     private static string Key(XElement e)=>string.Join("/",e.AncestorsAndSelf().Reverse().Select(x=>x.Name.LocalName+"["+x.ElementsBeforeSelf(x.Name).Count()+"]"));
     private static IEnumerable<XElement> Sources(XDocument doc)=>doc.Descendants().Where(e=>e.Name.LocalName=="source" || (e.Name.LocalName is "string" or "entry" && !e.HasElements));
     private static string Content(XElement element) => element.HasElements
@@ -322,19 +455,14 @@ public sealed class XmlFormat : IFormatHandler
             }
             if (e.HasElements)
             {
-                var fragment = Read(Encoding.UTF8.GetBytes("<root>" + target + "</root>")).Root!;
+                var fragment = Read(TextEncodingHelper.EncodeText("<root>" + target + "</root>", TextEncodingHelper.StrictUtf8NoBom, [])).Root!;
                 dest.ReplaceNodes(fragment.Nodes());
             }
             else dest.Value = target;
             changed = true;
         }
         if (!changed) return bytes;
-        string contents = doc.ToString(SaveOptions.DisableFormatting);
-        if (doc.Declaration is { } declaration)
-            contents = new XDeclaration(declaration.Version,
-                string.IsNullOrWhiteSpace(declaration.Encoding) ? "UTF-8" : declaration.Encoding,
-                declaration.Standalone) + "\n" + contents;
-        return Encoding.UTF8.GetBytes(contents);
+        return Serialize(bytes, doc);
     }
 }
 
@@ -360,15 +488,14 @@ public sealed class IniFormat : IFormatHandler
         }
     }
     public IReadOnlyList<TextSlot> Extract(byte[] bytes) =>
-        Entries(Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF').Split('\n'))
+        Entries(TextEncodingHelper.DecodeTextWithMetadata(bytes).Text.Split('\n'))
             .Where(e => !string.IsNullOrWhiteSpace(e.Value))
             .Select(e => new TextSlot(e.Key, e.Value.TrimEnd('\r'), e.Key)).ToList();
 
     public byte[] Apply(byte[] bytes, IReadOnlyDictionary<string, string> translations)
     {
-        string text = Encoding.UTF8.GetString(bytes);
-        bool bom = text.Length > 0 && text[0] == '\uFEFF';
-        var lines = (bom ? text[1..] : text).Split('\n');
+        var decoded = TextEncodingHelper.DecodeTextWithMetadata(bytes);
+        var lines = decoded.Text.Split('\n');
         bool changed = false;
         foreach (var e in Entries(lines).ToList())
         {
@@ -379,7 +506,7 @@ public sealed class IniFormat : IFormatHandler
             lines[e.Line] = updated;
             changed = true;
         }
-        return changed ? Encoding.UTF8.GetBytes((bom ? "\uFEFF" : "") + string.Join('\n', lines)) : bytes;
+        return changed ? TextEncodingHelper.EncodeText(string.Join('\n', lines), decoded.Encoding, decoded.Preamble) : bytes;
     }
 }
 
@@ -387,13 +514,12 @@ public sealed class YamlFormat : IFormatHandler
 {
     public string Name=>"yaml";
     public bool Supports(string path)=>new[]{".yml",".yaml"}.Contains(Path.GetExtension(path).ToLowerInvariant());
-    private static bool HasUtf8Bom(byte[] b) => b.Length >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF;
-    private static YamlStream Read(byte[] b)
+    private static (YamlStream Stream, DecodedText Decoded) ReadWithMetadata(byte[] b)
     {
-        string text = HasUtf8Bom(b) ? Encoding.UTF8.GetString(b, 3, b.Length - 3) : Encoding.UTF8.GetString(b);
+        var decoded = TextEncodingHelper.DecodeTextWithMetadata(b);
         var y = new YamlStream();
-        y.Load(new StringReader(text));
-        return y;
+        y.Load(new StringReader(decoded.Text));
+        return (y, decoded);
     }
     private static void Walk(YamlNode n,string key,Action<string,YamlScalarNode> found)
     {
@@ -403,15 +529,15 @@ public sealed class YamlFormat : IFormatHandler
     }
     public IReadOnlyList<TextSlot> Extract(byte[] bytes)
     {
-        var y = Read(bytes);
+        var (y, _) = ReadWithMetadata(bytes);
         var r = new List<TextSlot>();
         for (int i = 0; i < y.Documents.Count; i++) Walk(y.Documents[i].RootNode, i.ToString(), (k, s) => r.Add(new(k, s.Value!, k)));
         return r;
     }
     public byte[] Apply(byte[] bytes, IReadOnlyDictionary<string, string> translations)
     {
+        var (y, decoded) = ReadWithMetadata(bytes);
         if (translations.Count == 0) return bytes;
-        var y = Read(bytes);
         bool changed = false;
         for (int i = 0; i < y.Documents.Count; i++)
         {
@@ -425,14 +551,14 @@ public sealed class YamlFormat : IFormatHandler
             });
         }
         if (!changed) return bytes;
-        using var w = new StringWriter();
+        using var w = new StringWriter { NewLine = decoded.NewLine };
         y.Save(w, false);
-        byte[] body = Encoding.UTF8.GetBytes(w.ToString());
-        if (!HasUtf8Bom(bytes)) return body;
-        byte[] withBom = new byte[body.Length + 3];
-        withBom[0] = 0xEF; withBom[1] = 0xBB; withBom[2] = 0xBF;
-        Buffer.BlockCopy(body, 0, withBom, 3, body.Length);
-        return withBom;
+        string serialized = w.ToString();
+        if (decoded.NewLine == "\n")
+            serialized = serialized.Replace("\r\n", "\n", StringComparison.Ordinal);
+        else if (decoded.NewLine == "\r\n")
+            serialized = serialized.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", "\r\n", StringComparison.Ordinal);
+        return TextEncodingHelper.EncodeText(serialized, decoded.Encoding, decoded.Preamble);
     }
 }
 

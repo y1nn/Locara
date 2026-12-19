@@ -15,15 +15,15 @@ internal sealed class PatchImportWindow : Window
         public string ExistingTarget => entry.ExistingTarget;
         public string Target => entry.Target;
         public GlossaryEntryState State => entry.State;
-        public string Note => entry.Note;
+        public string Note => StudioStrings.Diagnostic(entry.Note);
 
         public string StateLabel => entry.State switch
         {
-            GlossaryEntryState.New => "جديد",
-            GlossaryEntryState.Identical => "مطابق",
-            GlossaryEntryState.Conflict => "تعارض",
-            GlossaryEntryState.DuplicateInFile => "مكرر بالملف",
-            _ => "غير صالح"
+            GlossaryEntryState.New => StudioStrings.L("جديد", "New"),
+            GlossaryEntryState.Identical => StudioStrings.L("مطابق", "Match"),
+            GlossaryEntryState.Conflict => StudioStrings.L("تعارض", "Conflict"),
+            GlossaryEntryState.DuplicateInFile => StudioStrings.L("مكرر بالملف", "Duplicate in file"),
+            _ => StudioStrings.L("غير صالح", "Invalid")
         };
     }
 
@@ -38,7 +38,7 @@ internal sealed class PatchImportWindow : Window
         public string CurrentTarget => Entry.CurrentTarget;
         public string ProposedTarget => Entry.ProposedTarget;
         public PatchEntryStatus Status => Entry.Status;
-        public string Issue => Entry.Issue;
+        public string Issue => StudioStrings.Diagnostic(Entry.Issue);
 
         public bool Include
         {
@@ -55,12 +55,12 @@ internal sealed class PatchImportWindow : Window
 
         public string StatusLabel => Entry.Status switch
         {
-            PatchEntryStatus.Ready => "جاهز",
-            PatchEntryStatus.SkippedExisting => "مترجم مسبقاً",
-            PatchEntryStatus.Identical => "مطابق",
-            PatchEntryStatus.TokenError => "خطأ رموز",
-            PatchEntryStatus.SourceMismatch => "تغيّر الأصل",
-            _ => "غير موجود"
+            PatchEntryStatus.Ready => StudioStrings.L("جاهز", "Ready"),
+            PatchEntryStatus.SkippedExisting => StudioStrings.L("مترجم مسبقاً", "Already translated"),
+            PatchEntryStatus.Identical => StudioStrings.L("مطابق", "Match"),
+            PatchEntryStatus.TokenError => StudioStrings.L("خطأ رموز", "Placeholder error"),
+            PatchEntryStatus.SourceMismatch => StudioStrings.L("تغيّر الأصل", "Source changed"),
+            _ => StudioStrings.L("غير موجود", "Missing")
         };
     }
 
@@ -93,9 +93,9 @@ internal sealed class PatchImportWindow : Window
     internal PatchImportWindow(GlossaryImportPreview preview)
     {
         ArgumentNullException.ThrowIfNull(preview);
-        ConfigureWindow("معاينة استيراد القاموس", 980, 620, 680, 420);
+        ConfigureWindow(StudioStrings.L("معاينة استيراد القاموس", "Preview glossary import"), 980, 620, 680, 420);
 
-        var layout = DialogLayout.Create(Title, "اختر طريقة دمج المصطلحات بعد مراجعة الترجمات الحالية والمستوردة.");
+        var layout = DialogLayout.Create(Title, StudioStrings.L("اختر طريقة دمج المصطلحات بعد مراجعة الترجمات الحالية والمستوردة.", "Compare current and imported translations, then choose how to merge terms."));
 
         var summaryText = new TextBlock
         {
@@ -113,14 +113,14 @@ internal sealed class PatchImportWindow : Window
 
         var addMissingRadio = new RadioButton
         {
-            Content = "إضافة الجديد فقط",
+            Content = StudioStrings.L("إضافة الجديد فقط", "Add new terms only"),
             IsChecked = true,
             GroupName = "GlossaryImportMode",
             Margin = new Thickness(0, 0, 6, 0)
         };
         var overwriteRadio = new RadioButton
         {
-            Content = "تحديث المصطلحات المتعارضة",
+            Content = StudioStrings.L("تحديث المصطلحات المتعارضة", "Update conflicting terms"),
             GroupName = "GlossaryImportMode"
         };
         addMissingRadio.SetResourceReference(StyleProperty, "SegmentedRadioStyle");
@@ -143,7 +143,7 @@ internal sealed class PatchImportWindow : Window
 
         var applyButton = new Button
         {
-            Content = "استيراد القاموس",
+            Content = StudioStrings.L("استيراد القاموس", "Import glossary"),
             IsDefault = true
         };
         applyButton.SetResourceReference(StyleProperty, "PrimaryButtonStyle");
@@ -163,21 +163,21 @@ internal sealed class PatchImportWindow : Window
                 + (SelectedGlossaryMode == GlossaryImportMode.OverwriteExisting ? preview.ConflictCount : 0);
 
             DialogLayout.SetMetrics(summaryText,
-                ("المصدر", preview.SourceFormat.ToUpperInvariant()),
-                ("جديد", Count(preview.NewCount)),
-                ("تعارض", Count(preview.ConflictCount)),
-                ("مطابق", Count(preview.IdenticalCount)),
-                ("مكرر", Count(preview.DuplicateCount)),
-                ("غير صالح", Count(preview.InvalidCount)));
+                (StudioStrings.L("المصدر", "Source"), preview.SourceFormat.ToUpperInvariant()),
+                (StudioStrings.L("جديد", "New"), Count(preview.NewCount)),
+                (StudioStrings.L("تعارض", "Conflict"), Count(preview.ConflictCount)),
+                (StudioStrings.L("مطابق", "Match"), Count(preview.IdenticalCount)),
+                (StudioStrings.L("مكرر", "Duplicate"), Count(preview.DuplicateCount)),
+                (StudioStrings.L("غير صالح", "Invalid"), Count(preview.InvalidCount)));
 
             modeHint.Text = SelectedGlossaryMode == GlossaryImportMode.OverwriteExisting
-                ? $"سيُضاف {preview.NewCount:N0} مصطلح جديد ويُحدَّث {preview.ConflictCount:N0} مصطلح متعارض."
-                : $"سيُضاف {preview.NewCount:N0} مصطلح جديد فقط مع الإبقاء على {preview.ConflictCount:N0} مصطلح متعارض كما هو.";
+                ? (StudioStrings.English ? $"Add {preview.NewCount:N0} new terms and update {preview.ConflictCount:N0} conflicts." : $"سيُضاف {preview.NewCount:N0} مصطلح جديد ويُحدَّث {preview.ConflictCount:N0} مصطلح متعارض.")
+                : (StudioStrings.English ? $"Add {preview.NewCount:N0} new terms and keep {preview.ConflictCount:N0} conflicting terms unchanged." : $"سيُضاف {preview.NewCount:N0} مصطلح جديد فقط مع الإبقاء على {preview.ConflictCount:N0} مصطلح متعارض كما هو.");
 
             applyButton.IsEnabled = applicable > 0;
             applyButton.Content = applicable > 0
-                ? $"استيراد ({applicable:N0} مصطلح)"
-                : "لا توجد مصطلحات للاستيراد";
+                ? (StudioStrings.English ? $"Import {applicable:N0} terms" : $"استيراد ({applicable:N0} مصطلح)")
+                : StudioStrings.L("لا توجد مصطلحات للاستيراد", "No terms to import");
         }
 
         addMissingRadio.Checked += (_, _) => RefreshGlossaryState();
@@ -195,38 +195,38 @@ internal sealed class PatchImportWindow : Window
 
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "المصطلح",
+            Header = StudioStrings.L("المصطلح", "Term"),
             Binding = new Binding(nameof(GlossaryRowView.Source)),
             Width = new DataGridLength(1.1, DataGridLengthUnitType.Star),
             ElementStyle = DialogLayout.SourceCellStyle()
         });
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "الترجمة الحالية",
+            Header = StudioStrings.L("الترجمة الحالية", "Current translation"),
             Binding = new Binding(nameof(GlossaryRowView.ExistingTarget)),
             Width = new DataGridLength(1.0, DataGridLengthUnitType.Star),
-            ElementStyle = CreateRtlCellStyle()
+            ElementStyle = CreateCellStyle()
         });
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "الترجمة المستوردة",
+            Header = StudioStrings.L("الترجمة المستوردة", "Imported translation"),
             Binding = new Binding(nameof(GlossaryRowView.Target)),
             Width = new DataGridLength(1.0, DataGridLengthUnitType.Star),
-            ElementStyle = CreateRtlCellStyle()
+            ElementStyle = CreateCellStyle()
         });
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "الحالة",
+            Header = StudioStrings.L("الحالة", "Status"),
             Binding = new Binding(nameof(GlossaryRowView.StateLabel)),
             Width = 115,
             ElementStyle = CreateGlossaryStateStyle()
         });
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "ملاحظة",
+            Header = StudioStrings.L("ملاحظة", "Note"),
             Binding = new Binding(nameof(GlossaryRowView.Note)),
             Width = new DataGridLength(1.3, DataGridLengthUnitType.Star),
-            ElementStyle = CreateRtlCellStyle()
+            ElementStyle = CreateCellStyle(arabic: false)
         });
 
         layout.Children.Add(grid);
@@ -238,12 +238,12 @@ internal sealed class PatchImportWindow : Window
         Func<PatchMergeMode, PatchImportPreview>? reloadPreview = null)
     {
         ArgumentNullException.ThrowIfNull(initialPreview);
-        ConfigureWindow("معاينة استيراد حزمة التعريب (.locara-patch.json)", 1120, 660, 740, 440);
+        ConfigureWindow(StudioStrings.L("استيراد الترجمة", "Import translation"), 1120, 660, 740, 440);
 
         CurrentPatchPreview = initialPreview;
         SelectedPatchMode = initialPreview.Mode;
 
-        var layout = DialogLayout.Create(Title, "راجع السطور الجاهزة واختر ما تريد تطبيقه على المشروع.");
+        var layout = DialogLayout.Create(Title, StudioStrings.L("ستُحفظ الترجمات للمراجعة في المشروع فقط. لن تتغيّر ملفات اللعبة.", "Imported text stays in the project for review. Game files are unchanged."));
 
         var summaryText = new TextBlock
         {
@@ -261,14 +261,14 @@ internal sealed class PatchImportWindow : Window
 
         var fillEmptyRadio = new RadioButton
         {
-            Content = "ملء الفارغ فقط",
+            Content = StudioStrings.L("إضافة الترجمات الناقصة فقط", "Add missing translations only"),
             IsChecked = initialPreview.Mode == PatchMergeMode.FillEmptyOnly,
             GroupName = "PatchMergeMode",
             Margin = new Thickness(0, 0, 6, 0)
         };
         var updateAllRadio = new RadioButton
         {
-            Content = "تحديث الكل مع فحص الرموز",
+            Content = StudioStrings.L("استبدال الترجمات الموجودة", "Replace existing translations"),
             IsChecked = initialPreview.Mode == PatchMergeMode.UpdateAll,
             GroupName = "PatchMergeMode"
         };
@@ -291,7 +291,7 @@ internal sealed class PatchImportWindow : Window
 
         var approveCheckBox = new CheckBox
         {
-            Content = "اعتماد السطور المستوردة مباشرة (approved)",
+            Content = StudioStrings.L("اعتماد الترجمات المستوردة مباشرة", "Approve imported lines immediately"),
             IsChecked = false,
             Margin = new Thickness(0, 8, 0, 0)
         };
@@ -302,7 +302,11 @@ internal sealed class PatchImportWindow : Window
         headerStack.Children.Add(summaryText);
         headerStack.Children.Add(metaText);
         headerStack.Children.Add(modePanel);
-        headerStack.Children.Add(approveCheckBox);
+        headerStack.Children.Add(new Expander
+        {
+            Header = StudioStrings.L("الخيارات المتقدمة", "Advanced options"),
+            Content = approveCheckBox, IsExpanded = false, Margin = new Thickness(0, 8, 0, 0)
+        });
 
         DockPanel.SetDock(headerStack, Dock.Top);
         layout.Children.Add(headerStack);
@@ -316,7 +320,7 @@ internal sealed class PatchImportWindow : Window
 
         var applyButton = new Button
         {
-            Content = "تطبيق الحزمة",
+            Content = StudioStrings.L("تطبيق الحزمة", "Apply pack"),
             IsDefault = true
         };
         applyButton.SetResourceReference(StyleProperty, "PrimaryButtonStyle");
@@ -335,8 +339,8 @@ internal sealed class PatchImportWindow : Window
             int selectedCount = rowViews.Count(row => row.Include && row.CanInclude);
             applyButton.IsEnabled = selectedCount > 0;
             applyButton.Content = selectedCount > 0
-                ? $"تطبيق المحدد ({selectedCount:N0} سطر)"
-                : "لا توجد سطور جاهزة للتطبيق";
+                ? (StudioStrings.English ? $"Apply selected ({selectedCount:N0} lines)" : $"تطبيق المحدد ({selectedCount:N0} سطر)")
+                : StudioStrings.L("لا توجد سطور جاهزة للتطبيق", "No eligible lines");
         }
 
         void BindPreview(PatchImportPreview preview)
@@ -344,22 +348,19 @@ internal sealed class PatchImportWindow : Window
             CurrentPatchPreview = preview;
             SelectedPatchMode = preview.Mode;
 
+            int replacements = preview.Entries.Count(entry => entry.Status == PatchEntryStatus.Ready && entry.CurrentTarget.Length > 0);
             DialogLayout.SetMetrics(summaryText,
-                ("جاهز", Count(preview.ReadyCount)),
-                ("مترجم مسبقاً", Count(preview.SkippedExistingCount)),
-                ("مطابق", Count(preview.IdenticalCount)),
-                ("خطأ رموز", Count(preview.TokenErrorCount)),
-                ("تغيّر الأصل", Count(preview.SourceMismatchCount)),
-                ("غير موجود", Count(preview.NotFoundCount)));
+                (StudioStrings.L("ترجمات جديدة", "New translations"), Count(preview.ReadyCount - replacements)),
+                (StudioStrings.L("مترجمة مسبقًا", "Already translated"), Count(preview.SkippedExistingCount + preview.IdenticalCount + replacements)),
+                (StudioStrings.L("نصوص غير متوافقة", "Incompatible"), Count(preview.TokenErrorCount + preview.SourceMismatchCount + preview.NotFoundCount)));
 
             var metaParts = new List<string>();
             if (!string.IsNullOrWhiteSpace(preview.PatchEngine))
-                metaParts.Add("المحرك: " + preview.PatchEngine);
+                metaParts.Add(StudioStrings.L("المحرك: ", "Engine · ") + preview.PatchEngine);
             if (!string.IsNullOrWhiteSpace(preview.PatchVersion))
-                metaParts.Add("إصدار Locara: " + preview.PatchVersion);
+                metaParts.Add(StudioStrings.L("إصدار Locara: ", "Locara version · ") + preview.PatchVersion);
             if (preview.ExportedAtUtc.HasValue)
-                metaParts.Add("تاريخ التصدير: " + preview.ExportedAtUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
-            metaParts.Add("الافتراضي يحفظ السطور بحالة مستوردة (imported) للمراجعة.");
+                metaParts.Add(StudioStrings.L("تاريخ التصدير: ", "Export date · ") + preview.ExportedAtUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
             metaText.Text = string.Join("   ·   ", metaParts);
 
             rowViews = preview.Entries
@@ -376,13 +377,20 @@ internal sealed class PatchImportWindow : Window
 
             grid.CommitEdit(DataGridEditingUnit.Cell, true);
             grid.CommitEdit(DataGridEditingUnit.Row, true);
-            BindPreview(reloadPreview(newMode));
+            try { BindPreview(reloadPreview(newMode)); }
+            catch (Exception error)
+            {
+                fillEmptyRadio.IsChecked = SelectedPatchMode == PatchMergeMode.FillEmptyOnly;
+                updateAllRadio.IsChecked = SelectedPatchMode == PatchMergeMode.UpdateAll;
+                MessageBox.Show(this, StudioStrings.Error(error),
+                    StudioStrings.L("تعذّر تحديث المعاينة", "Cannot refresh preview"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
 
         fillEmptyRadio.Checked += (_, _) => SwitchPatchMode(PatchMergeMode.FillEmptyOnly);
         updateAllRadio.Checked += (_, _) => SwitchPatchMode(PatchMergeMode.UpdateAll);
 
-        var selectReadyButton = new Button { Content = "تحديد الجاهز" };
+        var selectReadyButton = new Button { Content = StudioStrings.L("تحديد الجاهز", "Select eligible") };
         selectReadyButton.Click += (_, _) =>
         {
             foreach (var row in rowViews)
@@ -390,7 +398,7 @@ internal sealed class PatchImportWindow : Window
             UpdateApplyButton();
         };
 
-        var clearAllButton = new Button { Content = "إلغاء التحديد" };
+        var clearAllButton = new Button { Content = StudioStrings.L("إلغاء التحديد", "Clear selection") };
         clearAllButton.Click += (_, _) =>
         {
             foreach (var row in rowViews)
@@ -417,7 +425,7 @@ internal sealed class PatchImportWindow : Window
 
         grid.Columns.Add(new DataGridCheckBoxColumn
         {
-            Header = "تطبيق",
+            Header = StudioStrings.L("تطبيق", "Apply"),
             Binding = new Binding(nameof(PatchRowView.Include)) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged },
             Width = 60,
             ElementStyle = checkBoxStyle,
@@ -425,7 +433,7 @@ internal sealed class PatchImportWindow : Window
         });
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "الملف",
+            Header = StudioStrings.L("الملف", "File"),
             Binding = new Binding(nameof(PatchRowView.Path)),
             IsReadOnly = true,
             Width = new DataGridLength(0.9, DataGridLengthUnitType.Star),
@@ -433,7 +441,7 @@ internal sealed class PatchImportWindow : Window
         });
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "الأصل",
+            Header = StudioStrings.L("الأصل", "Original"),
             Binding = new Binding(nameof(PatchRowView.Source)),
             IsReadOnly = true,
             Width = new DataGridLength(1.1, DataGridLengthUnitType.Star),
@@ -441,23 +449,23 @@ internal sealed class PatchImportWindow : Window
         });
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "الحالي",
+            Header = StudioStrings.L("الحالي", "Current"),
             Binding = new Binding(nameof(PatchRowView.CurrentTarget)),
             IsReadOnly = true,
             Width = new DataGridLength(0.9, DataGridLengthUnitType.Star),
-            ElementStyle = CreateRtlCellStyle()
+            ElementStyle = CreateCellStyle()
         });
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "المقترح",
+            Header = StudioStrings.L("المقترح", "Proposed"),
             Binding = new Binding(nameof(PatchRowView.ProposedTarget)),
             IsReadOnly = true,
             Width = new DataGridLength(1.1, DataGridLengthUnitType.Star),
-            ElementStyle = CreateRtlCellStyle()
+            ElementStyle = CreateCellStyle()
         });
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "الحالة",
+            Header = StudioStrings.L("الحالة", "Status"),
             Binding = new Binding(nameof(PatchRowView.StatusLabel)),
             IsReadOnly = true,
             Width = 105,
@@ -465,11 +473,11 @@ internal sealed class PatchImportWindow : Window
         });
         grid.Columns.Add(new DataGridTextColumn
         {
-            Header = "التنبيه",
+            Header = StudioStrings.L("التنبيه", "Warning"),
             Binding = new Binding(nameof(PatchRowView.Issue)),
             IsReadOnly = true,
             Width = new DataGridLength(1.2, DataGridLengthUnitType.Star),
-            ElementStyle = CreateRtlCellStyle()
+            ElementStyle = CreateCellStyle(arabic: false)
         });
 
         BindPreview(initialPreview);
@@ -485,7 +493,7 @@ internal sealed class PatchImportWindow : Window
         Height = height;
         MinWidth = minWidth;
         MinHeight = minHeight;
-        FlowDirection = FlowDirection.RightToLeft;
+        FlowDirection = StudioStrings.English ? FlowDirection.LeftToRight : FlowDirection.RightToLeft;
         UseLayoutRounding = true;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ThemeManager.AttachWindow(this);
@@ -493,9 +501,10 @@ internal sealed class PatchImportWindow : Window
 
     private static string Count(int value) => value.ToString("N0", CultureInfo.InvariantCulture);
 
-    private static Style CreateRtlCellStyle()
+    private static Style CreateCellStyle(bool arabic = true)
     {
         var style = new Style(typeof(TextBlock));
+        if (arabic) style.Setters.Add(new Setter(FlowDirectionProperty, FlowDirection.RightToLeft));
         style.Setters.Add(new Setter(VerticalAlignmentProperty, VerticalAlignment.Center));
         style.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis));
         style.Setters.Add(new Setter(TextBlock.PaddingProperty, new Thickness(8, 0, 8, 0)));

@@ -5,7 +5,8 @@ public sealed record InstallationOverview(
     string Destination, InPlaceInstallInspection Inspection, string Engine,
     bool HasActivePot, List<string> SiblingPos, string SavedPoTarget,
     IReadOnlyList<TargetLanguageSlot> LanguageSlots, string SavedLanguageSlot,
-    UnityRtlPluginInspection? RtlPlugin, bool IncludeRtlPlugin, bool GameMakerShape, string? Warning)
+    UnityRtlPluginInspection? RtlPlugin, bool IncludeRtlPlugin, bool GameMakerShape, string? Warning,
+    UnrealArabicDisplayOptions? UnrealDisplay = null, IReadOnlyList<string>? OrphanedLocaraPatches = null)
 {
     public static InstallationOverview Read(ProjectStore project, string? password = null, CancellationToken cancellation = default)
     {
@@ -34,8 +35,9 @@ public sealed record InstallationOverview(
         }
         var plugin = engine.Equals("unity", StringComparison.OrdinalIgnoreCase)
             ? UnityClassicRtlPlugin.Inspect(project, cancellation) : null;
+        var orphanedPatches = PackageInstaller.FindProjectPatches(settings, inspection, destination, cancellation);
         return new(destination, inspection, engine, pot, siblings, settings.GettextPoTarget,
             slots, settings.TargetLanguageSlot, plugin, settings.IncludeClassicUnityRtlPlugin,
-            settings.GameMakerShapeArabic, warning);
+            settings.GameMakerShapeArabic, warning, settings.ResolveUnrealDisplayOptions(), orphanedPatches);
     }
 }

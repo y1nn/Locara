@@ -445,6 +445,11 @@ public sealed class AppSelfUpdaterTests
         Assert.Contains("copy /Y \"%BAK%\" \"%DST%\\%EXE%\" >nul\r\n    if errorlevel 1 goto end_fail\r\n    del", script, StringComparison.Ordinal);
         Assert.Contains("start \"\" /D \"%DST%\" \"%DST%\\%EXE%\"", script, StringComparison.Ordinal);
         Assert.Contains($"set \"STAGE={stageDir}\"", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("ping", script, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("127.0.0.1", script, StringComparison.Ordinal);
+        Assert.Contains("\"%SystemRoot%\\System32\\waitfor.exe\" /T 1 LOCARAW", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("LOCARA_W_", script, StringComparison.Ordinal);
+        Assert.All(script, character => Assert.True(char.IsAscii(character)));
 
         // Reject shell metacharacters / command injection attempts
         string[] unsafePaths =
@@ -472,36 +477,45 @@ public sealed class AppSelfUpdaterTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task SwapScriptRequiresStartupAcknowledgementBeforeDiscardingBackup(bool confirmed)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task SwapScriptRequiresStartupAcknowledgementBeforeDiscardingBackup(bool confirmed, bool staged)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var ws = new TempWorkspace();
-        string source = Directory.CreateDirectory(ws.PathOf("package")).FullName;
-        string install = Directory.CreateDirectory(ws.PathOf("install")).FullName;
+        string stage = staged ? ws.PathOf("مستخدم جديد 日本", "package") : ws.PathOf("package");
+        string source = Directory.CreateDirectory(staged ? Path.Combine(stage, "extracted") : stage).FullName;
+        string install = Directory.CreateDirectory(ws.PathOf(staged ? "تثبيت تجريبي" : "install")).FullName;
         string executable = Path.Combine(install, "Locara.Desktop.exe");
         File.WriteAllText(executable, "previous");
         File.WriteAllText(Path.Combine(source, "Locara.Desktop.exe"), "replacement");
         // Exercise the real swap and timeout branches without launching an application.
-        string script = AppSelfUpdater.BuildSwapScript(int.MaxValue, source, install);
+        var command = staged
+            ? AppSelfUpdater.CreateSwapStartInfo(int.MaxValue, new("v1.9.0", stage, source, ""), install)
+            : new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
+            {
+                WorkingDirectory = ws.Root, UseShellExecute = false, CreateNoWindow = true,
+                ArgumentList = { "/d", "/c", ws.PathOf("test-swap.cmd") }
+            };
+        string path = command.ArgumentList.Last();
+        string script = staged ? File.ReadAllText(path) : AppSelfUpdater.BuildSwapScript(int.MaxValue, source, install);
+        if (staged) Assert.All(script, character => Assert.True(char.IsAscii(character)));
         const string launch = "start \"\" /D \"%DST%\" \"%DST%\\%EXE%\"";
         Assert.Contains(launch, script);
         script = script.Replace(launch, confirmed ? "type nul > \"%READY%\"" : "ver >nul")
             .Replace("GEQ 60 goto rollback", "GEQ 1 goto rollback");
-        string path = ws.PathOf("test-swap.cmd");
+        // LaunchSwapAndRestart places the running script inside the directory it removes.
         File.WriteAllText(path, script);
-        using var process = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
-        {
-            WorkingDirectory = ws.Root, UseShellExecute = false, CreateNoWindow = true,
-            ArgumentList = { "/d", "/c", path }
-        })!;
+        using var process = Process.Start(command)!;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try { await process.WaitForExitAsync(timeout.Token); }
         finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
         Assert.Equal(confirmed ? 0 : 1, process.ExitCode);
         Assert.Equal(confirmed ? "replacement" : "previous", File.ReadAllText(executable));
         Assert.False(File.Exists(executable + ".bak"));
+        Assert.Equal(!confirmed, Directory.Exists(stage));
     }
 
     [Theory]
@@ -537,6 +551,57 @@ public sealed class AppSelfUpdaterTests
         Assert.Equal("v2", File.ReadAllText(Path.Combine(install, "version.txt")));
         Assert.Equal(lockBackup, File.Exists(backup));
         Assert.Equal(previous, File.ReadAllBytes(lockBackup ? backup : executable));
+    }
+
+    [Fact]
+    public async Task SwapScriptUsesWaitforWithoutPingAndCompletesRollbackWithRedirectedStdin()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var ws = new TempWorkspace();
+        string stage = ws.PathOf("مستخدم جديد 日本", "waitfor-stage");
+        string source = Directory.CreateDirectory(Path.Combine(stage, "extracted")).FullName;
+        string install = Directory.CreateDirectory(ws.PathOf("تثبيت تجريبي")).FullName;
+        string executable = Path.Combine(install, "Locara.Desktop.exe");
+        File.WriteAllText(executable, "previous");
+        File.WriteAllText(Path.Combine(source, "Locara.Desktop.exe"), "replacement");
+
+        var command = AppSelfUpdater.CreateSwapStartInfo(int.MaxValue, new("v1.9.0", stage, source, ""), install);
+        command.RedirectStandardInput = true;
+        string path = command.ArgumentList.Last();
+        string script = File.ReadAllText(path);
+
+        Assert.All(script, character => Assert.True(char.IsAscii(character)));
+        Assert.DoesNotContain("ping", script, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("127.0.0.1", script, StringComparison.Ordinal);
+
+        string ticketPrefix = $"set \"{AppSelfUpdater.StartupTicketVariable}=";
+        int ticketStart = script.IndexOf(ticketPrefix, StringComparison.Ordinal);
+        Assert.True(ticketStart >= 0);
+        string ticket = script.Substring(ticketStart + ticketPrefix.Length, 32);
+        string signalName = "LOCARAW" + ticket[..16];
+        Assert.Matches("^[A-Za-z0-9]+$", signalName);
+        string expectedWait = $"\"%SystemRoot%\\System32\\waitfor.exe\" /T 1 {signalName} >nul 2>&1";
+        Assert.Contains(expectedWait, script, StringComparison.Ordinal);
+
+        // Force two real 1-second waitfor timeout iterations (TRIES 1 -> sleep -> TRIES 2 -> sleep -> TRIES 3 -> rollback)
+        const string launch = "start \"\" /D \"%DST%\" \"%DST%\\%EXE%\"";
+        script = script.Replace(launch, "ver >nul")
+            .Replace("GEQ 60 goto rollback", "GEQ 3 goto rollback");
+        File.WriteAllText(path, script);
+
+        var sw = Stopwatch.StartNew();
+        using var process = Process.Start(command)!;
+        process.StandardInput.Close();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try { await process.WaitForExitAsync(timeout.Token); }
+        finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+        sw.Stop();
+
+        Assert.Equal(1, process.ExitCode);
+        Assert.True(sw.Elapsed >= TimeSpan.FromMilliseconds(1500),
+            $"Expected two waitfor.exe /T 1 iterations to sleep ~2s instead of failing immediately (elapsed {sw.Elapsed.TotalMilliseconds:F0} ms).");
+        Assert.Equal("previous", File.ReadAllText(executable));
+        Assert.False(File.Exists(executable + ".bak"));
     }
 
     private static ReleaseCheckResult CreateReleaseResult(long? size = null) =>

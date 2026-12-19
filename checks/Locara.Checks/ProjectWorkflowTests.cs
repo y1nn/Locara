@@ -53,7 +53,7 @@ public sealed class ProjectWorkflowTests
         var installation = PackageInstaller.Install(store, built.Directory, gameCopy);
         Assert.Equal(1, installation.Files);
         Assert.Contains("عودة", File.ReadAllText(copiedText));
-        Assert.Equal(1, PackageInstaller.Restore(installation.ReceiptDirectory));
+        Assert.Equal(1, PackageInstaller.RestoreCopy(store, installation.ReceiptDirectory));
         Assert.Equal(SampleInput, File.ReadAllText(copiedText));
 
         File.WriteAllText(Path.Combine(source, "text.json"), SampleInput.Replace("Back", "Return"));
@@ -99,7 +99,7 @@ public sealed class ProjectWorkflowTests
         string translated = File.ReadAllText(first);
 
         File.WriteAllText(second, "independent edit");
-        var conflictError = Assert.Throws<IOException>(() => PackageInstaller.Restore(receipt));
+        var conflictError = Assert.Throws<IOException>(() => PackageInstaller.RestoreCopy(store, receipt));
         Assert.Contains(second, conflictError.Message);
         Assert.Equal(translated, File.ReadAllText(first));
         Assert.Equal("independent edit", File.ReadAllText(second));
@@ -108,14 +108,14 @@ public sealed class ProjectWorkflowTests
         if (OperatingSystem.IsWindows())
         {
             using var locked = new FileStream(second, FileMode.Open, FileAccess.Read, FileShare.Read);
-            Assert.Throws<IOException>(() => PackageInstaller.Restore(receipt));
+            Assert.Throws<IOException>(() => PackageInstaller.RestoreCopy(store, receipt));
             Assert.Equal(translated, File.ReadAllText(first));
             Assert.Empty(Directory.EnumerateDirectories(receipt, "restore-*"));
         }
 
         File.WriteAllText(second, SampleInput);
-        Assert.Equal(1, PackageInstaller.Restore(receipt));
-        Assert.Equal(0, PackageInstaller.Restore(receipt));
+        Assert.Equal(1, PackageInstaller.RestoreCopy(store, receipt));
+        Assert.Equal(0, PackageInstaller.RestoreCopy(store, receipt));
         Assert.Equal(SampleInput, File.ReadAllText(first));
         Assert.Equal(SampleInput, File.ReadAllText(second));
         Assert.Equal(2, Directory.EnumerateFiles(Path.Combine(receipt, "original")).Count());
@@ -281,7 +281,7 @@ public sealed class ProjectWorkflowTests
             File.Copy(Path.Combine(game, "data/a.pck"), copied);
             var install = PackageInstaller.Install(archiveProject, result, gameCopy);
             Assert.Equal(File.ReadAllBytes(rebuilt), File.ReadAllBytes(copied));
-            PackageInstaller.Restore(install.ReceiptDirectory);
+            PackageInstaller.RestoreCopy(archiveProject, install.ReceiptDirectory);
             Assert.Equal(File.ReadAllBytes(Path.Combine(game, "data/a.pck")), File.ReadAllBytes(copied));
         }
 
@@ -394,9 +394,12 @@ public sealed class ProjectWorkflowTests
             // Accept external update, re-scan, deploy again, then 1-click restore
             PackageInstaller.ClearInPlaceRecord(store);
             Assert.Null(PackageInstaller.GetInPlaceStatus(store));
-            File.WriteAllText(textPath, SampleInput);
+            Assert.Equal(patchedByGame, File.ReadAllText(textPath));
+            string archive = Assert.Single(Directory.GetDirectories(Path.Combine(store.DirectoryPath, "backups"), "external-update-*"));
+            Assert.Equal(SampleInput, File.ReadAllText(Path.Combine(archive, "original", "loc", "ui.json")));
             service.Scan();
             back = store.Units().Single(u => u.Locator == "/a");
+            Assert.Equal("Previous", back.Source);
             back.Target = "رجوع";
             store.Save(back, true);
             PackageInstaller.DeployInPlace(store, ws.PathOf("out-4"), final: true);
@@ -404,7 +407,7 @@ public sealed class ProjectWorkflowTests
 
             int restored = PackageInstaller.RestoreInPlace(store);
             Assert.Equal(1, restored);
-            Assert.Equal(SampleInput, File.ReadAllText(textPath));
+            Assert.Equal(patchedByGame, File.ReadAllText(textPath));
             Assert.Null(PackageInstaller.GetInPlaceStatus(store));
         }
 

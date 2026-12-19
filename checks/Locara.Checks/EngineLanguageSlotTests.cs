@@ -47,6 +47,12 @@ public sealed class EngineLanguageSlotTests
             displayOptions: new UnityArabicDisplayOptions(ShapeArabic: false),
             targetLocaleCode: "de");
 
+        var matches = new HashSet<string>();
+        var diagnostics = UnityI2Format.ApplyToResources(resourcesBytes, new Dictionary<string, string>(translations)
+            { ["missing"] = "غير موجود" }, null, out _, targetLocaleCode: "de", diagnosticMatches: matches);
+        Assert.Equal(startSlot.Locator, Assert.Single(matches));
+        Assert.Equal("Spiel beenden", ReadI2ColumnsByKey(diagnostics)["Menu_Quit"][1]);
+
         // 3. Verify English column (index 0) is 100% untouched via standard extraction
         var reExtractedEnglish = UnityI2Format.ExtractFromResources(patched);
         Assert.Equal(2, reExtractedEnglish.Count);
@@ -131,6 +137,12 @@ public sealed class EngineLanguageSlotTests
             deBundle,
             translations,
             displayOptions: new UnityArabicDisplayOptions(ShapeArabic: false));
+
+        var matches = new HashSet<string>();
+        var diagnostic = fmt.ApplyToSiblingLocaleBundle(enBundle, deBundle, new Dictionary<string, string>(translations)
+            { ["missing"] = "غير موجود" }, diagnosticMatches: matches);
+        Assert.Equal(playSlot.Locator, Assert.Single(matches));
+        Assert.Contains(fmt.Extract(diagnostic), s => s.Source == "Optionen");
 
         // English bundle bytes must be 100% untouched
         Assert.Equal(enSnapshot, enBundle);

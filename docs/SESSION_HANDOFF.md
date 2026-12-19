@@ -1,20 +1,32 @@
 # Locara — Maintainer & Developer Reference
 
-Concise engineering reference for maintaining and extending **Locara** (`v1.8.2` baseline, December 2026).
+Concise engineering reference for maintaining and extending **Locara** (`v1.9.0`, December 2026).
+
+### Studio 1.9.0
+
+See [the changelog](../CHANGELOG.md) for user-facing changes. Use the complete Release TRX for test counts. Run the release version gate against the intended tag and verify the checksum and packaged notices. Preserve explicit transfer permission, recovery journals, schema v6 and approval gates.
+
+Unreal display options apply at build time. Logical mode is the default. Scope group overrides and experimental detection to the scanned source and package. Manual overrides precede automatic shaping. Keep detection off by default and restrict automatic processing to subtitles mode. A project with native Arabic support should require no extra display settings. Verify display fingerprints, stale reviews and installation receipts when changing this pipeline.
+
+### Player sharing in 1.9.0
+
+New player recovery data uses the dedicated LocaraPlayer directory. Older receipts remain discoverable for the same destination. A player-only directory and UI fonts must never shadow the existing Locara2 workspace. Preserve the current profile when both have workspace data. Use a disposable user profile for standalone UI tests.
+
+Run `scripts/Publish-Windows.ps1` to build both application entry points. The Windows release embeds the offline player executable. A normal developer build has no bundled installer. Keep the four-file outer ZIP and validate both nested and outer debug metadata. Test an extracted player package against a disposable matching copy, restore, compare SHA-256, then try changed originals and damaged payloads. Validate import defaults separately using two projects.
 
 ### Changes in v1.8.2
 
 - Keep the original project folder until all pending installations have been restored. Opening a project inspects its journal. An unreadable or ambiguous record blocks installation and receipt cleanup. The CLI command `restore <project> <receipt> [--destination <copy>]` checks the source identity and copy destination. Legacy copy receipts require the original package manifests and explicit destination. Project names alone cannot prove unique legacy ownership.
 - Desktop defaults to a masked, session-only Unreal key for new sources. The CLI option `scan --aes-key` applies only to that scan. The separate `aes-key` command persists a key for the current source, and `--clear` removes it. Arguments can appear in shell history. Existing saved keys remain readable. Default backups omit saved keys and retain project text and paths.
 - A new scan invalidates old bridge previews. Retry missing, stale or invalid rows after refresh. Import limits are 64 MiB and 500,000 data rows for review CSV, 128 MiB for an Agent Pack manifest, 500 entries per batch, 16 MiB per reply and 256 MiB for all replies.
-- The GameMaker shaping option participates in preview freshness. QA counts approvals within the chosen categories. Synthetic tests cover mixed Unreal packages, interrupted deployment, scan isolation, bridge progress, cost planning, backup privacy and updater acknowledgement. Field checks remain for live Steam, Unity plugin lifecycle, packaged updates and nonstandard archives.
+- The GameMaker shaping option participates in preview freshness. QA counts approvals within the chosen categories. Synthetic tests cover mixed Unreal packages, interrupted deployment, scan isolation, bridge progress, cost planning, backup privacy and updater acknowledgement. Field checks remain for live Steam, Unity plugin lifecycle, the live GitHub update flow and nonstandard archives.
 
 ---
 
 ## 1. Build, Test, CI & Publish Commands
 
-- **SDK:** `.NET 10.0.404` pinned in [global.json](../global.json) (`TreatWarningsAsErrors=true`, `RestorePackagesWithLockFile=true`).
-- **Build & Test (`518` xUnit tests):**
+- **SDK:** [global.json](../global.json) requires exactly `.NET 10.0.404` with roll-forward disabled. CI checks `dotnet --version` before restore. When upgrading the SDK, review both the solution and Windows publish locks. A patch change can alter the `Microsoft.NET.ILLink.Tasks` version required for single-file publishing.
+- **Build & Test:**
   ```powershell
   dotnet restore Locara.slnx --locked-mode
   dotnet build Locara.slnx -c Release --no-restore -p:TreatWarningsAsErrors=true
@@ -22,12 +34,21 @@ Concise engineering reference for maintaining and extending **Locara** (`v1.8.2`
   # Fast local iteration (skips 7 Slow scale tests):
   dotnet test Locara.slnx -c Release --no-build --filter "Category!=Slow"
   ```
-- **Continuous Integration:** Automated privacy guard, locked NuGet restore, Release build, xUnit suite, and tagged archive packaging run in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+- **Continuous Integration:** [CI](../.github/workflows/ci.yml) runs the privacy guard, locked NuGet restore, Release build, xUnit suite and Windows packaging checks. Pull requests run the fast suite. Main pushes and manual runs exercise full packaging without uploading or publishing. Only version tag pushes upload the current package pair and start the release job.
 - **Windows x64 Release Package (`Locara-windows-x64.zip` + `.sha256`):**
   ```powershell
+  powershell -ExecutionPolicy Bypass -File scripts/Test-WindowsPackage.Tests.ps1
   powershell -ExecutionPolicy Bypass -File scripts/Publish-Windows.ps1
   ```
   *(Pass `-Dotnet 'path\to\dotnet.exe'` if using a side-by-side .NET 10 SDK installation.)*
+  The packaging script verifies the four entries against their source files and runs the privacy and checksum checks before moving the pair into its release directory. To recheck a downloaded ZIP, place the matching `.sha256` file beside it and run `./scripts/Test-WindowsPackage.ps1 -ArchivePath ./Locara-windows-x64.zip`. Pattern checks cannot rule out every private value. A matching checksum confirms integrity against that checksum file and does not authenticate its publisher.
+  The verifier scans decompressed ZIP members for local paths, account names and credential patterns, including UTF-16LE text. It does not unpack nested resources. When changing dependencies, review new CodeView path digests and native runtime source paths before allowing them in the executable.
+
+- **Isolated Windows update check.** Use trusted binaries only. After the Release build, supply an older standalone executable, the candidate ZIP with its matching checksum, and the pinned SDK executable.
+  ```powershell
+  ./scripts/Test-WindowsUpdate.ps1 -PreviousExecutable $previousExe -Package $candidateZip -Dotnet $dotnetExe
+  ```
+  The check uses the current updater with local release responses and a disposable installation. It exercises startup acknowledgement, automatic rollback and recovery with a locked executable. It runs real desktop processes on a private Windows desktop. It does not exercise the live GitHub transport or the update button.
 
 ---
 
@@ -48,7 +69,7 @@ All files remain in `namespace Locara.Core;` and are organized into domain subdi
 | `Discovery/LocalizationScout.cs` / `Discovery/DeploymentAdvisor.cs` | Layer 2 token-budgeted AI schema analyzer with anti-hallucination validation + Layer 3 engine-aware deployment advisor |
 | `Project/ProjectService.cs` / `Project/ProjectService.Scan.cs` / `Project/ProjectService.ScanPolicy.cs` / `Project/ProjectService.Build.cs` | Modularized source/package discovery, two-pass scan with composite `.uasset+.uexp` fingerprinting, implicit English template detection in explicit localization directories (auto-excluding locale-named and non-English-content siblings), unified `ClassifyScanErrors` & `ResolveTargetLanguageSlot`, file catalog & AI Scout application, Gettext `.pot -> .po` delivery, target language slot routing, and verified builds |
 | `Project/BuildContext.cs` / `Project/EngineBuildHandlers.cs` | Short-lock `BuildDbSnapshot` loader, shared build context, decoupled engine-specific binary build handlers (Unity single & split TMP hosts, Unreal standalone/pak, Godot, GameMaker, loose/archive), and streamed deferred fallbacks |
-| `Formats/Formats.cs` / `Formats/CatalogFormats.cs` / `Formats/StructuredTextFormats.cs` / `Formats/StarTruckerCatalog.cs` | `JSON`/`JSONC`, `CSV`/`TSV`, `XML`/`XLIFF`, repeated-key `INI`, `YAML`, `TOML`, `.strings`, `Lua`, `LocalizationTextFormat` (`loc-txt`), `PO`/`POT`, `XLSX`, `Ren’Py`, `StarTruckerCatalog` |
+| `Formats/Formats.cs` / `Formats/CatalogFormats.cs` / `Formats/StructuredTextFormats.cs` / `Formats/StarTruckerCatalog.cs` | Strict `TextEncodingHelper` (UTF-8/UTF-16LE/UTF-16BE BOM & EOL preservation, UTF-32/invalid-byte/legacy-encoding rejection, bounded `DecodeStreamStrict`) powering `JSON`/`JSONC`, `CSV`/`TSV`, `XML`/`XLIFF`, repeated-key `INI`, `YAML`, `TOML`, `.strings`, `Lua`, `LocalizationTextFormat` (`loc-txt`), `PO`/`POT`, `XLSX`, `Ren’Py`, and `StarTruckerCatalog` |
 | `Engines/Unity/UnityI2Format.cs` | `UnityFsStream`, `UnitySerializedFile` (v17–v26 + external file references), `UnityI2Format`, `UnityArabicDisplayOptions`, generalized `UnityTmpArabicPatcher` (single-file & split `resources.assets` + `sharedassets*.assets` TMP 3.0/3.2 fallback prepend, stale pre-baked glyph/character/kerning table reset + multi-atlas enablement, runtime OpenType `'kern'` neutralization, SDF `_FaceDilate` boost) |
 | `Engines/Unity/UnityBundleFormat.cs` / `Engines/Unity/UnityAssetsFormat.cs` | `Lz4Block`, `UnityFsBundle` (128 KiB block invariant), `UnityBundleFormat`, `UnityAddressablesCatalog` (`catalog.bin`/`catalog.json` CRC sync), and universal Unity `TextAsset` (`classId=49`) extractor/rewriter |
 | `Engines/Unity/XUnityAutoTranslator.cs` / `Engines/Unity/UnityClassicRtlReflow.cs` / `Engines/Unity/UnityClassicRtlPlugin.cs` | `XUnityTranslationFormat` + `BepInEx/` overlay exporter; shared `netstandard2.0` + `net10.0` classic Unity multi-line Arabic RTL reflow engine (linked by `src/Locara.UnityRtlFix/`) + embedded MIT BepInEx 5 runtime plugin (`Locara.UnityRtlFix.dll`) |
@@ -56,11 +77,11 @@ All files remain in `namespace Locara.Core;` and are organized into domain subdi
 | `Engines/Godot/GodotTranslationFormat.cs` | Pure-C# Godot 3 & 4 `RSRC` and compressed `RSCC` (`FastLZ`, `Zlib/Deflate`, `Zstd`, `Gzip`) `.translation` (`OptimizedTranslation` / `PHashTranslation` with SMAZ + `Translation`) |
 | `Engines/GameMaker/GameMakerDataWinFormat.cs` | Streamed GameMaker IFF `FORM` (`data.win` / `game.unx` / `game.ios`) `STRG` reader and rebuilder with structural human-string filtering and 128-byte aligned `TXTR`/`AUDO` pointer shifting; optional `gamemaker_shape_arabic` setting (default `false`) |
 | `Arabic/ArabicTextEngine.cs` / `Arabic/ArabicPreviewFormatter.cs` / `Arabic/ArabicFontCatalog.cs` / `Arabic/StarTruckerDisplay.cs` | Standalone `ArabicTextEngine` (native Windows `icu.dll` Arabic shaping, UAX #9 BiDi, DP tag-safe `WrapArabicParagraph`, token validation), live in-game Arabic preview (`PreShaped` with LRM `\u200E` isolation in `DisplayText` only vs `Logical`), bundled OFL 1.1 fonts & bilingual font resolution, and thin `StarTruckerDisplay` wrapper |
-| `Translation/Translation.cs` / `Translation/ApiProvider.Models.cs` / `Translation/ApiProvider.Tls.cs` / `Translation/LocalLlmPresets.cs` | Token masking/validation, multi-turn `ChatTurn[]` API providers, Anthropic ephemeral prompt caching, `TokenUsage` (`CachedInputTokens`, `ReasoningTokens`, `ExtraThinkingTokens`), `SupportsCustomTemperature` reasoning-model guard, `ProviderOptions.TimeoutSeconds` per-request timeout, TLS/model discovery helpers, `LocalLlmPresets` (`Ollama` / `LM Studio` localhost presets), and `ProviderHttpException` honoring HTTP `Retry-After` |
-| `Translation/PreRunCostEstimator.cs` / `Translation/TeamBatchPlanner.cs` / `Translation/ChatBridge.cs` / `Translation/ChatBridgeSession.cs` | Zero-telemetry pre-run token/USD estimator (`PreRunCostEstimator`: categories, Shared TM dry-run savings, `fast`/`team`/`smart` range, per-role routing, `$0.00` local endpoints, Anthropic cache discount) and legal copy-paste + `locara-agent-pack-v1` file-pack subscription bridge (`ChatBridge`: `PendingOnly` / `DraftsForReview` / `AllUnits`) |
+| `Translation/Translation.cs` / `Translation/ApiProvider.Models.cs` / `Translation/ApiProvider.Tls.cs` / `Translation/ProviderCredentialScope.cs` / `Translation/ProviderErrorSanitizer.cs` / `Translation/LocalLlmPresets.cs` | Token masking/validation, origin-scoped credentials (`ProviderCredentialScope`), bounded allowlist HTTP/transport error classification & diagnostic sanitization (`ProviderErrorSanitizer`, `ProviderErrorKind`, `TimeoutException` vs `OperationCanceledException`, and backup diagnostic scrubbing), multi-turn `ChatTurn[]` API providers, Anthropic ephemeral prompt caching, `TokenUsage` (`CachedInputTokens`, `ReasoningTokens`, `ExtraThinkingTokens`), `SupportsCustomTemperature` reasoning-model guard, `ProviderOptions.TimeoutSeconds` per-request timeout, TLS/model discovery helpers, `LocalLlmPresets` (`Ollama` / `LM Studio` localhost presets), and `ProviderHttpException` honoring HTTP `Retry-After` |
+| `Translation/PreRunCostEstimator.cs` / `Translation/TeamBatchPlanner.cs` / `Translation/ChatBridge.cs` / `Translation/ChatBridgeSession.cs` | Zero-telemetry pre-run token/USD estimator (`PreRunCostEstimator`: categories, Shared TM dry-run savings, `fast`/`team`/`smart` range, per-role routing, `$0.00` local endpoints, Anthropic cache discount) and legal copy-paste + `locara-agent-pack-v1` file-pack subscription bridge (`ChatBridge`: `PendingOnly` / `DraftsForReview` / `AllUnits`; batch-bound pack-unique wire IDs `bXXX-<fp>-i`, `PackId`/`BatchFingerprint`/`ScanVersion`/`ScannedPackage` correlation, strict reply/envelope/output-file/dual-location validation, and legacy `locara-agent-pack-v1` read compatibility) |
 | `Translation/TranslationBots.cs` / `Translation/TranslationTeam.cs` / `Translation/TranslationTeam.Persistence.cs` / `Translation/TranslationTeam.Batch.cs` / `Translation/TranslationTeam.Preview.cs` | Autonomous 3-bot pipeline (`GameTermMiner`, `SceneLaneBuilder`, speaker-aware `SceneSessionState`, `LiveGlossary`, `LiveTranslationMemory`, `BotQualityGuard`, `SmartQaEvaluator`), persistent `WorldBrief` & `PlayerAddressMode`, `RouteCooldownGate`, `DraftRevision` resume protection, partial-batch salvage, graceful pause-after-batch (`drainAfterCurrentBatch`), pre-run `ScoutLoreOnlyAsync`, real-bot `PreviewSampleAsync`, `ApplyValidNoteSuggestions`/`CarryForwardNotes`, proactive `maxChars` hints, and single-pass guarded `ShortenLength` shortening |
 | `Quality/PreBuildQaGate.cs` / `Quality/GlossaryConsistencyChecker.cs` / `Quality/UiLengthGuard.cs` | Pre-Build QA Gate (`issues` via `ClassifyScanErrors`, `glossary`, `pending`, `length` with `LengthOverflowUnitIds`), `CompiledGlossary` consistency audit & exact-match fixer, and UI length overflow guard |
-| `Quality/GlossaryExchange.cs` / `Quality/LocaraPatchExchange.cs` / `Quality/ReviewExchange.cs` | Glossary JSON/CSV (`locara-glossary-v1`), `.locara-patch.json` (`locara-patch-v1`), and bilingual review exchange |
+| `Quality/GlossaryExchange.cs` / `Quality/LocaraPatchExchange.cs` / `Quality/ReviewExchange.cs` | Glossary JSON/CSV (`locara-glossary-v1`), `.locara-patch.json` (`locara-patch-v1`), and bilingual review exchange with bounded strict-encoding import decoding (`DecodeStreamStrict`) |
 | `Deployment/PackageInstaller.cs` / `Deployment/PackageInstaller.Recovery.cs` / `Deployment/InstallationOverview.cs` / `Deployment/SteamTrialJournal.cs` / `Deployment/SteamLibrary.cs` / `Deployment/SteamGameTrial.cs` / `Deployment/StarTruckerTrial.cs` / `Deployment/GameRuntime.cs` | Explicit `InPlaceInstallHealth` / `InspectInPlaceStatus`, transactional `DeployInPlace` with SHA-256 backup/restore & companion `.uexp` support, Steam library discovery & auto-restore trials, and game runtime launch/monitor helpers |
 | `Updates/AppUpdateChecker.cs` / `Updates/AppSelfUpdater.cs` | Quiet, opt-out GitHub Releases (`y1nn/Locara`) update checker (SemVer 2.0.0, zero telemetry) + SHA-256 verified standalone self-updater (`Locara-windows-x64.zip` download, swap + restart script) |
 
