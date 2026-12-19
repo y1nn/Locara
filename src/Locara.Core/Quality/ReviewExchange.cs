@@ -48,10 +48,10 @@ public sealed class ReviewExchange(ProjectStore store)
         string path = Path.GetFullPath(file);
         Identity.RequireNoLinks(path);
         using var stream = File.OpenRead(path);
-        if (stream.Length > 64L * 1024 * 1024)
-            throw new InvalidDataException("حجم ملف المراجعة يتجاوز 64 ميغابايت. قسّم المراجعة إلى ملفات أصغر.");
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-        var rows = DelimitedFormat.Parse(reader.ReadToEnd(), ',', maxColumns: Header.Length, maxRows: 500_001);
+        const long maxReviewBytes = 64L * 1024 * 1024;
+        const string sizeError = "حجم ملف المراجعة يتجاوز 64 ميغابايت. قسّم المراجعة إلى ملفات أصغر.";
+        string content = TextEncodingHelper.DecodeStreamStrict(stream, maxReviewBytes, sizeError, out _);
+        var rows = DelimitedFormat.Parse(content, ',', maxColumns: Header.Length, maxRows: 500_001);
         if (rows.Count == 0 || !rows[0].SequenceEqual(Header))
             throw new InvalidDataException("اختر ملف مراجعة CSV صادراً من Locara.");
         string id = ProjectId();

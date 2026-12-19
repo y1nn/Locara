@@ -853,7 +853,8 @@ public sealed partial class UnityBundleFormat : IFormatHandler
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Companion instance API alongside Apply and ApplyWithDisplay.")]
     internal byte[] ApplyToSiblingLocaleBundle(byte[] englishBundleBytes, byte[] targetLocaleBundleBytes,
-        IReadOnlyDictionary<string, string> translations, UnityArabicDisplayOptions? displayOptions = null)
+        IReadOnlyDictionary<string, string> translations, UnityArabicDisplayOptions? displayOptions = null,
+        ISet<string>? diagnosticMatches = null)
     {
         if (translations.Count == 0
             || !UnityFsBundle.IsUnityFs(englishBundleBytes)
@@ -861,8 +862,8 @@ public sealed partial class UnityBundleFormat : IFormatHandler
             return targetLocaleBundleBytes;
 
         var englishBundle = UnityFsBundle.Read(englishBundleBytes);
-        var byTableAndId = new Dictionary<(string TableBaseName, long EntryId), (string English, string? Translated)>();
-        var byId = new Dictionary<long, (string English, string? Translated)>();
+        var byTableAndId = new Dictionary<(string TableBaseName, long EntryId), (string English, string? Translated, string Locator)>();
+        var byId = new Dictionary<long, (string English, string? Translated, string Locator)>();
         var ambiguousIds = new HashSet<long>();
 
         for (int nodeIndex = 0; nodeIndex < englishBundle.Nodes.Count; nodeIndex++)
@@ -884,7 +885,7 @@ public sealed partial class UnityBundleFormat : IFormatHandler
                 {
                     string locator = prefix + entry.Id;
                     string? translated = translations.TryGetValue(locator, out string? t) ? t : null;
-                    var mapped = (entry.Localized, translated);
+                    var mapped = (entry.Localized, translated, locator);
                     byTableAndId[(normTable, entry.Id)] = mapped;
                     if (!byId.TryAdd(entry.Id, mapped))
                         ambiguousIds.Add(entry.Id);
@@ -932,6 +933,7 @@ public sealed partial class UnityBundleFormat : IFormatHandler
                     {
                         if (mapped.Translated != null)
                         {
+                            diagnosticMatches?.Add(mapped.Locator);
                             string finalText = displayOptions != null
                                 ? displayOptions.TransformArabic(mapped.Translated)
                                 : mapped.Translated;
@@ -942,7 +944,7 @@ public sealed partial class UnityBundleFormat : IFormatHandler
                                 continue;
                             }
                         }
-                        else if (!string.IsNullOrWhiteSpace(mapped.English) && mapped.English != entry.Localized)
+                        else if (diagnosticMatches == null && !string.IsNullOrWhiteSpace(mapped.English) && mapped.English != entry.Localized)
                         {
                             newEntries.Add(entry with { Localized = mapped.English });
                             changed = true;
@@ -1308,7 +1310,8 @@ internal static partial class UnityAddressablesCatalog
 
     internal static byte[] PatchJsonCatalog(byte[] original, IReadOnlyList<BundleUpdate> updates, out int updatedCount)
     {
-        string text = Encoding.UTF8.GetString(original);
+        var decoded = TextEncodingHelper.DecodeTextWithMetadata(original);
+        string text = decoded.Text;
         updatedCount = 0;
         foreach (var u in updates)
         {
@@ -1328,7 +1331,9 @@ internal static partial class UnityAddressablesCatalog
                 + text[(sizeIdx + oldSizeToken.Length)..];
             updatedCount++;
         }
-        return Encoding.UTF8.GetBytes(text);
+        return updatedCount == 0
+            ? original
+            : TextEncodingHelper.EncodeText(text, decoded.Encoding, decoded.Preamble);
     }
 
     private static string? FindAddressablesDir(string gameRoot, string bundleRelativePath)

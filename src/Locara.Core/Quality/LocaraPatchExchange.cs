@@ -116,6 +116,8 @@ public static class LocaraPatchExchange
                 writer.WriteEndObject();
             }
 
+            if (new FileInfo(staging).Length > MaxPatchFileBytes)
+                throw new InvalidDataException("Translation exceeds the 64 MB import limit. Use CSV for larger exchanges.");
             File.Move(staging, fullPath, overwrite: true);
             return new PatchExportResult(fullPath, approvedUnits.Count);
         }

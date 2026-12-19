@@ -11,6 +11,11 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../../src/Locara.Desktop/ProviderReadiness.cs" Link="ProviderReadiness.cs" />
+    <Compile Include="../../src/Locara.Desktop/StudioStrings.Diagnostics.cs" Link="StudioStrings.Diagnostics.cs" />
+    <Compile Include="../../src/Locara.Desktop/StudioStrings.cs" Link="StudioStrings.cs" />
+    <Compile Include="../../src/Locara.Desktop/RunOutcome.cs" Link="RunOutcome.cs" />
+    <Compile Include="../../src/Locara.Desktop/ProjectGuide.cs" Link="ProjectGuide.cs" />
     <ProjectReference Include="../../src/Locara.Core/Locara.Core.csproj" />
   </ItemGroup>
 </Project>

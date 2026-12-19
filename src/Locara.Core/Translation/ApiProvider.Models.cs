@@ -18,18 +18,7 @@ public sealed partial class ApiProvider
         {
             string url = cursor == null ? endpoint : $"{endpoint}?{queryParameter}={Uri.EscapeDataString(cursor)}";
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            Authenticate(request, options);
-            using var response = await SendRequest(request, options, cancellation, inspectPrivateCertificate: true);
-            if (!response.IsSuccessStatusCode)
-            {
-                string detail = await ReadErrorDetail(response, cancellation);
-                throw new HttpRequestException($"تعذّر جلب النماذج (HTTP {(int)response.StatusCode}). اكتب اسم النموذج يدوياً إذا كانت خدمة القائمة غير متاحة."
-                    + (detail.Length > 0 ? $" ({detail})" : ""),
-                    null, response.StatusCode);
-            }
-
-            using var stream = await response.Content.ReadAsStreamAsync(cancellation);
-            using var json = await JsonDocument.ParseAsync(stream, cancellationToken: cancellation);
+            using var json = await SendRequest(request, options, cancellation, inspectPrivateCertificate: true);
             var root = json.RootElement;
             string collection = provider == "gemini" ? "models" : "data";
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty(collection, out var entries)
@@ -45,7 +34,7 @@ public sealed partial class ApiProvider
                 string? id = ReadString(entry, provider == "gemini" ? "name" : "id");
                 if (provider == "gemini" && id?.StartsWith("models/", StringComparison.Ordinal) == true)
                     id = id["models/".Length..];
-                if (!string.IsNullOrWhiteSpace(id) && !id.Any(char.IsControl)) models.Add(id);
+                if (!string.IsNullOrWhiteSpace(id) && id.Length <= 256 && !id.Any(char.IsControl)) models.Add(id);
             }
 
             cursor = provider switch
@@ -55,7 +44,7 @@ public sealed partial class ApiProvider
                     ReadString(root, "last_id") ?? throw new InvalidDataException("أعاد الخادم صفحة نماذج بدون معرّف الصفحة التالية."),
                 _ => null
             };
-            if (cursor != null && (!seenCursors.Add(cursor) || seenCursors.Count > 50))
+            if (cursor != null && (cursor.Length > 2048 || cursor.Any(char.IsControl) || !seenCursors.Add(cursor) || seenCursors.Count > 50))
                 throw new InvalidDataException("تعذّر إكمال صفحات قائمة النماذج.");
         } while (!string.IsNullOrEmpty(cursor));
 

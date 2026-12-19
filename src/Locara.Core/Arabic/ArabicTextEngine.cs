@@ -494,37 +494,45 @@ public static partial class ArabicTextEngine
             return Tokens.ValidTagNesting(text, restored) ? restored : null;
         }
 
-        var shaped = new char[core.Length];
-        int error = 0;
-        const uint shapeLetters = 8;
-        int length = ShapeArabic(core, core.Length, shaped, shaped.Length, shapeLetters, ref error);
-        CheckIcu(error);
-
-        nint layout = OpenBidi();
-        if (layout == 0) throw new InvalidOperationException("تعذّر إنشاء سياق ترتيب العربية.");
-        var pinned = GCHandle.Alloc(shaped, GCHandleType.Pinned);
+        EnsureIcuAvailable();
         try
         {
-            SetParagraph(layout, pinned.AddrOfPinnedObject(), length, 1, 0, ref error);
+            var shaped = new char[core.Length];
+            int error = 0;
+            const uint shapeLetters = 8;
+            int length = ShapeArabic(core, core.Length, shaped, shaped.Length, shapeLetters, ref error);
             CheckIcu(error);
-            const ushort keepCombiningMarksAndMirror = 3;
-            var display = new char[length];
-            int written = WriteDisplay(layout, display, length, keepCombiningMarksAndMirror, ref error);
-            CheckIcu(error);
-            string reorderedCore = FixReversedTagPairs(core, new(display, 0, written), tokens);
-            string reordered = prefix + reorderedCore + suffix;
-            foreach (string key in tokens.Keys)
+
+            nint layout = OpenBidi();
+            if (layout == 0) throw new InvalidOperationException("تعذّر إنشاء سياق ترتيب العربية.");
+            var pinned = GCHandle.Alloc(shaped, GCHandleType.Pinned);
+            try
             {
-                if (!reordered.Contains(key, StringComparison.Ordinal))
-                    return null;
+                SetParagraph(layout, pinned.AddrOfPinnedObject(), length, 1, 0, ref error);
+                CheckIcu(error);
+                const ushort keepCombiningMarksAndMirror = 3;
+                var display = new char[length];
+                int written = WriteDisplay(layout, display, length, keepCombiningMarksAndMirror, ref error);
+                CheckIcu(error);
+                string reorderedCore = FixReversedTagPairs(core, new(display, 0, written), tokens);
+                string reordered = prefix + reorderedCore + suffix;
+                foreach (string key in tokens.Keys)
+                {
+                    if (!reordered.Contains(key, StringComparison.Ordinal))
+                        return null;
+                }
+                string result = Tokens.Restore(reordered, tokens);
+                return Tokens.ValidTagNesting(text, result) ? result : null;
             }
-            string result = Tokens.Restore(reordered, tokens);
-            return Tokens.ValidTagNesting(text, result) ? result : null;
+            finally
+            {
+                CloseBidi(layout);
+                pinned.Free();
+            }
         }
-        finally
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
-            CloseBidi(layout);
-            pinned.Free();
+            throw new PlatformNotSupportedException(IcuUnavailableMessage, ex);
         }
     }
 
@@ -703,6 +711,39 @@ public static partial class ArabicTextEngine
                 reordered = reordered[closeKey.Length..] + closeKey;
         }
         return reordered;
+    }
+
+    internal const string IcuUnavailableMessage =
+        "يتطلب تجهيز العرض العربي Windows 10 إصدار 1903 أو أحدث مع توفر مكتبة النظام icu.dll.";
+
+    private static readonly Lazy<bool> WindowsIcuAvailable = new(ProbeWindowsIcu);
+
+    private static bool ProbeWindowsIcu()
+    {
+        if (!OperatingSystem.IsWindows()) return true;
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 18362)) return false;
+        if (!NativeLibrary.TryLoad("icu.dll", out nint handle)) return false;
+        try
+        {
+            return NativeLibrary.TryGetExport(handle, "u_shapeArabic", out _)
+                && NativeLibrary.TryGetExport(handle, "ubidi_open", out _)
+                && NativeLibrary.TryGetExport(handle, "ubidi_setPara", out _)
+                && NativeLibrary.TryGetExport(handle, "ubidi_writeReordered", out _)
+                && NativeLibrary.TryGetExport(handle, "ubidi_close", out _);
+        }
+        finally
+        {
+            NativeLibrary.Free(handle);
+        }
+    }
+
+    internal static void EnsureIcuAvailable() =>
+        EnsureIcuAvailable(OperatingSystem.IsWindows(), OperatingSystem.IsWindowsVersionAtLeast(10, 0, 18362), static () => WindowsIcuAvailable.Value);
+
+    internal static void EnsureIcuAvailable(bool isWindows, bool isWindows1903OrLater, Func<bool> probeIcu)
+    {
+        if (isWindows && (!isWindows1903OrLater || !probeIcu()))
+            throw new PlatformNotSupportedException(IcuUnavailableMessage);
     }
 
     private static void CheckIcu(int error)

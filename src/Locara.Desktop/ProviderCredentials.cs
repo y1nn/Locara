@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
-using System.Text;
 using Locara.Core;
 
 namespace Locara.Desktop;
@@ -11,16 +10,6 @@ internal static class ProviderCredentials
     private const uint Generic = 1;
     private const uint LocalMachine = 2;
     private const int NotFound = 1168;
-
-    private static string IdentityFor(ProviderOptions options, string prefix = "Locara")
-    {
-        var endpoint = ApiProvider.ResolveBaseAddress(options);
-        string connection = options.Provider + "\n" + (options.BaseUrl ?? endpoint.GetLeftPart(UriPartial.Authority));
-        return $"{prefix}/Provider/" + Identity.Hash(Encoding.UTF8.GetBytes(connection));
-    }
-
-    private static string IdentityForProfile(string profileId, string prefix = "Locara") =>
-        $"{prefix}/Profile/" + Identity.Hash(Encoding.UTF8.GetBytes(profileId));
 
     private static string ReadTarget(string target)
     {
@@ -38,24 +27,14 @@ internal static class ProviderCredentials
         finally { CredFree(pointer); }
     }
 
-    internal static string Read(ProviderOptions options, string? profileId = null)
-    {
-        if (!string.IsNullOrWhiteSpace(profileId))
-        {
-            string scoped = ReadTarget(IdentityForProfile(profileId, "Locara"));
-            if (scoped.Length > 0) return scoped;
-            string legacyScoped = ReadTarget(IdentityForProfile(profileId, "Locara2"));
-            if (legacyScoped.Length > 0) return legacyScoped;
-        }
-        string primary = ReadTarget(IdentityFor(options, "Locara"));
-        return primary.Length > 0 ? primary : ReadTarget(IdentityFor(options, "Locara2"));
-    }
+    internal static string Read(ProviderOptions options, string? profileId = null) =>
+        ProviderCredentialScope.Read(options, profileId, ReadTarget);
 
     internal static void Write(ProviderOptions options, string? profileId = null)
     {
         if (options.ApiKey.Length == 0 || options.ApiKey.Length > 1280)
-            throw new ArgumentException("أدخل مفتاحاً صالحاً للحفظ في Windows.");
-        string target = !string.IsNullOrWhiteSpace(profileId) ? IdentityForProfile(profileId) : IdentityFor(options);
+            throw new ArgumentException(StudioStrings.L("أدخل مفتاحاً صالحاً للحفظ في Windows.", "Enter a valid key to save in Windows."));
+        string target = ProviderCredentialScope.Target(options, profileId);
         nint pointer = Marshal.StringToCoTaskMemUni(options.ApiKey);
         try
         {
@@ -69,7 +48,7 @@ internal static class ProviderCredentials
         finally { Marshal.ZeroFreeCoTaskMemUnicode(pointer); }
     }
 
-    private static void DeleteTarget(string target)
+    internal static void DeleteTarget(string target)
     {
         if (!CredDelete(target, Generic, 0))
         {
@@ -78,19 +57,8 @@ internal static class ProviderCredentials
         }
     }
 
-    internal static void Delete(ProviderOptions options, string? profileId = null, bool deleteLegacy = true)
-    {
-        if (!string.IsNullOrWhiteSpace(profileId))
-        {
-            DeleteTarget(IdentityForProfile(profileId, "Locara"));
-            DeleteTarget(IdentityForProfile(profileId, "Locara2"));
-        }
-        if (deleteLegacy || string.IsNullOrWhiteSpace(profileId))
-        {
-            DeleteTarget(IdentityFor(options, "Locara"));
-            DeleteTarget(IdentityFor(options, "Locara2"));
-        }
-    }
+    internal static void Delete(ProviderOptions options, string? profileId = null, bool deleteLegacy = true) =>
+        ProviderCredentialScope.Delete(options, profileId, deleteLegacy, DeleteTarget);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct Credential

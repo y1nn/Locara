@@ -171,33 +171,75 @@ public static partial class PackageInstaller
         return Identity.Hash(Encoding.UTF8.GetBytes(scope + "\n" + normalized));
     }
 
+    // Both user interfaces enter here. Staged installs, Steam trials and live recovery have
+    // separate ownership records and must not be interpreted as exported game copies.
     public static int RestoreCopy(ProjectStore project, string receiptDirectory, string? expectedDestination = null,
         CancellationToken cancellation = default)
     {
+        cancellation.ThrowIfCancellationRequested();
+        ArgumentException.ThrowIfNullOrWhiteSpace(receiptDirectory);
         receiptDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(receiptDirectory));
-        var receipt = Read<InstallReceipt>(Resolve(receiptDirectory, ReceiptName));
+        var receipt = ReadCopyMetadata<InstallReceipt>(receiptDirectory, ReceiptName);
         ValidateReceipt(receipt, cancellation);
-        if (expectedDestination != null && !SameDirectory(receipt.Destination, expectedDestination))
-            throw new InvalidOperationException("The selected copy does not match the receipt destination.");
-        if (receipt.CopyBinding == null && expectedDestination == null)
-            throw new InvalidOperationException($"Legacy receipt. Verify the copy and specify --destination \"{receipt.Destination}\".");
-        if (receipt.CopyBinding == null)
+        string destination = receipt.Destination;
+        if (expectedDestination != null && (string.IsNullOrWhiteSpace(expectedDestination)
+            || !SameDirectory(destination, expectedDestination)))
+            throw new InvalidOperationException("اختر مجلد نسخة اللعبة المطابق لوجهة إيصال التثبيت.");
+        bool legacy = receipt.CopyBinding == null;
+        if (legacy && expectedDestination == null)
+            throw new InvalidOperationException($"Legacy receipt. Verify the copy and specify --destination \"{destination}\".");
+        if (!legacy && receipt.CopyBinding != BindCopy(project, destination))
+            throw new InvalidOperationException("افتح المشروع ومصدر اللعبة اللذين استُخدما لتثبيت هذه النسخة. تحقّق من وجهة الإيصال.");
+
+        string source = project.Info.Source;
+        if (string.IsNullOrWhiteSpace(source) || !Path.IsPathFullyQualified(source)
+            || !project.Query("SELECT scope FROM sources WHERE path=$path", row => row.GetString(0), ("$path", source))
+                .Contains(new ProjectSettings(project).SourceScope))
+            throw new InvalidOperationException("اختر مصدر اللعبة الأصلي في المشروع قبل استعادة النسخة.");
+        Identity.RequireNoLinks(source);
+        string sourceRoot = ResolveInstallDestination(project);
+        if (!Directory.Exists(destination))
+            throw new DirectoryNotFoundException($"لم يُعثر على مجلد النسخة المثبتة. تحقق من المسار: {destination}");
+        if (Identity.Within(destination, receiptDirectory) || Identity.Within(receiptDirectory, destination)
+            || Identity.Within(destination, source) || SameDirectory(destination, sourceRoot)
+            || receipt.Changes.Any(change => Identity.Within(Resolve(destination, change.Path), source)))
+            throw new InvalidOperationException("اختر نسخة لعبة منفصلة عن المصدر ومجلد الإيصال.");
+
+        // Bound receipts can be kept separately. Check the original installation manifest when present.
+        string package = Path.GetDirectoryName(receiptDirectory) ?? throw new InvalidDataException("Invalid receipt directory.");
+        if (legacy || File.Exists(Path.Combine(package, ManifestName)))
         {
-            // Legacy receipts carry no unique project ID. Check both original build manifests
-            // and require the caller to confirm the copy separately.
-            string package = Path.GetDirectoryName(receiptDirectory) ?? throw new InvalidDataException("Invalid receipt directory.");
-            var metadata = Read<JsonElement>(Resolve(package, "manifest.json"));
-            var install = Read<InstallManifest>(Resolve(package, ManifestName));
-            if (!metadata.TryGetProperty("project", out var name) || name.GetString() != project.Info.Name
-                || install.Changes == null || !receipt.Changes.SequenceEqual(install.Changes))
-                throw new InvalidOperationException("The selected project or package does not match the legacy receipt.");
+            var install = ReadCopyMetadata<InstallManifest>(package, ManifestName);
+            if (install.Changes == null || !receipt.Changes.SequenceEqual(install.Changes))
+                throw new InvalidDataException("لا تتطابق ملفات الإيصال مع سجل تثبيت الحزمة. اختر الإيصال الأصلي.");
         }
-        else if (receipt.CopyBinding != BindCopy(project, receipt.Destination))
-            throw new InvalidOperationException("The receipt belongs to a different project, source or game copy.");
-        if (string.IsNullOrWhiteSpace(project.Info.Source) || receipt.Changes.Any(change =>
-            Identity.Within(Resolve(receipt.Destination, change.Path), project.Info.Source)))
-            throw new InvalidOperationException("Choose a separate game copy.");
-        RequireGameClosed(receipt.Destination);
-        return RestoreReceipt(receiptDirectory, receipt, cancellation);
+        if (legacy)
+        {
+            // A legacy receipt has no project ID. Require independent confirmation, both
+            // manifests and agreement with the source files for every replaced original.
+            var metadata = ReadCopyMetadata<JsonElement>(package, "manifest.json");
+            if (metadata.ValueKind != JsonValueKind.Object || !metadata.TryGetProperty("project", out var name)
+                || name.ValueKind != JsonValueKind.String || name.GetString() != project.Info.Name)
+                throw new InvalidOperationException("افتح المشروع الذي أُنشئت منه الحزمة القديمة.");
+            foreach (var change in receipt.Changes)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (change.OriginalHash.Length != 0)
+                    Verify(Resolve(sourceRoot, change.Path), change.OriginalHash, cancellation);
+            }
+        }
+
+        RequireGameClosed(destination);
+        return RestoreReceipt(receiptDirectory, receipt, cancellation, () => RequireGameClosed(destination));
+    }
+
+    private static T ReadCopyMetadata<T>(string directory, string file)
+    {
+        string path = Resolve(directory, file);
+        try { return Read<T>(path); }
+        catch (Exception error) when (error is JsonException or InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new InvalidDataException($"ملف الاستعادة مفقود أو تالف. اختر مجلد الإيصال والحزمة الأصليين: {path}", error);
+        }
     }
 }

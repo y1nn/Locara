@@ -72,7 +72,7 @@ public static class Engines
         if (format is not JsonFormat || (!DataPath.IsMatch(resource.Path)
             && !(rpgDataAtRoot && !resource.Path.Contains('/'))))
             return [];
-        var root = JsonNode.Parse(resource.Bytes);
+        var root = JsonFormat.ParseNode(resource.Bytes);
         var result = new List<TextSlot>();
         foreach (var slot in format.Extract(resource.Bytes))
         {

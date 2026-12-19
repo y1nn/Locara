@@ -7,7 +7,7 @@ namespace Locara.Core;
 
 public static class Tokens
 {
-    private const string Common = @"\[(?:/?[a-z][a-z0-9_.:!=#-]*|[A-Z0-9_]{2,}(?:[=:#.-][^\s\]\r\n]+)?|\d+)\]|\{[^{}\r\n]+\}|%%|%(?:\([^)]+\))?[\d.$+#-]*(?:hh?|ll?|z)?[sdifuxXgeEc]|%[1-9]\d*|\\[A-Za-z]+(?:\[[^\]]*\])?|</?[A-Za-z][^>]*>";
+    private const string Common = @"\[(?:/?[a-z][a-z0-9_.:!=#-]*|[A-Z0-9_]{2,}(?:[=:#.-][^\s\]\r\n]+)?|\d+)\]|\{[^{}\r\n]+\}|%%|%(?:\([^)]+\))?[\d.$+#-]*(?:hh?|ll?|z)?[sdifuxXgeEc]|%[1-9]\d*|\\[A-Za-z]+(?:\[[^\]]*\])?|</>|</?[A-Za-z][^>]*>";
     private static readonly Regex Standard = new(Common, RegexOptions.Compiled);
     private static readonly Regex RpgMaker = new(Common + @"|\\[.$|!><^{}\\]", RegexOptions.Compiled);
     private static readonly Regex PairedMarkup = new(
@@ -58,7 +58,17 @@ public static class Tokens
         if (extra.Count > 0) issues.Add("رموز زائدة: " + string.Join(" ", extra));
         if (FirstMisnestedTag(source) == null && FirstMisnestedTag(target) is { } badTag)
             issues.Add("ترتيب إغلاق وسم غير صحيح: " + badTag);
+        if ((source.Contains("</>", StringComparison.Ordinal) || target.Contains("</>", StringComparison.Ordinal))
+            && !SameRichTags(source, target))
+            issues.Add("تغيّر ترتيب وسوم النص المنسّق.");
         return string.Join(" · ", issues);
+    }
+
+    internal static bool SameRichTags(string source, string target)
+    {
+        static IEnumerable<string> TagsOf(string value) =>
+            Standard.Matches(value).Select(m => m.Value).Where(tag => tag.StartsWith('<'));
+        return TagsOf(source).SequenceEqual(TagsOf(target));
     }
 
     internal static bool ValidTagNesting(string source, string target) =>
@@ -122,7 +132,44 @@ public sealed record TokenUsage(long InputTokens = 0, long OutputTokens = 0, lon
 }
 public sealed record ChatTurn(string Role, string Content);
 public sealed record StructuredResponse(string Content, TokenUsage Tokens);
-public record ProviderOptions(string Provider,string Model,string ApiKey,string? BaseUrl=null,string? Region=null,int BatchSize=15,int MaxCharacters=50000,int MaxRequests=100,int? MaxUnits=null,string? CertificateSha256=null,bool JsonMode=false,int TimeoutSeconds=0);
+public record ProviderOptions(string Provider, string Model, string ApiKey,
+    string? BaseUrl = null, string? Region = null, int BatchSize = 15, int MaxCharacters = 50000, int MaxRequests = 100,
+    int? MaxUnits = null, string? CertificateSha256 = null, bool JsonMode = false, int TimeoutSeconds = 0)
+{
+    // A record copy may change the model or budget, but cannot move a key to another provider or origin.
+    private readonly string originalProvider = Provider;
+    private readonly string? originalBaseUrl = BaseUrl;
+
+    [JsonIgnore]
+    public string ApiKey
+    {
+        get;
+        init
+        {
+            // A keyless template may already have been copied to configure a different server.
+            if (string.IsNullOrEmpty(field))
+            {
+                originalProvider = this.Provider;
+                originalBaseUrl = this.BaseUrl;
+            }
+            field = value;
+        }
+    } = ApiKey ?? "";
+
+    internal HttpMessageHandler? Transport { get; init; }
+    internal TimeSpan? TimeoutOverride { get; init; }
+
+    internal void ValidateCredential(Uri address)
+    {
+        if (ApiKey.Length == 0) return;
+        if (!Provider.Equals(originalProvider, StringComparison.OrdinalIgnoreCase)
+            || (BaseUrl != originalBaseUrl && !ProviderCredentialScope.SameOrigin(address,
+                ApiProvider.ResolveBaseAddress(this with { BaseUrl = originalBaseUrl, ApiKey = "" }))))
+            throw new ArgumentException("تغيّر المزوّد أو الخادم. أدخل مفتاحاً لهذا الاتصال.");
+    }
+
+    public override string ToString() => nameof(ProviderOptions);
+}
 public record TranslationProgress(int Completed,int Total,string Message,TokenUsage? Tokens=null);
 public record TranslationJob(string Id, string Label, string SourceScope, string Package, string Connection,
     Dictionary<string, long> Rows);
@@ -134,10 +181,17 @@ public interface ITranslationProvider
     Task<Dictionary<string,string>> Translate(IReadOnlyList<Unit> units,IReadOnlyDictionary<string,string> glossary,CancellationToken cancellation);
 }
 
-public sealed class ProviderHttpException(string message, System.Net.HttpStatusCode statusCode, TimeSpan? retryAfter = null)
+public sealed class ProviderHttpException(
+    string message,
+    System.Net.HttpStatusCode statusCode,
+    TimeSpan? retryAfter = null,
+    ProviderErrorKind kind = ProviderErrorKind.Unknown,
+    string provider = "")
     : HttpRequestException(message, null, statusCode)
 {
     public TimeSpan? RetryAfter { get; } = retryAfter;
+    public ProviderErrorKind Kind { get; } = kind;
+    public string Provider { get; } = provider;
 }
 
 public sealed partial class ApiProvider : ITranslationProvider
@@ -147,16 +201,18 @@ public sealed partial class ApiProvider : ITranslationProvider
     public const int MaxTimeoutSeconds = 1800;
 
     private const double DefaultTemperature = 0.2;
-    private static readonly HttpClient Client=new(new HttpClientHandler { AllowAutoRedirect = false }){Timeout=Timeout.InfiniteTimeSpan};
+    private static readonly HttpClient Client = new(CreateHandler()) { Timeout = Timeout.InfiniteTimeSpan };
     private readonly ProviderOptions options;
     private readonly string engine;
     public Uri Endpoint { get; }
     public TokenUsage LastTokens { get; private set; } = new();
 
     public static TimeSpan ResolveRequestTimeout(ProviderOptions options) =>
-        TimeSpan.FromSeconds(options.TimeoutSeconds > 0
-            ? Math.Clamp(options.TimeoutSeconds, MinTimeoutSeconds, MaxTimeoutSeconds)
-            : DefaultTimeoutSeconds);
+        options.TimeoutOverride is { } custom && custom > TimeSpan.Zero
+            ? custom
+            : TimeSpan.FromSeconds(options.TimeoutSeconds > 0
+                ? Math.Clamp(options.TimeoutSeconds, MinTimeoutSeconds, MaxTimeoutSeconds)
+                : DefaultTimeoutSeconds);
 
     public ApiProvider(ProviderOptions options, string engine = "")
     {
@@ -194,10 +250,15 @@ public sealed partial class ApiProvider : ITranslationProvider
         };
         if (!Uri.TryCreate(options.BaseUrl ?? defaultBase, UriKind.Absolute, out var address)
             || !(address.Scheme == "https" || (address.Scheme == "http" && address.IsLoopback))
-            || address.UserInfo.Length + address.Fragment.Length + address.Query.Length != 0)
+            || address.Host.Length == 0 || address.UserInfo.Length + address.Fragment.Length + address.Query.Length != 0)
             throw new ArgumentException("أدخل عنوان API صالحاً مع HTTPS أو خادماً محلياً مع HTTP.");
         if (options.ApiKey.Any(char.IsControl) || options.Region?.Any(char.IsControl) == true)
             throw new ArgumentException("Invalid API header value.");
+        options.ValidateCredential(address);
+        if (options.ApiKey.Length > 0 && (ProviderCredentialScope.ContainsKey(Uri.UnescapeDataString(address.AbsoluteUri), options.ApiKey)
+            || ProviderCredentialScope.ContainsKey(options.Model, options.ApiKey)
+            || ProviderCredentialScope.ContainsKey(options.Region ?? "", options.ApiKey)))
+            throw new ArgumentException("أدخل بيانات الاعتماد في حقل المفتاح فقط.");
         CertificatePin(options, address);
         return address;
     }
@@ -233,8 +294,27 @@ public sealed partial class ApiProvider : ITranslationProvider
         Dictionary<string,string> result;
         if(provider=="azure")
         {
-            var rows=doc.RootElement.EnumerateArray().ToList();if(rows.Count!=units.Count)throw new InvalidDataException("Provider result count differs.");
-            result=units.Select((u,i)=>(u.Id,Text:rows[i].GetProperty("translations")[0].GetProperty("text").GetString()!)).ToDictionary(x=>x.Id,x=>x.Text);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("أعاد مزوّد Azure استجابة بتنسيق غير صالح.");
+            var rows = doc.RootElement.EnumerateArray().ToList();
+            if (rows.Count != units.Count)
+                throw new InvalidDataException("Provider result count differs.");
+            result = new Dictionary<string, string>(units.Count, StringComparer.Ordinal);
+            for (int i = 0; i < units.Count; i++)
+            {
+                var row = rows[i];
+                if (row.ValueKind != JsonValueKind.Object
+                    || !row.TryGetProperty("translations", out var translations)
+                    || translations.ValueKind != JsonValueKind.Array
+                    || translations.GetArrayLength() == 0
+                    || translations[0].ValueKind != JsonValueKind.Object
+                    || !translations[0].TryGetProperty("text", out var textEl)
+                    || textEl.ValueKind != JsonValueKind.String)
+                {
+                    throw new InvalidDataException("أعاد مزوّد Azure استجابة بتنسيق غير صالح.");
+                }
+                result[units[i].Id] = textEl.GetString() ?? "";
+            }
         }
         else
         {
@@ -445,7 +525,7 @@ public sealed partial class ApiProvider : ITranslationProvider
             }
             else throw new InvalidDataException(invalid);
         }
-        catch (JsonException error) { throw new InvalidDataException(invalid, error); }
+        catch (JsonException) { throw new InvalidDataException(invalid); }
 
         missingIds = remaining.ToList();
         if (!allowPartial && remaining.Count > 0)
@@ -874,20 +954,32 @@ public sealed partial class ApiProvider : ITranslationProvider
         return sb.ToString();
     }
 
+    // Only known stop codes are suitable for diagnostics. Never forward provider-supplied prose.
+    private static string StopCode(string? value) => value switch
+    {
+        "SAFETY" or "RECITATION" or "MAX_TOKENS" or "BLOCKLIST" or "PROHIBITED_CONTENT" or "STOP"
+            or "length" or "stop" or "content_filter" or "max_tokens" or "end_turn" or "refusal" => value,
+        _ => ""
+    };
+
     private static string? ExtractGeminiText(JsonElement response)
     {
+        if (response.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("استجابة مزوّد Gemini لا تحتوي نصاً قابلاً للقراءة.");
         if (!response.TryGetProperty("candidates", out var candidates) || candidates.ValueKind != JsonValueKind.Array || candidates.GetArrayLength() == 0)
         {
             string reason = response.TryGetProperty("promptFeedback", out var fb) && fb.ValueKind == JsonValueKind.Object
                 && fb.TryGetProperty("blockReason", out var br) && br.ValueKind == JsonValueKind.String
-                ? br.GetString() ?? "" : "";
+                ? StopCode(br.GetString()) : "";
             throw new InvalidDataException(reason.Length > 0
                 ? $"حظر مزوّد Gemini الاستجابة ({reason})."
                 : "أعاد مزوّد Gemini استجابة بلا نتائج (candidates فارغة).");
         }
         var first = candidates[0];
+        if (first.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("استجابة مزوّد Gemini لا تحتوي نصاً قابلاً للقراءة.");
         string finishReason = first.TryGetProperty("finishReason", out var fr) && fr.ValueKind == JsonValueKind.String
-            ? fr.GetString() ?? "" : "";
+            ? StopCode(fr.GetString()) : "";
         if (!first.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Object
             || !content.TryGetProperty("parts", out var parts) || parts.ValueKind != JsonValueKind.Array)
         {
@@ -900,7 +992,8 @@ public sealed partial class ApiProvider : ITranslationProvider
         var fallback = new System.Text.StringBuilder();
         foreach (var part in parts.EnumerateArray())
         {
-            if (!part.TryGetProperty("text", out var text) || text.ValueKind != JsonValueKind.String) continue;
+            if (part.ValueKind != JsonValueKind.Object
+                || !part.TryGetProperty("text", out var text) || text.ValueKind != JsonValueKind.String) continue;
             string? value = text.GetString();
             if (string.IsNullOrEmpty(value)) continue;
             fallback.Append(value);
@@ -916,18 +1009,21 @@ public sealed partial class ApiProvider : ITranslationProvider
 
     private static string? ExtractAnthropicText(JsonElement response)
     {
-        if (!response.TryGetProperty("content", out var blocks) || blocks.ValueKind != JsonValueKind.Array)
+        if (response.ValueKind != JsonValueKind.Object
+            || !response.TryGetProperty("content", out var blocks) || blocks.ValueKind != JsonValueKind.Array)
             throw new InvalidDataException("استجابة Anthropic لا تحتوي محتوى نصياً.");
         var answer = new System.Text.StringBuilder();
         foreach (var block in blocks.EnumerateArray())
         {
-            if ((!block.TryGetProperty("type", out var type) || type.GetString() == "text")
-                && block.TryGetProperty("text", out var value) && value.ValueKind == JsonValueKind.String)
+            if (block.ValueKind != JsonValueKind.Object) continue;
+            bool isTextBlock = !block.TryGetProperty("type", out var type)
+                || (type.ValueKind == JsonValueKind.String && type.GetString() == "text");
+            if (isTextBlock && block.TryGetProperty("text", out var value) && value.ValueKind == JsonValueKind.String)
                 answer.Append(value.GetString());
         }
         if (answer.Length > 0) return answer.ToString();
         string stopReason = response.TryGetProperty("stop_reason", out var sr) && sr.ValueKind == JsonValueKind.String
-            ? sr.GetString() ?? "" : "";
+            ? StopCode(sr.GetString()) : "";
         if (stopReason.Length > 0)
             throw new InvalidDataException($"أنهى مزوّد Anthropic الاستجابة بدون نص ({stopReason}).");
         return null;
@@ -935,11 +1031,14 @@ public sealed partial class ApiProvider : ITranslationProvider
 
     private static string? ExtractOpenAiText(JsonElement response)
     {
-        if (!response.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
+        if (response.ValueKind != JsonValueKind.Object
+            || !response.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
             throw new InvalidDataException("أعاد المزوّد استجابة بلا اختيارات (choices فارغة).");
         var first = choices[0];
+        if (first.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("أعاد المزوّد استجابة بلا اختيارات (choices فارغة).");
         string finishReason = first.TryGetProperty("finish_reason", out var fr) && fr.ValueKind == JsonValueKind.String
-            ? fr.GetString() ?? "" : "";
+            ? StopCode(fr.GetString()) : "";
         if (first.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object)
         {
             if (message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String)
@@ -948,7 +1047,7 @@ public sealed partial class ApiProvider : ITranslationProvider
                 if (!string.IsNullOrWhiteSpace(value)) return value;
             }
             if (message.TryGetProperty("refusal", out var refusal) && refusal.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(refusal.GetString()))
-                throw new InvalidDataException($"رفض النموذج معالجة الدفعة ({refusal.GetString()}).");
+                throw new InvalidDataException("رفض النموذج معالجة الدفعة.");
         }
         if (finishReason.Length > 0)
             throw new InvalidDataException($"أنهى النموذج الاستجابة بدون نص ({finishReason}).");
@@ -966,45 +1065,6 @@ public sealed partial class ApiProvider : ITranslationProvider
         return CleanJsonPayload(text ?? throw new InvalidDataException("استجابة المزوّد فارغة."));
     }
 
-    internal static async Task<string> ReadErrorDetail(HttpResponseMessage response, CancellationToken cancellation)
-    {
-        try
-        {
-            string raw = await response.Content.ReadAsStringAsync(cancellation);
-            if (string.IsNullOrWhiteSpace(raw)) return "";
-            if (raw.Length > 4096) raw = raw[..4096];
-            string extracted = raw;
-            try
-            {
-                using var json = JsonDocument.Parse(raw);
-                var root = json.RootElement;
-                if (root.ValueKind == JsonValueKind.Array && root.GetArrayLength() > 0) root = root[0];
-                if (root.ValueKind == JsonValueKind.Object)
-                {
-                    if (root.TryGetProperty("error", out var error))
-                    {
-                        if (error.ValueKind == JsonValueKind.Object
-                            && error.TryGetProperty("message", out var nested) && nested.ValueKind == JsonValueKind.String)
-                            extracted = nested.GetString() ?? raw;
-                        else if (error.ValueKind == JsonValueKind.String)
-                            extracted = error.GetString() ?? raw;
-                    }
-                    else if (root.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String)
-                        extracted = message.GetString() ?? raw;
-                    else if (root.TryGetProperty("detail", out var detail) && detail.ValueKind == JsonValueKind.String)
-                        extracted = detail.GetString() ?? raw;
-                }
-            }
-            catch (JsonException) { }
-            string normalized = Regex.Replace(extracted, @"[\r\n\t\p{Cc}]+", " ").Trim();
-            return normalized.Length > 200 ? normalized[..200].TrimEnd() + "…" : normalized;
-        }
-        catch (Exception error) when (error is IOException or HttpRequestException or NotSupportedException)
-        {
-            return "";
-        }
-    }
-
     internal static TimeSpan? ParseRetryAfter(System.Net.Http.Headers.RetryConditionHeaderValue? header, DateTimeOffset now)
     {
         TimeSpan? delay = header?.Delta ?? (header?.Date is { } date ? date - now : null);
@@ -1017,27 +1077,22 @@ public sealed partial class ApiProvider : ITranslationProvider
     private async Task<JsonDocument> Send(object body, CancellationToken cancellation)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint) { Content = JsonContent.Create(body) };
-        Authenticate(request, options);
-        using var response=await SendRequest(request, options, cancellation);
-        if (!response.IsSuccessStatusCode)
-        {
-            var retryAfter = ParseRetryAfter(response.Headers.RetryAfter, DateTimeOffset.UtcNow);
-            string detail = await ReadErrorDetail(response, cancellation);
-            throw new ProviderHttpException(
-                "Provider returned HTTP " + (int)response.StatusCode + ". Inspect quota, credentials and model. Retry this batch explicitly."
-                + (detail.Length > 0 ? " (" + detail + ")" : ""),
-                response.StatusCode, retryAfter);
-        }
-        return JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellation));
+        return await SendRequest(request, options, cancellation);
     }
 
     private static void Authenticate(HttpRequestMessage request, ProviderOptions options)
     {
+        if (!ProviderCredentialScope.SameOrigin(ResolveBaseAddress(options), request.RequestUri!))
+            throw new InvalidOperationException("عنوان الطلب خارج نطاق الاتصال المعتمد.");
         string provider = options.Provider.ToLowerInvariant();
-        if(provider=="gemini")request.Headers.Add("x-goog-api-key",options.ApiKey);
-        else if(provider=="anthropic"){request.Headers.Add("x-api-key",options.ApiKey);request.Headers.Add("anthropic-version","2023-06-01");}
-        else if(provider=="azure"){request.Headers.Add("Ocp-Apim-Subscription-Key",options.ApiKey);if(!string.IsNullOrWhiteSpace(options.Region))request.Headers.Add("Ocp-Apim-Subscription-Region",options.Region);}
-        else if(options.ApiKey.Length>0)request.Headers.Authorization=new("Bearer",options.ApiKey);
+        if (provider == "anthropic") request.Headers.Add("anthropic-version", "2023-06-01");
+        if (provider == "azure" && !string.IsNullOrWhiteSpace(options.Region))
+            request.Headers.Add("Ocp-Apim-Subscription-Region", options.Region);
+        if (options.ApiKey.Length == 0) return;
+        if (provider == "gemini") request.Headers.Add("x-goog-api-key", options.ApiKey);
+        else if (provider == "anthropic") request.Headers.Add("x-api-key", options.ApiKey);
+        else if (provider == "azure") request.Headers.Add("Ocp-Apim-Subscription-Key", options.ApiKey);
+        else request.Headers.Authorization = new("Bearer", options.ApiKey);
     }
 }
 
@@ -1185,8 +1240,8 @@ public sealed class TranslationRunner(ProjectStore store)
     internal void RecoverAttempts() => store.Execute("UPDATE attempts SET state='acknowledged' WHERE state='inflight'");
 
     internal static bool CanRetry(Exception error) => error is InvalidDataException or JsonException or TaskCanceledException
-        or KeyNotFoundException or IOException
-        || (error is HttpRequestException http && (
+        or TimeoutException or KeyNotFoundException or IOException
+        || (error is ProviderHttpException { Kind: ProviderErrorKind.QuotaOrBilling } ? false : error is HttpRequestException http && (
             http.StatusCode is System.Net.HttpStatusCode.RequestTimeout or System.Net.HttpStatusCode.TooManyRequests
             || (int?)http.StatusCode >= 500
             || (http.StatusCode == null && http.HttpRequestError != HttpRequestError.SecureConnectionError)));

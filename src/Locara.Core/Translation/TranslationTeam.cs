@@ -41,7 +41,10 @@ public sealed record AgentActivity(int WorkerId, string Role, string Stage, stri
     int BatchId, int RowCount, string Detail, TokenUsage? DeltaTokens = null,
     string Model = "", string Profile = "", string? SampleSource = null, string? SampleTarget = null);
 public sealed record TeamProgress(int Completed, int Total, int Unknown, int Saved, TranslationUsage Usage,
-    string Section = "", string PauseReason = "", AgentActivity? Activity = null);
+    string Section = "", string PauseReason = "", AgentActivity? Activity = null)
+{
+    public long SessionCachedTokens { get; init; }
+}
 
 public sealed record ArabicPromptPreset(
     string Id,
@@ -149,6 +152,9 @@ internal sealed class RouteCooldownGate
 
 public sealed partial class TranslationTeam(ProjectStore store)
 {
+    // One run only. Never persist consent or expand the set of configured worker profiles.
+    public bool AllowWorkerFailover { get; init; }
+
     public const string ScoutFallbackStage = "توزيع بديل";
     private const int MaxWorkers = 16;
     private static readonly object LogLock = new();
@@ -159,11 +165,27 @@ public sealed partial class TranslationTeam(ProjectStore store)
     {
         try
         {
-            string line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}{Environment.NewLine}";
+            string safeLine = ProviderErrorSanitizer.SanitizeText(message, maxLength: 600);
+            string line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {safeLine}{Environment.NewLine}";
             lock (LogLock) File.AppendAllText(logPath, line, System.Text.Encoding.UTF8);
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+    }
+
+    private static string[] CollectSecrets(ProviderOptions primary, IReadOnlyDictionary<string, ProviderOptions>? profiles)
+    {
+        var secrets = new HashSet<string>(StringComparer.Ordinal);
+        if (!string.IsNullOrEmpty(primary.ApiKey)) secrets.Add(primary.ApiKey);
+        if (profiles != null)
+        {
+            foreach (var profile in profiles.Values)
+            {
+                if (!string.IsNullOrEmpty(profile.ApiKey))
+                    secrets.Add(profile.ApiKey);
+            }
+        }
+        return secrets.Count == 0 ? [] : [.. secrets];
     }
 
     private sealed class RunTelemetry
@@ -175,6 +197,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
         public long InputTokens;
         public long OutputTokens;
         public long TotalTokens;
+        public long CachedTokens;
         public volatile bool BudgetStopped;
 
         public RunTelemetry(TeamProgress initial)
@@ -192,7 +215,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
             new(Volatile.Read(ref Completed), total, 0, Volatile.Read(ref Saved),
                 new TranslationUsage(Volatile.Read(ref Characters), Volatile.Read(ref Requests),
                     Volatile.Read(ref InputTokens), Volatile.Read(ref OutputTokens), Volatile.Read(ref TotalTokens)),
-                Section: section, Activity: activity);
+                Section: section, Activity: activity) { SessionCachedTokens = Volatile.Read(ref CachedTokens) };
     }
 
     public static string PromptPreview(string role, TeamSettings settings) => MakeInstructions(role, settings);
@@ -327,6 +350,11 @@ public sealed partial class TranslationTeam(ProjectStore store)
         return new ResolvedRoute(chosenProfile, targetOptions, effectiveModel);
     }
 
+    // Pure preflight for clients that must validate before saving settings or filling drafts.
+    public static void ValidateConfiguration(ProviderOptions options, TeamSettings settings,
+        IReadOnlyDictionary<string, ProviderOptions>? profiles = null) =>
+        ValidateSettings(options, settings, NormalizeProfiles(profiles));
+
     private static void ValidateSettings(ProviderOptions options, TeamSettings settings,
         IReadOnlyDictionary<string, ProviderOptions>? profiles = null)
     {
@@ -421,6 +449,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
         var cooldowns = new RouteCooldownGate();
         var telemetry = new RunTelemetry(Summary(plan));
         string logPath = LogPath;
+        string[] knownSecrets = CollectSecrets(options, profileMap);
         var supRoute = ResolveRoute(plan.Settings, options, profileMap, 0, "supervisor");
         var trRoute = ResolveRoute(plan.Settings, options, profileMap, 0, "translator");
         var rvRoute = ResolveRoute(plan.Settings, options, profileMap, 0, "reviewer");
@@ -450,7 +479,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
             SupervisorState? plannedState;
             for (int retry = 0; ; retry++)
             {
-                try { plannedState = await PlanSections(plan, options, sendStructured, supRoute, cooldowns, telemetry, liveGlossary, cancellation); break; }
+                try { plannedState = await PlanSections(plan, options, sendStructured, supRoute, cooldowns, telemetry, liveGlossary, knownSecrets, cancellation); break; }
                 catch (Exception error) when (retry < 2 && !cancellation.IsCancellationRequested && TranslationRunner.CanRetry(error))
                 {
                     var delay = RetryDelay(error, TimeSpan.FromSeconds(retry + 1), cooldowns, supRoute.CooldownKey);
@@ -467,7 +496,10 @@ public sealed partial class TranslationTeam(ProjectStore store)
                     plannedState = new SupervisorState(Sections: fallbackSections, WorldBrief: worldBrief,
                         Error: "تعذّر تحليل الكشّاف. وُزّعت الأقسام تلقائياً دون تعليمات جديدة.");
                     WriteSupervisor(store, plan.Id, plannedState);
-                    WriteLog(logPath, $"Supervisor fallback: {error.GetType().Name}");
+                    string fallbackDetail = error is ProviderHttpException { StatusCode: { } fallbackCode } httpErr
+                        ? $"{error.GetType().Name} HTTP {(int)fallbackCode} ({httpErr.Kind})"
+                        : error.GetType().Name;
+                    WriteLog(logPath, $"Supervisor fallback: {fallbackDetail}");
                     break;
                 }
             }
@@ -516,7 +548,10 @@ public sealed partial class TranslationTeam(ProjectStore store)
             // Only steal an entire unstarted contiguous lane if this worker finished all its own lanes
             foreach (var kv in workerAssignedLanes)
             {
-                if (kv.Key != workerId && kv.Value.TryDequeue(out nextLane))
+                if (kv.Key != workerId
+                    && SameRoute(WorkerRoute(workerId, "translator"), WorkerRoute(kv.Key, "translator"))
+                    && (fastMode || SameRoute(WorkerRoute(workerId, "reviewer"), WorkerRoute(kv.Key, "reviewer")))
+                    && kv.Value.TryDequeue(out nextLane))
                     return true;
             }
             nextLane = null;
@@ -526,7 +561,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
         var batchById = plan.Batches.ToDictionary(b => b.Id);
         using var runCts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         Exception? fatalError = null;
-        var workerTasks = Enumerable.Range(1, concurrency).Select(workerId => Task.Run(async () =>
+        var workerTasks = workers.Select(workerId => Task.Run(async () =>
         {
             using var worker = new ProjectStore(store.DirectoryPath);
             var defaultRoute = ResolveRoute(plan.Settings, options, profileMap, workerId,
@@ -572,7 +607,8 @@ public sealed partial class TranslationTeam(ProjectStore store)
                         string guidance = assignments.GetValueOrDefault(batch.Section)?.Guidance ?? "";
                         bool completed = await ProcessBatch(worker, workerId, plan, batch, guidance, promptSuffix,
                             laneSession, upcomingLines, liveGlossary, liveTm, send != null, smartReview, options, profileMap,
-                            sendStructured, cooldowns, approveReviewed, fastMode, telemetry, progress, logPath, runCts.Token);
+                            sendStructured, cooldowns, approveReviewed, fastMode, telemetry, progress, logPath, knownSecrets,
+                            AllowWorkerFailover ? concurrency : 0, runCts.Token);
                         if (!completed)
                         {
                             telemetry.BudgetStopped = true;
@@ -593,8 +629,13 @@ public sealed partial class TranslationTeam(ProjectStore store)
                 (plan.Settings.ReviewDrafts || !SameRoute(failure.Route, WorkerRoute(id, "translator"))) &&
                 (fastMode || !SameRoute(failure.Route, WorkerRoute(id, "reviewer")))))
             {
+                // ProcessBatch already handles authorized 503 transfers. Stop this lane
+                // at its durable checkpoint so resume preserves order and route consent.
+                progress?.Report(telemetry.Snapshot(plan.Batches.Length, "",
+                    new AgentActivity(workerId, $"وكيل #{workerId}", "متوقف", "", 0, 0,
+                        ProviderErrorSanitizer.SanitizeDiagnostic(failure.InnerException ?? failure, knownSecrets))));
                 worker.Execute("UPDATE team_runs SET pause_reason=$p WHERE id=$id",
-                    ("$p", failure.Message), ("$id", plan.Id));
+                    ("$p", ProviderErrorSanitizer.SanitizeDiagnostic(failure.InnerException ?? failure, knownSecrets)), ("$id", plan.Id));
             }
             catch (Exception error)
             {
@@ -626,7 +667,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
             }
         }
         cancellation.ThrowIfCancellationRequested();
-        var result = Summary(plan);
+        var result = Summary(plan) with { SessionCachedTokens = telemetry.CachedTokens };
         if (drainAfterCurrentBatch.IsCancellationRequested
             && result.Completed < result.Total
             && string.IsNullOrWhiteSpace(result.PauseReason))
@@ -657,7 +698,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
     private async Task<SupervisorState?> PlanSections(TeamPlan plan, ProviderOptions options,
         Func<TeamRequest, CancellationToken, Task<StructuredResponse>> send, ResolvedRoute route,
         RouteCooldownGate cooldowns, RunTelemetry telemetry,
-        LiveGlossary liveGlossary, CancellationToken cancellation)
+        LiveGlossary liveGlossary, string[] knownSecrets, CancellationToken cancellation)
     {
         var state = ReadSupervisor(store, plan.Id);
         if (state.InFlight || state.Sections != null) return state;
@@ -720,7 +761,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
         catch (Exception error) when (RequestFailure(error))
         {
             cancellation.ThrowIfCancellationRequested();
-            WriteSupervisor(store, plan.Id, state with { InFlight = false, Error = error.Message });
+            WriteSupervisor(store, plan.Id, state with { InFlight = false, Error = ProviderErrorSanitizer.SanitizeDiagnostic(error, knownSecrets) });
             throw;
         }
     }

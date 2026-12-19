@@ -1,0 +1,9 @@
+<Project>
+  <Target Name="_LocaraIncludeDebugSettingsInCompileCache" BeforeTargets="_GenerateCompileDependencyCache">
+    <ItemGroup>
+      <CoreCompileCache Include="DebugType=$(DebugType)" />
+      <CoreCompileCache Include="DebugSymbols=$(DebugSymbols)" />
+      <CoreCompileCache Include="PathMap=$(PathMap)" />
+    </ItemGroup>
+  </Target>
+</Project>

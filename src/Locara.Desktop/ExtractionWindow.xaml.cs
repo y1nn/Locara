@@ -17,6 +17,7 @@ public partial class ExtractionWindow : Window
     public ExtractionWindow(IReadOnlyList<string> resources, Func<string, CancellationToken, ExtractionPreview> inspect)
     {
         InitializeComponent();
+        FlowDirection = StudioStrings.English ? FlowDirection.LeftToRight : FlowDirection.RightToLeft;
         ThemeManager.AttachWindow(this);
         this.inspect = inspect;
         ResourceChoices.ItemsSource = resources;
@@ -33,7 +34,7 @@ public partial class ExtractionWindow : Window
         preview = null;
         SaveRule.IsEnabled = ResetRule.IsEnabled = false;
         TableControls.Visibility = Sample.Visibility = Fields.Visibility = Visibility.Collapsed;
-        Feedback.Text = "جارٍ قراءة المعاينة…";
+        Feedback.Text = StudioStrings.L("جارٍ قراءة المعاينة…", "Reading preview…");
         try
         {
             var result = await Task.Run(() => inspect(resource, current.Token), current.Token);
@@ -55,12 +56,12 @@ public partial class ExtractionWindow : Window
                 var selected = result.Rule?.Fields?.ToHashSet(StringComparer.Ordinal);
                 foreach (var field in result.Fields)
                     if (selected == null || selected.Contains(field.Locator)) Fields.SelectedItems.Add(field);
-                Feedback.Text = "حدّد الحقول التي تريد استخراجها. استخدم Ctrl لاختيار عدة حقول.";
+                Feedback.Text = StudioStrings.L("حدّد الحقول التي تريد استخراجها. استخدم Ctrl لاختيار عدة حقول.", "Select fields to extract. Hold Ctrl for multiple fields.");
                 SaveRule.IsEnabled = result.Fields.Count > 0;
             }
         }
-        catch (OperationCanceledException) { }
-        catch (Exception error) { if (!current.IsCancellationRequested) Feedback.Text = error.Message; }
+        catch (OperationCanceledException) when (current.IsCancellationRequested) { }
+        catch (Exception error) { if (!current.IsCancellationRequested) Feedback.Text = StudioStrings.Error(error); }
         finally { if (request == current) request = null; }
     }
 
@@ -83,7 +84,7 @@ public partial class ExtractionWindow : Window
             string header = i < table.Headers.Count ? table.Headers[i] : "";
             Sample.Columns.Add(new DataGridTextColumn
             {
-                Header = header.Length == 0 ? $"عمود {i + 1} بلا عنوان" : header,
+                Header = header.Length == 0 ? (StudioStrings.English ? $"Unnamed column {i + 1}" : $"عمود {i + 1} بلا عنوان") : header,
                 Binding = new Binding($"[{i}]"),
                 ElementStyle = sourceStyle
             });
@@ -91,7 +92,7 @@ public partial class ExtractionWindow : Window
         Sample.ItemsSource = table.Rows.Select(row => row.Length == width
             ? row : row.Concat(Enumerable.Repeat("", width - row.Length)).ToArray()).ToList();
         Feedback.Text = table.RowsWiderThanHeader is { Count: > 0 } wider
-            ? $"توجد قيم في أعمدة بلا عنوان، منها الصفوف {string.Join("، ", wider)}. سيُضاف العمود الجديد بعد آخر عمود مستخدم."
+            ? (StudioStrings.English ? $"Rows including {string.Join("، ", wider)} have values in unnamed columns. The new column will follow the last used column." : $"توجد قيم في أعمدة بلا عنوان، منها الصفوف {string.Join("، ", wider)}. سيُضاف العمود الجديد بعد آخر عمود مستخدم.")
             : "";
         SaveRule.IsEnabled = headers.Count > 0;
     }
@@ -103,19 +104,19 @@ public partial class ExtractionWindow : Window
             if (Sheets.SelectedItem is not TablePreview table || SourceColumn.SelectedItem is not string source
                 || string.IsNullOrWhiteSpace(TargetColumn.Text))
             {
-                Feedback.Text = "اختر عمود المصدر واكتب اسم عمود الترجمة.";
+                Feedback.Text = StudioStrings.L("اختر عمود المصدر واكتب اسم عمود الترجمة.", "Select a source column and name the translation column.");
                 return;
             }
             string key = (string?)KeyColumn.SelectedItem ?? "";
             string target = TargetColumn.Text.Trim();
             if (source == target || source == key || key == target)
             {
-                Feedback.Text = "اختر أسماء مختلفة لأعمدة المعرّف والمصدر والترجمة.";
+                Feedback.Text = StudioStrings.L("اختر أسماء مختلفة لأعمدة المعرّف والمصدر والترجمة.", "Use different names for the ID, source and translation columns.");
                 return;
             }
             if (new[] { source, key, target }.Any(name => name.Length > 0 && table.Headers.Count(header => header == name) > 1))
             {
-                Feedback.Text = "توجد عناوين أعمدة مكررة. اختر عنواناً فريداً لكل عمود.";
+                Feedback.Text = StudioStrings.L("توجد عناوين أعمدة مكررة. اختر عنواناً فريداً لكل عمود.", "Duplicate column headers. Choose a unique header for each column.");
                 return;
             }
             Rule = new(key, source, target, table.Sheet);

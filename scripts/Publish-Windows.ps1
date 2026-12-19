@@ -13,9 +13,14 @@ try {
     $publishArgs = @(
         'publish', 'src/Locara.Desktop', '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
         '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true', '-p:DebugType=none', '-p:DebugSymbols=false',
-        '-p:NuGetLockFilePath=packages.windows-x64.lock.json', '-p:RestoreLockedMode=true', '-o', $publish
+        '-p:NuGetLockFilePath=packages.windows-x64.lock.json', '-p:RestoreLockedMode=true'
     )
-    & $Dotnet @publishArgs
+    $player = Join-Path $repository 'artifacts/player-win-x64'
+    & $Dotnet @publishArgs '-p:PlayerSetup=true' -o $player
+    if ($LASTEXITCODE -ne 0) { throw "Player setup publish failed with exit code $LASTEXITCODE." }
+    $setup = Join-Path $player 'Arabic-Setup.exe'
+    if (!(Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'Missing player setup.' }
+    & $Dotnet @publishArgs "-p:PlayerSetupPath=$setup" -o $publish
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE." }
 
     New-Item -ItemType Directory -Force -Path $release | Out-Null
@@ -42,22 +47,21 @@ try {
         try {
             if ($zip.Entries.Count -ne $contents.Count) { throw 'Unexpected release contents.' }
             foreach ($file in $contents) {
-                $entry = $zip.GetEntry([IO.Path]::GetFileName($file))
-                if ($null -eq $entry) { throw "Missing release file: $file" }
+                $entryName = [IO.Path]::GetFileName($file)
+                $entry = $zip.GetEntry($entryName)
+                if ($null -eq $entry) { throw "Missing release file: $entryName" }
                 $stream = $entry.Open()
                 try { $packed = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
                 finally { $stream.Dispose() }
                 if ($packed -ne (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash) {
-                    throw "Release file hash mismatch: $file"
+                    throw "Release file hash mismatch: $entryName"
                 }
             }
         }
         finally { $zip.Dispose() }
         $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
         Set-Content -LiteralPath "$archive.sha256" -Value "$hash  $name" -Encoding Ascii
-        if ((Get-Content -LiteralPath "$archive.sha256" -Raw).TrimEnd() -cne "$hash  $name") {
-            throw 'Release checksum verification failed.'
-        }
+        & (Join-Path $PSScriptRoot 'Test-WindowsPackage.ps1') -ArchivePath $archive
         [IO.Directory]::Move($stage, $destination)
         Get-Item -LiteralPath (Join-Path $destination $name), (Join-Path $destination "$name.sha256")
     }

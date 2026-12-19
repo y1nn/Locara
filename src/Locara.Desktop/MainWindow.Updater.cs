@@ -13,7 +13,7 @@ public partial class MainWindow
     private void UpdateBadgeClick(object sender, RoutedEventArgs e)
     {
         SelectStage(SettingsPage);
-        SettingsTabApi.IsChecked = true;
+        SettingsTabApp.IsChecked = true;
         SettingsTabUpdates.IsExpanded = true;
         AppUpdatesSettingsCard?.BringIntoView();
     }
@@ -56,7 +56,7 @@ public partial class MainWindow
     {
         if (work != null)
         {
-            Status.Text = "انتظر اكتمال العملية الجارية قبل تحديث Locara.";
+            Notify(StudioStrings.L("انتظر اكتمال العملية الجارية قبل تحديث Locara.", "Wait for the current operation before updating Locara."), NoticeKind.Warning);
             return;
         }
         if (selfUpdating || latestUpdateResult is not { CanSelfUpdate: true } release) return;
@@ -65,38 +65,39 @@ public partial class MainWindow
         if (!eligibility.CanInstall)
         {
             string guidance =
-                "لا يمكن تحديث هذه النسخة تلقائياً:\n" + eligibility.Reason + "\n\n" +
-                "يمكنك تنزيل الإصدار الجديد يدوياً من صفحة الإصدار على GitHub ثم استبدال ملفات البرنامج بها.";
-            Status.Text = "التحديث التلقائي غير متاح لهذه النسخة — استخدم صفحة الإصدار على GitHub.";
-            MessageBox.Show(this, guidance, "التحديث التلقائي غير متاح", MessageBoxButton.OK, MessageBoxImage.Information);
+                StudioStrings.L("لا يمكن تحديث هذه النسخة تلقائياً:\n", "Cannot automatically update this copy.\n") + StudioStrings.Diagnostic(eligibility.Reason) + "\n\n" +
+                StudioStrings.L("يمكنك تنزيل الإصدار الجديد يدوياً من صفحة الإصدار على GitHub ثم استبدال ملفات البرنامج بها.", "Download the new version manually from GitHub Releases.");
+            Notify(StudioStrings.L("التحديث التلقائي غير متاح لهذه النسخة — استخدم صفحة الإصدار على GitHub.", "Automatic updates are unavailable for this copy. Use GitHub Releases."));
+            MessageBox.Show(this, guidance, StudioStrings.L("التحديث التلقائي غير متاح", "Automatic updates unavailable"), MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
         string tag = release.LatestVersion?.ToTagString() ?? release.LatestTag ?? "";
         if (MessageBox.Show(this,
-                $"سيُنزّل Locara الإصدار {tag} من GitHub الرسمي ويتحقق من بصمة SHA-256 قبل أي تثبيت.\nلن يُغلق البرنامج قبل موافقتك على إعادة التشغيل.\n\nهل تريد المتابعة؟",
-                "تنزيل التحديث الموثّق", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes) != MessageBoxResult.Yes)
+                (StudioStrings.English ? $"Locara will download version {tag} from the official GitHub repository and verify SHA-256 before installation.\nLocara will stay open until you approve restarting.\n\nContinue?" : $"سيُنزّل Locara الإصدار {tag} من GitHub الرسمي ويتحقق من بصمة SHA-256 قبل أي تثبيت.\nلن يُغلق البرنامج قبل موافقتك على إعادة التشغيل.\n\nهل تريد المتابعة؟"),
+                StudioStrings.L("تنزيل التحديث الموثّق", "Download verified update"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes) != MessageBoxResult.Yes)
             return;
 
-        using var cts = new CancellationTokenSource();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(recoveryLifetime.Token);
         selfUpdateCts = cts;
         SetSelfUpdateBusy(true);
-        SelfUpdateProgressText.Text = "جارٍ بدء التنزيل…";
+        SelfUpdateProgressText.Text = StudioStrings.L("جارٍ بدء التنزيل…", "Starting download…");
         var progress = new Progress<UpdateDownloadProgress>(p =>
         {
+            if (selfUpdateCts != cts || cts.IsCancellationRequested) return;
             SelfUpdateProgressBar.IsIndeterminate = p.TotalBytes is null or <= 0;
             if (!SelfUpdateProgressBar.IsIndeterminate)
                 SelfUpdateProgressBar.Value = Math.Clamp(p.Percent, 0, 100);
             string size = p.TotalBytes is > 0
-                ? $"{p.BytesReceived / 1048576.0:0.0} / {p.TotalBytes.Value / 1048576.0:0.0} ميغابايت"
-                : $"{p.BytesReceived / 1048576.0:0.0} ميغابايت";
+                ? (StudioStrings.English ? $"{p.BytesReceived / 1048576.0:0.0} / {p.TotalBytes.Value / 1048576.0:0.0} MB" : $"{p.BytesReceived / 1048576.0:0.0} / {p.TotalBytes.Value / 1048576.0:0.0} ميغابايت")
+                : (StudioStrings.English ? $"{p.BytesReceived / 1048576.0:0.0} MB" : $"{p.BytesReceived / 1048576.0:0.0} ميغابايت");
             string stage = p.Stage switch
             {
-                "download" => "تنزيل الحزمة",
-                "sha256" => "جلب بصمة SHA-256",
-                "verify" => "التحقق من البصمة",
-                "extract" => "فك الضغط الآمن",
-                "ready" => "جاهز",
+                "download" => StudioStrings.L("تنزيل الحزمة", "Downloading package"),
+                "sha256" => StudioStrings.L("جلب بصمة SHA-256", "Fetching SHA-256"),
+                "verify" => StudioStrings.L("التحقق من البصمة", "Verifying checksum"),
+                "extract" => StudioStrings.L("فك الضغط الآمن", "Extracting safely"),
+                "ready" => StudioStrings.L("جاهز", "Ready"),
                 _ => p.Stage
             };
             SelfUpdateProgressText.Text = $"{stage} — {size}";
@@ -106,55 +107,49 @@ public partial class MainWindow
         try
         {
             staged = await AppSelfUpdater.DownloadAndVerifyAsync(release, progress, cancellation: cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
+            if (!IsLoaded) return;
+            SelfUpdateProgressPanel.Visibility = Visibility.Visible;
+            SelfUpdateProgressBar.Value = 100;
+            SelfUpdateProgressText.Text = (StudioStrings.English ? $"Version {staged.Tag} downloaded and SHA-256 verified." : $"✓ نُزّل الإصدار {staged.Tag} وتم التحقق من بصمة SHA-256.");
+
+            if (work != null || preparingTeam || openingProject || !SaveEdits())
+            {
+                Notify(StudioStrings.L("التحديث جاهز لكن العملية الجارية تمنع إعادة التشغيل الآن — أعد المحاولة لاحقاً.", "Update ready. Finish the current operation before restarting."));
+                return;
+            }
+
+            if (MessageBox.Show(this,
+                    (StudioStrings.English ? $"Version {staged.Tag} downloaded and verified.\nLocara will close to apply the update and restart automatically, with rollback on failure.\n\nRestart now?" : $"تم تنزيل الإصدار {staged.Tag} والتحقق من سلامته.\nسيُغلق Locara الآن لتطبيق التحديث ثم يُعاد تشغيله تلقائياً (مع تراجع آمن عند الفشل).\n\nهل تريد إعادة التشغيل الآن؟"),
+                    StudioStrings.L("إعادة التشغيل لتطبيق التحديث", "Restart to apply update"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes) != MessageBoxResult.Yes)
+            {
+                Notify(StudioStrings.L("لم يُطبّق التحديث. يمكنك إعادة المحاولة في أي وقت.", "Update pending. Retry whenever you are ready."), NoticeKind.Warning);
+                return;
+            }
+
+            cts.Token.ThrowIfCancellationRequested();
+            if (work != null || preparingTeam || openingProject || !SaveEdits()) return;
+            AppSelfUpdater.LaunchSwapAndRestart(staged);
+            staged = null;
+            selfUpdateCts = null;
+            Application.Current.Shutdown();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
-            Status.Text = "أُلغي تنزيل التحديث.";
-            SelfUpdateProgressText.Text = "أُلغي التنزيل ولم يتغيّر شيء.";
+            Notify(StudioStrings.L("أُلغي تنزيل التحديث.", "Update download cancelled."), NoticeKind.Cancelled);
+            SelfUpdateProgressText.Text = StudioStrings.L("أُلغي التنزيل ولم يتغيّر شيء.", "Download cancelled. Nothing changed.");
         }
         catch (Exception error)
         {
-            Status.Text = "تعذّر تنزيل أو توثيق التحديث — لم يتغيّر شيء. يمكنك استخدام صفحة الإصدار على GitHub.";
-            SelfUpdateProgressText.Text = error.Message;
+            Notify(StudioStrings.Error(error), NoticeKind.Error);
         }
         finally
         {
+            if (staged != null) TryDeleteStagedUpdate(staged);
             selfUpdateCts = null;
             if (IsLoaded) SetSelfUpdateBusy(false);
         }
 
-        if (staged == null || !IsLoaded) return;
-        SelfUpdateProgressPanel.Visibility = Visibility.Visible;
-        SelfUpdateProgressBar.Value = 100;
-        SelfUpdateProgressText.Text = $"✓ نُزّل الإصدار {staged.Tag} وتم التحقق من بصمة SHA-256.";
-
-        if (work != null || !SaveEdits())
-        {
-            Status.Text = "التحديث جاهز لكن العملية الجارية تمنع إعادة التشغيل الآن — أعد المحاولة لاحقاً.";
-            TryDeleteStagedUpdate(staged);
-            return;
-        }
-
-        if (MessageBox.Show(this,
-                $"تم تنزيل الإصدار {staged.Tag} والتحقق من سلامته.\nسيُغلق Locara الآن لتطبيق التحديث ثم يُعاد تشغيله تلقائياً (مع تراجع آمن عند الفشل).\n\nهل تريد إعادة التشغيل الآن؟",
-                "إعادة التشغيل لتطبيق التحديث", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes) != MessageBoxResult.Yes)
-        {
-            Status.Text = "لم يُطبّق التحديث. يمكنك إعادة المحاولة في أي وقت.";
-            TryDeleteStagedUpdate(staged);
-            return;
-        }
-
-        try
-        {
-            AppSelfUpdater.LaunchSwapAndRestart(staged);
-            Application.Current.Shutdown();
-        }
-        catch (Exception error)
-        {
-            Status.Text = "تعذّر بدء تطبيق التحديث: " + error.Message;
-            MessageBox.Show(this, error.Message + "\n\nيمكنك تنزيل الإصدار يدوياً من صفحة الإصدار على GitHub.",
-                "تعذّر تطبيق التحديث", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
     }
 
     private static void TryDeleteStagedUpdate(StagedAppUpdate staged)

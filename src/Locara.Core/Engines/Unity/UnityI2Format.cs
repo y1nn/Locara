@@ -1295,7 +1295,7 @@ public sealed class UnityI2Format : IFormatHandler
     internal static void ApplyToFile(string sourceFilePath, string destinationFilePath,
         IReadOnlyDictionary<string, string> translations, ArabicFontChoice? fontChoice,
         CancellationToken cancellation, out bool arabicFontPatched, UnityArabicDisplayOptions? displayOptions = null,
-        string? targetLocaleCode = null)
+        string? targetLocaleCode = null, ISet<string>? diagnosticMatches = null)
     {
         arabicFontPatched = false;
         string file = Path.GetFileName(sourceFilePath);
@@ -1303,13 +1303,13 @@ public sealed class UnityI2Format : IFormatHandler
         {
             byte[] resAssets = UnityFsStream.TryReadNode(sourceFilePath, "resources.assets")
                 ?? throw new InvalidDataException("لم يُعثر على resources.assets داخل data.unity3d.");
-            byte[] patchedRes = ApplyToResources(resAssets, translations, fontChoice, out arabicFontPatched, displayOptions, targetLocaleCode);
+            byte[] patchedRes = ApplyToResources(resAssets, translations, fontChoice, out arabicFontPatched, displayOptions, targetLocaleCode, diagnosticMatches);
             UnityFsStream.PatchNode(sourceFilePath, destinationFilePath, "resources.assets", patchedRes, cancellation);
             return;
         }
 
         byte[] orig = File.ReadAllBytes(sourceFilePath);
-        byte[] updated = ApplyToResources(orig, translations, fontChoice, out arabicFontPatched, displayOptions, targetLocaleCode);
+        byte[] updated = ApplyToResources(orig, translations, fontChoice, out arabicFontPatched, displayOptions, targetLocaleCode, diagnosticMatches);
         Directory.CreateDirectory(Path.GetDirectoryName(destinationFilePath)!);
         File.WriteAllBytes(destinationFilePath, updated);
     }
@@ -1357,7 +1357,7 @@ public sealed class UnityI2Format : IFormatHandler
 
     internal static byte[] ApplyToResources(byte[] resAssets, IReadOnlyDictionary<string, string> translations,
         ArabicFontChoice? fontChoice, out bool arabicFontPatched, UnityArabicDisplayOptions? displayOptions = null,
-        string? targetLocaleCode = null)
+        string? targetLocaleCode = null, ISet<string>? diagnosticMatches = null)
     {
         arabicFontPatched = false;
         if (translations.Count == 0) return resAssets;
@@ -1388,6 +1388,7 @@ public sealed class UnityI2Format : IFormatHandler
                 if (term.TermType == 0 && targetIdx < term.Languages.Count
                     && translations.TryGetValue(locator, out string? translated))
                 {
+                    diagnosticMatches?.Add(locator);
                     if (translated != term.Languages[targetIdx])
                     {
                         bool shouldShapeI2 = (arabicFontPatched || displayOptions != null) && opts.ShapeArabic;
@@ -1404,7 +1405,7 @@ public sealed class UnityI2Format : IFormatHandler
                         updatedTerms.Add(term);
                     }
                 }
-                else if (isAlternateSlot && term.TermType == 0
+                else if (diagnosticMatches == null && isAlternateSlot && term.TermType == 0
                     && primaryIdx < term.Languages.Count && targetIdx < term.Languages.Count
                     && term.Languages[targetIdx] != term.Languages[primaryIdx])
                 {

@@ -22,6 +22,8 @@ public partial class MainWindow
     private void SchedulePreRunCostEstimate()
     {
         if (!IsLoaded || PreRunCostCard == null) return;
+        UpdateCostDisclosure();
+        costEstimateGeneration++;
         if (costEstimateTimer == null)
         {
             costEstimateTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
@@ -86,12 +88,7 @@ public partial class MainWindow
         {
             if (profile.Id == activeProfileId)
             {
-                string activeName = string.IsNullOrWhiteSpace(ProfileNameInput?.Text)
-                    ? profile.Name
-                    : ProfileNameInput.Text.Trim();
-                map[activeName] = primary;
-                if (!activeName.Equals(profile.Name, StringComparison.OrdinalIgnoreCase))
-                    map[profile.Name] = primary;
+                map[profile.Name] = primary;
                 continue;
             }
             map[profile.Name] = new ProviderOptions(
@@ -113,6 +110,7 @@ public partial class MainWindow
     private void ResetPreRunCostEstimateUi(string headline, string detail, string scopeBadge = "")
     {
         if (PreRunCostCard == null) return;
+        PlanRecommendation.Text = L("اختر اتصالاً جاهزاً أو استخدم المحرر أو المحادثة دون مفتاح.", "Use a configured connection, or start with the editor or chat without a key.");
         CostEstimateScopeBadge.Text = scopeBadge;
         CostEstimateHeadline.Text = headline;
         CostEstimateHeadline.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
@@ -132,14 +130,16 @@ public partial class MainWindow
 
         if (projectPath is not { } path)
         {
-            ResetPreRunCostEstimateUi("—", "افتح مشروعاً لعرض تقدير التوكنز والتكلفة قبل البدء.");
+            ResetPreRunCostEstimateUi("—", StudioStrings.L("افتح مشروعاً لعرض تقدير التوكنز والتكلفة قبل البدء.", "Open a project to estimate tokens and cost."));
             return;
         }
 
+        estimatedBatchCount = null;
+        estimatedSupervisor = false;
         var primaryOptions = TryReadConnectionForEstimate();
         if (primaryOptions == null)
         {
-            ResetPreRunCostEstimateUi("—", "أكمل عنوان API الصالح في «الإعدادات ← الاتصال» لعرض تقدير التكلفة.", "· اتصال غير مكتمل");
+            ResetPreRunCostEstimateUi("—", L("تحقق من عنوان الاتصال وحدود الميزانية في الإعدادات.", "Check the connection URL and limits in Settings to estimate cost."), L("· اتصال غير مكتمل", "· Setup required"));
             return;
         }
 
@@ -185,7 +185,7 @@ public partial class MainWindow
                 try
                 {
                     if (useSharedPrefill)
-                        sharedTm = SharedTranslationMemory.OpenDefault();
+                        sharedTm = SharedTranslationMemory.OpenExistingReadOnly();
 
                     var est = PreRunCostEstimator.Estimate(
                         store: project,
@@ -210,16 +210,20 @@ public partial class MainWindow
 
             if (!result.Scanned || result.Estimate is not { } est)
             {
-                ResetPreRunCostEstimateUi("—", "افحص ملفات اللعبة في المرحلة 1 لعرض تقدير التوكنز والتكلفة.", "· بانتظار الفحص");
+                ResetPreRunCostEstimateUi("—", StudioStrings.L("افحص ملفات اللعبة في المرحلة 1 لعرض تقدير التوكنز والتكلفة.", "Scan game files to estimate tokens and cost."), StudioStrings.L("· بانتظار الفحص", "· Waiting for scan"));
                 return;
             }
 
+            estimatedBatchCount = est.EstimatedBatches;
+            estimatedSupervisor = est.Roles.Any(role => role.Role == "supervisor");
+            RefreshStartButton();
             ApplyPreRunCostEstimateUi(est);
+            if (est.TotalScopeUnits != 0) ShowRecommendedRoute(est, teamSettings);
         }
         catch
         {
             if (generation == costEstimateGeneration && projectPath == path)
-                ResetPreRunCostEstimateUi("—", "تعذّر تحديث التقدير. أعد المحاولة عند انتهاء العملية الحالية.");
+                ResetPreRunCostEstimateUi("—", StudioStrings.L("تعذّر تحديث التقدير. أعد المحاولة عند انتهاء العملية الحالية.", "Estimate unavailable. Try again after the current operation."));
         }
         finally { costEstimateGate.Release(); }
     }
@@ -228,44 +232,52 @@ public partial class MainWindow
     {
         if (est.TotalScopeUnits == 0)
         {
-            ResetPreRunCostEstimateUi("$0.00", "لا توجد نصوص معلّقة في النطاق والفئات المختارة حالياً.", "· 0 نص");
+            ResetPreRunCostEstimateUi("$0.00", StudioStrings.L("لا توجد نصوص معلّقة في النطاق والفئات المختارة حالياً.", "No pending lines in the selected scope and categories."), StudioStrings.L("· 0 نص", "· 0 lines"));
             return;
         }
 
         if (est.UnitsToProcess == 0 && est.SharedTmMatchedUnits > 0)
         {
-            CostEstimateScopeBadge.Text = $"· {est.TotalScopeUnits:N0} نص (الكل في الذاكرة المشتركة)";
+            CostEstimateScopeBadge.Text = (StudioStrings.English ? $"· {est.TotalScopeUnits:N0} lines (all in shared memory)" : $"· {est.TotalScopeUnits:N0} نص (الكل في الذاكرة المشتركة)");
             CostEstimateHeadline.Text = "$0.00";
             CostEstimateHeadline.SetResourceReference(TextBlock.ForegroundProperty, "SuccessFg");
-            CostEstimateTokensText.Text = $"جميع النصوص ({est.SharedTmMatchedUnits:N0}) ستُعبَّأ من الذاكرة المشتركة دون استهلاك توكنز.";
+            CostEstimateTokensText.Text = (StudioStrings.English ? $"Shared memory covers all {est.SharedTmMatchedUnits:N0} lines without using tokens." : $"جميع النصوص ({est.SharedTmMatchedUnits:N0}) ستُعبَّأ من الذاكرة المشتركة دون استهلاك توكنز.");
             ApplySavingsPills(est);
             CostEstimateSetPriceBtn.Visibility = Visibility.Collapsed;
             CostEstimateRolesList.ItemsSource = null;
-            CostEstimateFooterNote.Text = "تقدير محلي فوري بدون إرسال أي بيانات أو قياس عن بُعد.";
+            CostEstimateFooterNote.Text = StudioStrings.L("تقدير محلي فوري بدون إرسال أي بيانات أو قياس عن بُعد.", "Estimated locally. No data or telemetry sent.");
             return;
         }
 
         string modeLabel = est.Mode switch
         {
-            "fast" => "سريع",
-            "team" => "مراجعة شاملة",
-            "review-drafts" => "تدقيق مسودات",
-            _ => "ذكي"
+            "fast" => StudioStrings.L("سريع", "Fast"),
+            "team" => StudioStrings.L("مراجعة شاملة", "Full review"),
+            "review-drafts" => StudioStrings.L("تدقيق مسودات", "Draft review"),
+            _ => StudioStrings.L("ذكي", "Smart")
         };
-        CostEstimateScopeBadge.Text = $"· {est.UnitsToProcess:N0} نص · {est.EstimatedBatches:N0} دفعة · وضع {modeLabel}";
+        CostEstimateScopeBadge.Text = (StudioStrings.English ? $"· {est.UnitsToProcess:N0} lines · {est.EstimatedBatches:N0} batches · {modeLabel} mode" : $"· {est.UnitsToProcess:N0} نص · {est.EstimatedBatches:N0} دفعة · وضع {modeLabel}");
 
         CostEstimateTokensText.Text = est.IsRange
-            ? $"تقدير التوكنز: {est.MinTotalTokens:N0} – {est.MaxTotalTokens:N0} (دخل {est.MinInputTokens:N0}–{est.MaxInputTokens:N0} · خرج {est.MinOutputTokens:N0}–{est.MaxOutputTokens:N0})"
-            : $"تقدير التوكنز: ~{est.MaxTotalTokens:N0} (دخل {est.MaxInputTokens:N0} · خرج {est.MaxOutputTokens:N0})";
+            ? (StudioStrings.English ? $"Estimated tokens {est.MinTotalTokens:N0}–{est.MaxTotalTokens:N0} (input {est.MinInputTokens:N0}–{est.MaxInputTokens:N0} · output {est.MinOutputTokens:N0}–{est.MaxOutputTokens:N0})" : $"تقدير التوكنز: {est.MinTotalTokens:N0} – {est.MaxTotalTokens:N0} (دخل {est.MinInputTokens:N0}–{est.MaxInputTokens:N0} · خرج {est.MinOutputTokens:N0}–{est.MaxOutputTokens:N0})")
+            : (StudioStrings.English ? $"Estimated tokens ~{est.MaxTotalTokens:N0} (input {est.MaxInputTokens:N0} · output {est.MaxOutputTokens:N0})" : $"تقدير التوكنز: ~{est.MaxTotalTokens:N0} (دخل {est.MaxInputTokens:N0} · خرج {est.MaxOutputTokens:N0})");
+
+        if (English)
+        {
+            CostEstimateScopeBadge.Text = $"· {est.UnitsToProcess:N0} lines · {est.EstimatedBatches:N0} batches · {est.Mode}";
+            CostEstimateTokensText.Text = est.IsRange
+                ? $"Estimated tokens · {est.MinTotalTokens:N0}–{est.MaxTotalTokens:N0}"
+                : $"Estimated tokens · {est.MaxTotalTokens:N0} ({est.MaxInputTokens:N0} in · {est.MaxOutputTokens:N0} out)";
+        }
 
         if (est.IsAllLocalFree)
         {
-            CostEstimateHeadline.Text = "$0.00 (محلي)";
+            CostEstimateHeadline.Text = L("$0.00 (محلي)", "$0.00 (local)");
             CostEstimateHeadline.SetResourceReference(TextBlock.ForegroundProperty, "SuccessFg");
         }
         else if (est.HasUnknownPrice && est.MaxCostUsd <= 0)
         {
-            CostEstimateHeadline.Text = "حدّد السعر";
+            CostEstimateHeadline.Text = L("حدّد السعر", "Set price");
             CostEstimateHeadline.SetResourceReference(TextBlock.ForegroundProperty, "WarningFg");
         }
         else
@@ -286,16 +298,16 @@ public partial class MainWindow
         var roleItems = new List<PreRunRoleDisplayItem>(est.Roles.Count);
         foreach (var r in est.Roles)
         {
-            string modelSummary = $"{r.Provider} · {(string.IsNullOrWhiteSpace(r.Model) ? "(بدون نموذج)" : r.Model)}";
+            string modelSummary = $"{r.Provider} · {(string.IsNullOrWhiteSpace(r.Model) ? StudioStrings.L("(بدون نموذج)", "(no model)") : r.Model)}";
             long minTok = r.MinInputTokens + r.MinOutputTokens;
             long maxTok = r.MaxInputTokens + r.MaxOutputTokens;
             string callsTok = r.MinCalls == r.MaxCalls
-                ? $"{r.MaxCalls:N0} طلب · {maxTok:N0} توكن"
-                : $"{r.MinCalls:N0}–{r.MaxCalls:N0} طلب · {minTok:N0}–{maxTok:N0} توكن";
+                ? (StudioStrings.English ? $"{r.MaxCalls:N0} requests · {maxTok:N0} tokens" : $"{r.MaxCalls:N0} طلب · {maxTok:N0} توكن")
+                : (StudioStrings.English ? $"{r.MinCalls:N0}–{r.MaxCalls:N0} requests · {minTok:N0}–{maxTok:N0} tokens" : $"{r.MinCalls:N0}–{r.MaxCalls:N0} طلب · {minTok:N0}–{maxTok:N0} توكن");
             string costText = r.IsLocalFree
-                ? "محلي · $0.00"
+                ? StudioStrings.L("محلي · $0.00", "Local · $0.00")
                 : !r.HasPrice
-                    ? "غير مسعّر"
+                    ? StudioStrings.L("غير مسعّر", "Unpriced")
                     : r.MaxCostUsd - r.MinCostUsd >= 0.0001
                         ? $"~{FormatUsd(r.MinCostUsd)}–{FormatUsd(r.MaxCostUsd)}"
                         : $"~{FormatUsd(r.MaxCostUsd)}";
@@ -305,20 +317,20 @@ public partial class MainWindow
                     ? ResBrush("WarningFg")
                     : ResBrush("TextPrimary");
 
-            roleItems.Add(new PreRunRoleDisplayItem(r.RoleLabel, modelSummary, callsTok, costText, costBrush));
+            roleItems.Add(new PreRunRoleDisplayItem(English ? r.Role : r.RoleLabel, modelSummary, callsTok, costText, costBrush));
         }
         CostEstimateRolesList.ItemsSource = roleItems;
 
         var notes = new List<string>();
         if (est.IsAllLocalFree)
-            notes.Add("خادم محلي على localhost — مجاني بالكامل (التقدير لعدد التوكنز فقط).");
+            notes.Add(StudioStrings.L("خادم محلي على localhost — مجاني بالكامل (التقدير لعدد التوكنز فقط).", "Localhost · no API charge. Only token volume is estimated."));
         else if (est.HasUnknownPrice && est.UnknownPriceModels.Count > 0)
-            notes.Add($"نماذج بلا تسعير محلي: {string.Join("، ", est.UnknownPriceModels)} — أضف سعرها من «الاستهلاك والتكلفة».");
+            notes.Add((StudioStrings.English ? $"Missing local prices for {string.Join("، ", est.UnknownPriceModels)}. Add prices under Usage and cost." : $"نماذج بلا تسعير محلي: {string.Join("، ", est.UnknownPriceModels)} — أضف سعرها من «الاستهلاك والتكلفة»."));
         if (est.IsRange)
-            notes.Add("النطاق يعكس تدقيق الحوارات والشخصيات في الوضع الذكي مع تخطّي القوائم السليمة.");
+            notes.Add(StudioStrings.L("النطاق يعكس تدقيق الحوارات والشخصيات في الوضع الذكي مع تخطّي القوائم السليمة.", "The range includes optional dialogue and character review in smart mode."));
         if (est.AnthropicCacheSavedUsd >= 0.0001)
-            notes.Add($"يتضمّن خصم التخزين المؤقت لتعليمات النظام في Anthropic (~{FormatUsd(est.AnthropicCacheSavedUsd)}).");
-        notes.Add("تقدير محلي تقريبي دون أي إرسال خارجي؛ قد تختلف الأرقام الفعلية تبعاً لطول الردود أو إعادة المحاولات.");
+            notes.Add((StudioStrings.English ? $"Includes the Anthropic system prompt cache discount (~{FormatUsd(est.AnthropicCacheSavedUsd)})." : $"يتضمّن خصم التخزين المؤقت لتعليمات النظام في Anthropic (~{FormatUsd(est.AnthropicCacheSavedUsd)})."));
+        notes.Add(StudioStrings.L("تقدير محلي تقريبي دون أي إرسال خارجي؛ قد تختلف الأرقام الفعلية تبعاً لطول الردود أو إعادة المحاولات.", "Approximate local estimate. Actual usage may vary. No data sent."));
         CostEstimateFooterNote.Text = string.Join(" · ", notes);
     }
 
@@ -332,12 +344,12 @@ public partial class MainWindow
                 : est.SharedTmSavedMaxUsd - est.SharedTmSavedMinUsd >= 0.0001
                     ? $" (~{FormatUsd(est.SharedTmSavedMinUsd)}–{FormatUsd(est.SharedTmSavedMaxUsd)})"
                     : $" (~{FormatUsd(est.SharedTmSavedMaxUsd)})";
-            CostEstimateTmText.Text = $"توفير الذاكرة المشتركة: -{est.SharedTmMatchedUnits:N0} نص{usdPart}";
+            CostEstimateTmText.Text = (StudioStrings.English ? $"Shared memory savings · -{est.SharedTmMatchedUnits:N0} lines{usdPart}" : $"توفير الذاكرة المشتركة: -{est.SharedTmMatchedUnits:N0} نص{usdPart}");
         }
 
         bool showCache = est.AnthropicCacheSavedUsd >= 0.0001;
         if (showCache)
-            CostEstimateCacheText.Text = $"خصم كاش Anthropic: -{FormatUsd(est.AnthropicCacheSavedUsd)}";
+            CostEstimateCacheText.Text = (StudioStrings.English ? $"Anthropic cache discount · -{FormatUsd(est.AnthropicCacheSavedUsd)}" : $"خصم كاش Anthropic: -{FormatUsd(est.AnthropicCacheSavedUsd)}");
 
         CostEstimateTmPill.Visibility = showTm ? Visibility.Visible : Visibility.Collapsed;
         CostEstimateCachePill.Visibility = showCache ? Visibility.Visible : Visibility.Collapsed;

@@ -52,7 +52,7 @@ public partial class MainWindow
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            Status.Text = "تعذّر حفظ جدول الأسعار. " + error.Message;
+            Notify(StudioStrings.L("تعذّر حفظ جدول الأسعار. ", "Cannot save prices. ") + StudioStrings.Error(error), NoticeKind.Error);
         }
     }
 
@@ -102,8 +102,8 @@ public partial class MainWindow
             totalTokens += entry.TotalTokens;
 
             var (price, isCustom) = ResolveModelPrice(entry.Model);
-            string inPriceText = "غير محدد";
-            string outPriceText = "غير محدد";
+            string inPriceText = StudioStrings.L("غير محدد", "Unspecified");
+            string outPriceText = StudioStrings.L("غير محدد", "Unspecified");
             string costText = "—";
             if (price != null)
             {
@@ -135,25 +135,25 @@ public partial class MainWindow
         }
 
         string breakdown = totalThink > 0
-            ? $"دخل: {totalIn:N0} · خرج: {totalOut:N0} · تفكير: {totalThink:N0}"
-            : $"دخل: {totalIn:N0} · خرج: {totalOut:N0}";
+            ? (StudioStrings.English ? $"Input {totalIn:N0} · Output {totalOut:N0} · Reasoning {totalThink:N0}" : $"دخل: {totalIn:N0} · خرج: {totalOut:N0} · تفكير: {totalThink:N0}")
+            : (StudioStrings.English ? $"Input {totalIn:N0} · Output {totalOut:N0}" : $"دخل: {totalIn:N0} · خرج: {totalOut:N0}");
         string costDisplay = totalTokens == 0 ? "$0.00"
-            : unknownPriceModels > 0 && totalCost == 0 ? "حدد السعر"
+            : unknownPriceModels > 0 && totalCost == 0 ? StudioStrings.L("حدد السعر", "Set price")
             : unknownPriceModels > 0 ? $"{FormatUsd(totalCost)}+" : FormatUsd(totalCost);
         string costHint = unknownPriceModels > 0
-            ? $"يوجد {unknownPriceModels} نموذج بلا سعر — حدّده من الجدول"
-            : "تقديري حسب أسعار كل نموذج (قابل للتعديل)";
+            ? (StudioStrings.English ? $"{unknownPriceModels} models have no price. Select a model in the table to set its price." : $"يوجد {unknownPriceModels} نموذج بلا سعر — حدّده من الجدول")
+            : StudioStrings.L("تقديري حسب أسعار كل نموذج (قابل للتعديل)", "Estimate based on editable model prices");
 
         OverviewTotalTokens.Text = totalTokens.ToString("N0");
         OverviewTokensBreakdown.Text = breakdown;
         OverviewTotalCost.Text = costDisplay;
-        OverviewTotalRequests.Text = totalReqs > 0 ? $"{totalReqs:N0} طلب عبر {entries.Count} نموذج" : "0 طلب مسجّل";
+        OverviewTotalRequests.Text = totalReqs > 0 ? (StudioStrings.English ? $"{totalReqs:N0} requests across {entries.Count} models" : $"{totalReqs:N0} طلب عبر {entries.Count} نموذج") : StudioStrings.L("0 طلب مسجّل", "0 requests logged");
 
         UsageSummaryTokens.Text = totalTokens.ToString("N0");
         UsageSummaryBreakdown.Text = breakdown;
         UsageSummaryCost.Text = costDisplay;
         UsageSummaryCostHint.Text = costHint;
-        UsageSummaryRequests.Text = $"{totalReqs:N0} طلب";
+        UsageSummaryRequests.Text = (StudioStrings.English ? $"{totalReqs:N0} requests" : $"{totalReqs:N0} طلب");
         UsageLedgerGrid.ItemsSource = rows;
 
         if (string.IsNullOrWhiteSpace(PriceModelInput.Text) && rows.Count > 0)
@@ -188,19 +188,19 @@ public partial class MainWindow
         string model = (PriceModelInput.Text ?? "").Trim();
         if (model.Length == 0)
         {
-            Status.Text = "اختر نموذجاً من الجدول أو اكتب اسمه أولاً.";
+            Notify(StudioStrings.L("اختر نموذجاً من الجدول أو اكتب اسمه أولاً.", "Select a model or enter its name."), NoticeKind.Warning);
             return;
         }
         if (!TryParseUsd(PriceInputPerMillion.Text, out double inPrice) || !TryParseUsd(PriceOutputPerMillion.Text, out double outPrice))
         {
-            Status.Text = "أدخل سعراً رقمياً صالحاً (مثال: 0.30 للدخل و 2.50 للخرج لكل مليون توكن).";
+            Notify(StudioStrings.L("أدخل سعراً رقمياً صالحاً (مثال: 0.30 للدخل و 2.50 للخرج لكل مليون توكن).", "Enter numeric prices per million tokens, e.g. 0.30 input and 2.50 output."), NoticeKind.Warning);
             return;
         }
         customModelPrices[model] = new ModelPrice(inPrice, outPrice);
         SaveCustomPricing();
         ApplyProjectUsage(lastProjectUsage);
         SchedulePreRunCostEstimate();
-        Status.Text = $"حُفظ سعر النموذج «{model}» (${inPrice:0.##} دخل / ${outPrice:0.##} خرج لكل 1M توكن).";
+        Notify((StudioStrings.English ? $"Saved {model} pricing (${inPrice:0.##} input / ${outPrice:0.##} output per million tokens)." : $"حُفظ سعر النموذج «{model}» (${inPrice:0.##} دخل / ${outPrice:0.##} خرج لكل 1M توكن)."), NoticeKind.Success);
     }
 
     private void ResetModelPrice(object sender, RoutedEventArgs e)
@@ -214,8 +214,8 @@ public partial class MainWindow
         var (suggested, _) = ResolveModelPrice(model);
         PriceInputPerMillion.Text = suggested?.InputPerMillion.ToString("0.####", CultureInfo.InvariantCulture) ?? "";
         PriceOutputPerMillion.Text = suggested?.OutputPerMillion.ToString("0.####", CultureInfo.InvariantCulture) ?? "";
-        Status.Text = suggested != null
-            ? $"أُعيد السعر الافتراضي للنموذج «{model}»."
-            : $"أُزيل السعر المخصّص للنموذج «{model}».";
+        Notify(suggested != null
+            ? (StudioStrings.English ? $"Restored default price for {model}." : $"أُعيد السعر الافتراضي للنموذج «{model}».")
+            : (StudioStrings.English ? $"Removed custom price for {model}." : $"أُزيل السعر المخصّص للنموذج «{model}»."));
     }
 }

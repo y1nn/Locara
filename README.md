@@ -2,6 +2,12 @@
   <img src="docs/assets/locara-banner.jpg" alt="Locara — PC Game Arabic Localization Studio" width="100%" />
 </p>
 
+**Locara Studio 1.9.0** · [Changes](CHANGELOG.md) · [Windows guide](docs/Windows-Release.md)
+
+استخرج نصوص اللعبة، ترجمها وراجع العرض العربي، ثم ثبّت التعريب أو شاركه مع اللاعبين. يعمل Locara على Windows x64 ويحفظ مشاريعك محليًا.
+
+Extract game text, review Arabic translations, and install or share a localization package. Locara runs on Windows x64 and stores projects locally.
+
 <p align="center">
   <a href="#العربية"><strong>العربية</strong></a>
   &nbsp;·&nbsp;
@@ -20,7 +26,7 @@
 
 ## العربية
 
-**Locara** استوديو مجاني ومفتوح المصدر لتعريب ألعاب الحاسوب على نظام **Windows** — يعمل محلياً بالكامل على جهازك بدون خوادم خارجية أو تتبّع.
+**Locara** استوديو مجاني ومفتوح المصدر لتعريب ألعاب الحاسوب على نظام **Windows** — يحفظ المشاريع محليًا. عند استخدام مزوّد سحابي تُرسل إليه النصوص المطلوبة للترجمة، وقد تُحتسب رسوم. يستخدم فحص التحديثات GitHub ويمكن تعطيله.
 
 ### التحميل والتشغيل
 
@@ -33,8 +39,33 @@
 |---|---|
 | **1. الملفات** | استيراد لعبة من Steam أو مجلد أو ملف، وفصل نصوص اللعبة الحقيقية تلقائياً عن ملفات الإعدادات واللغات الأخرى مع معاينة العيّنات. |
 | **2. البوتات** | ترجمة سياقية عبر 3 بوتات مترابطة (الكشّاف والعالم، المترجم بذاكرة مشهد، والمدقق) بمفتاح API الخاص بك، مع اختيار فئات النصوص وإيقاف مؤقت آمن. |
-| **3. المحرّر** | محرّر مقسّم مع معاينة عربية حيّة داخل صندوق اللعبة، وفحص الرموز والمعجم وطول الواجهة، وتبادل حزم التعريب الخفيفة (`.locara-patch.json`) وCSV. |
+| **3. المحرّر** | محرّر مقسّم مع معاينة تقريبية لتشكيل العربية والتفافها، وفحص الرموز والمعجم وطول الواجهة، وتبادل حزم التعريب الخفيفة (`.locara-patch.json`) وCSV. |
+| **المشاركة والاستيراد** | أنشئ ZIP بمثبّت مستقل للاعب أو استورد نصوصًا للمراجعة من مترجم آخر. [دليل المشاركة والاستعادة](docs/Windows-Release.md) |
 | **4. التثبيت** | حقن خط عربي تلقائي، معاينة قبل التثبيت، خيار الحقن في **فتحة لغة ثانية** دون مساس بالإنجليزية، وتثبيت مباشر مع استعادة موثّقة ببصمة SHA-256. |
+
+### صور من الاستوديو
+
+*ابدأ مشروع تعريب من مجلد اللعبة أو من ملف ترجمة.*
+
+![شاشة مشاريع التعريب في Locara](docs/assets/screenshots/studio-projects-ar.png)
+
+*راجع النص الأصلي والترجمة ومعاينة العرض العربي قبل الاعتماد. اللقطات من مشروع تجريبي.*
+
+![محرر Locara يعرض النص الإنكليزي وترجمته العربية ومعاينة طول السطر](docs/assets/screenshots/studio-editor-ar.png)
+
+| مثال من نصوص الألعاب | ترجمة عربية |
+|---|---|
+| Continue adventure | تابع المغامرة |
+| Welcome back, {0}! | أهلًا بعودتك، {0}! |
+| Open inventory | افتح الحقيبة |
+
+*عند مشاركة تعريب، اختر اللغات التي تتضمنها الحزمة. اللاعب يختار إحداها في المثبّت ثم يختار اللغة نفسها داخل اللعبة.*
+
+<img src="docs/assets/screenshots/player-language-ar.png" alt="نافذة اختيار لغة الاستبدال لحزمة اللاعب" width="560" />
+
+### عرض العربية في Unreal
+
+ابدأ بالوضع المنطقي إذا كانت اللعبة تعرض العربية بصورة سليمة. جرّب تشكيل الحوارات والمتحدثين فقط إذا ظهرت الحروف مفككة. يمكنك تثبيت تسميات الواجهة لليسار عند التداخل أو تخصيص مجموعة نصوص. اكتشاف المكالمات والأسماء **تجريبي ومتوقف افتراضيًا**. تبقى الأولوية لاختيارك اليدوي. [دليل الإعدادات والتراجع](docs/Windows-Release.md).
 
 ### المحرّكات والصيغ المدعومة
 
@@ -51,10 +82,10 @@
 
 ### أبرز القدرات
 
-- **واجهة Locara Atlas v2 (داكن / فاتح):** شريط علوي متجاوب، اختصارات سريعة (`Ctrl+0` و`Ctrl+1..4`)، وتحديث ذاتي موثّق بـ SHA-256 عبر GitHub Releases فقط.
+- **واجهة Locara Studio (داكن / فاتح):** شريط علوي متجاوب، اختصارات سريعة (`Ctrl+0` و`Ctrl+1..4`)، وتحديث ذاتي موثّق بـ SHA-256 عبر GitHub Releases فقط.
 - **حماية الرموز وجودة الواجهة:** يحافظ على المتغيرات والألوان والوسوم (`{0}`، `%s`، `<color>`، `[tag]`) مع بوابة جودة قبل البناء واختصار تلقائي للفيض في أزرار الواجهة.
 - **توفير التوكنز والتكلفة:** ذاكرة ترجمة مشتركة عابرة للمشاريع، تصفية محلية لفئات النصوص (مثل تعريب الحوارات فقط)، ودعم كاش مطالبات Anthropic مع تتبّع لحظي للتكلفة.
-- **أمان وخصوصية كاملة:** دعم Gemini وAnthropic وDeepSeek وAzure وأي خادم متوافق مع OpenAI مع حفظ المفاتيح في Windows Credential Manager، ونسخ احتياطي واستعادة بضغطة زر.
+- **حفظ المفاتيح والاستعادة:** دعم Gemini وAnthropic وDeepSeek وAzure وأي خادم متوافق مع OpenAI مع إمكانية حفظ المفاتيح في Windows Credential Manager، ونسخ احتياطي واستعادة بضغطة زر.
 
 للاطّلاع على سجل التغييرات التفصيلي لكل إصدار راجع [صفحة الإصدارات (Releases)](../../releases) ودليل التشغيل في [docs/Windows-Release.md](docs/Windows-Release.md).
 
@@ -64,7 +95,7 @@
 
 ## English
 
-**Locara** is a free, open-source, local-first **Windows** desktop studio and CLI for translating PC games into Arabic — running entirely on your machine with zero external servers or telemetry.
+**Locara** is a free, open-source, local-first **Windows** desktop studio and CLI for translating PC games into Arabic. Projects are stored locally. Cloud translation sends the requested text to your chosen provider and may incur charges. Update checks contact GitHub and can be disabled.
 
 ### Quick Start
 
@@ -77,8 +108,17 @@
 |---|---|
 | **1. Files** | Import from Steam, a game folder, or a single file; automatically separates real translatable text from technical/secondary-locale files with live sample preview. |
 | **2. Bot Studio** | Context-aware 3-bot pipeline (Lore Scout, Scene Translator with rolling memory, Smart Auditor) using your own API key, selective content categories, and graceful pause-after-batch. |
-| **3. Split Editor** | Side-by-side writing desk with live in-game Arabic shaping/wrapping preview, token/glossary/UI-length guards, and lightweight `.locara-patch.json` & CSV exchange. |
+| **3. Split Editor** | Side-by-side writing desk with an approximate Arabic shaping and wrapping preview, token/glossary/UI-length guards, and lightweight `.locara-patch.json` & CSV exchange. |
+| **Share and import** | Create a ZIP with standalone Windows x64 setup for a compatible game, or exchange approved text with other translators. Imported text awaits review by default. |
 | **4. Font & Install** | Built-in & custom Arabic font injection, pre-build QA gate, optional **secondary target-language slot** injection (keeping English untouched), and transactional SHA-256 backup/restore. |
+
+### Studio screenshots
+
+The review desk shows the source line, editable Arabic translation, a length check, and a live display preview. The screenshot uses a sample project.
+
+![Locara's English review desk with an Arabic translation](docs/assets/screenshots/studio-editor-en.png)
+
+See the [Arabic screenshots](#صور-من-الاستوديو) for project creation and replacement-language selection.
 
 ### Supported Engines & Formats
 
@@ -93,12 +133,16 @@
 
 > **Note:** Games using proprietary closed binary packs or hardcoding text inside executables without accessible localization files cannot be extracted automatically.
 
+### Unreal Arabic display
+
+Keep logical text for games that already render Arabic correctly. Try pre-shaping subtitles and speakers if dialogue appears disconnected. Left anchoring can help overlapping UI labels. Use text groups for exceptions. **Experimental call and speaker detection is off by default** and runs locally in subtitles mode. Only strong matches get extra shaping. Review other suggestions in text groups. Manual overrides take priority. Rebuild or update the installation after changing display options. The game controls clipping, speaker placement and animated text reveal.
+
 ### Key Capabilities
 
-- **Locara Atlas v2 UI (Dark / Light):** Responsive frameless Windows 11 studio shell, keyboard shortcuts (`Ctrl+0`, `Ctrl+1..4`), and opt-out SHA-256 verified self-updates from GitHub Releases.
+- **Locara Studio UI (Dark / Light):** Responsive frameless Windows 11 studio shell, keyboard shortcuts (`Ctrl+0`, `Ctrl+1..4`), and opt-out SHA-256 verified self-updates from GitHub Releases.
 - **Token & UI-Length Safety:** Preserves placeholders and rich-text tags (`{0}`, `%s`, `<color>`, `[tag]`), runs a 4-category pre-build QA gate, and offers guarded bot shortening for UI overflow.
 - **Cost & Token Efficiency:** Cross-project Shared Translation Memory, zero-token local content-category filtering (e.g., Dialogue & Subtitles only), and Anthropic ephemeral prompt caching with live telemetry.
-- **Bring Your Own Key & Safe Deployment:** Supports Gemini, Anthropic, DeepSeek, Azure, and OpenAI-compatible endpoints (keys stored in Windows Credential Manager) plus transactional in-place install and 1-click rollback.
+- **Bring Your Own Key & Safe Deployment:** Supports Gemini, Anthropic, DeepSeek, Azure, and OpenAI-compatible endpoints (optional key storage in Windows Credential Manager) plus transactional in-place install and 1-click rollback.
 
 See [Releases](../../releases) for full version changelogs.
 
@@ -106,12 +150,13 @@ See [Releases](../../releases) for full version changelogs.
 
 ## Build from Source & CLI
 
-Requires [.NET 10 SDK](global.json) on Windows.
+Install the exact [.NET SDK version in global.json](global.json) on Windows. The Windows packaging step uses SDK-specific locked dependencies.
 
 ```powershell
 dotnet restore Locara.slnx --locked-mode
 dotnet build Locara.slnx -c Release --no-restore -p:TreatWarningsAsErrors=true
 dotnet test Locara.slnx -c Release --no-build
+powershell -ExecutionPolicy Bypass -File scripts/Test-WindowsPackage.Tests.ps1
 powershell -ExecutionPolicy Bypass -File scripts/Publish-Windows.ps1
 ```
 

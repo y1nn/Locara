@@ -24,6 +24,7 @@ public sealed partial class ProjectService
     {
         var source = CurrentSource(cancellation);
         BuildDbSnapshot snapshot;
+        List<Unit>? evidence = null;
         store.Execute("BEGIN");
         try
         {
@@ -42,6 +43,7 @@ public sealed partial class ProjectService
             byte[]? unrealAesKey = settings.ResolveUnrealAesKeyBytes();
             var displayFont = settings.ResolveDisplayFont();
             var unityDisplay = settings.ResolveUnityDisplayOptions();
+            var unrealDisplay = settings.ResolveUnrealDisplayOptions();
             var scanErrors = ClassifyScanErrors();
 
             var fileRows = store.Query(
@@ -60,12 +62,17 @@ public sealed partial class ProjectService
             var activeUnitFilePaths = store.Query(
                 "SELECT DISTINCT path FROM units WHERE active=1",
                 row => row.GetString(0)).ToHashSet(StringComparer.Ordinal);
-            var units = store.Query("""
+            const string eligible = "target<>'' AND warning='' AND (status='approved' OR ($preview=1 AND status='translated'))";
+            var units = store.Query($"""
                 SELECT id,path,locator,source,target,context,status,warning,revision,imported FROM units
-                WHERE active=1 AND target<>'' AND warning=''
-                AND (status='approved' OR ($preview=1 AND status='translated'))
+                WHERE active=1 AND {eligible}
                 ORDER BY path,locator
                 """, ProjectStore.ReadUnit, ("$preview", !final)).ToLookup(unit => unit.Path, StringComparer.Ordinal);
+            // Untranslated sources can corroborate a match, but can never enter the output.
+            if (unrealDisplay.AutoDetectActive)
+                evidence = store.Query($"SELECT id,path,locator,source,context FROM units WHERE active=1 AND NOT ({eligible})",
+                    row => new Unit { Id = row.GetString(0), Path = row.GetString(1), Locator = row.GetString(2),
+                        Source = row.GetString(3), Context = row.GetString(4) }, ("$preview", !final));
             int blocked = store.Query(
                 "SELECT COUNT(*) FROM units WHERE active=1 AND (status='conflict' OR warning<>'')",
                 row => row.GetInt32(0)).Single();
@@ -87,13 +94,18 @@ public sealed partial class ProjectService
                 projectName, sourceRoot, engine, scannedSource, scannedPackage, scannedEngine,
                 extractionRevision, scanVersion, gettextPoTarget, targetLanguageSlot,
                 gameMakerShapeArabic, includeClassicUnityRtlPlugin, unrealAesKey,
-                displayFont, unityDisplay, scanErrors, scanned, scannedFormats,
-                activeUnitFilePaths, units, blocked, extractionRules);
+                displayFont, unityDisplay, unrealDisplay, scanErrors, scanned, scannedFormats,
+                activeUnitFilePaths, units, blocked, extractionRules) { Groups = DisplayGroups.Read(store) };
         }
         finally
         {
             store.Execute("ROLLBACK");
         }
+        if (evidence != null)
+            snapshot = snapshot with
+            {
+                UnrealDisplay = snapshot.UnrealDisplay.WithDetections(snapshot.Units.SelectMany(group => group), evidence, cancellation)
+            };
         return (source with { UnrealAesKey = snapshot.UnrealAesKey }, snapshot);
     }
 
@@ -122,6 +134,9 @@ public sealed partial class ProjectService
 
         var state = new BuildPreparationState(db.BlockedCount, stageChange, reserveStreamedRewrite, commitStreamedRewrite);
         var handlers = new EngineBuildHandlers(source, index, db, profile, state, cancellation);
+        bool strictDiagnosticSlot = db.Diagnostic != null && db.TargetLanguageSlot.Length > 0;
+        if (strictDiagnosticSlot && handlers.TargetSlot.SavedSlotUnavailable)
+            throw DiagnosticSlotUnavailable(db.TargetLanguageSlot);
         int seenScanned = 0;
         var matchedTranslatedPaths = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in index.Entries)
@@ -136,7 +151,13 @@ public sealed partial class ProjectService
             var selected = db.Units[key];
             bool hasSelectedUnits = selected.Any();
             if (hasSelectedUnits) matchedTranslatedPaths.Add(key);
+            int changesBefore = state.Changes.Count;
+            int skipsBefore = state.SkippedUnroutableFiles.Count;
             handlers.PrepareResource(entry, format, key, selected, hasSelectedUnits);
+            if (strictDiagnosticSlot && hasSelectedUnits
+                && (state.SkippedUnroutableFiles.Count > skipsBefore
+                    || (state.Changes.Count == changesBefore && format is not UnrealPakFormat)))
+                throw DiagnosticSlotUnavailable(db.TargetLanguageSlot);
         }
 
         bool archiveCountMismatch = source.IsArchive
@@ -149,9 +170,16 @@ public sealed partial class ProjectService
         handlers.ApplyGettextPotDeliveries();
         handlers.ApplyDeferredUntranslatedSlotFallbacks();
         handlers.ApplyUnrealPatchGroups();
+        if (strictDiagnosticSlot && !state.TargetSlotApplied)
+            throw DiagnosticSlotUnavailable(db.TargetLanguageSlot);
         handlers.ApplyUnityPostPass();
+        if (db.Groups.Digest != null)
+            state.AppendNotice("تُطبّق إعدادات المجموعات المخصّصة على الموارد المطابقة.");
         return CreateBuildPlan(source, db, profile, handlers.TargetSlot, state, final);
     }
+
+    private static InvalidOperationException DiagnosticSlotUnavailable(string locale) =>
+        new($"لم يمكن وضع كل عينات التشخيص في اللغة «{locale}». / Could not deliver every diagnostic sample to language '{locale}'.");
 
     private static BuildPlan CreateBuildPlan(Source source, BuildDbSnapshot db, IEngineProfile profile,
         TargetLanguageSlotResolution targetSlot, BuildPreparationState state, bool final)
@@ -185,9 +213,11 @@ public sealed partial class ProjectService
             changedFiles = state.ArabicDisplay ? [package, ..StarTruckerDisplay.AssetPaths] : [package];
         var plan = new PackagePreview(package, final, state.Resources, state.Blocked, changedFiles)
         {
+            PlayerLocale = targetSlot.SavedSlotUnavailable || (targetLocale.Length > 0 && !state.TargetSlotApplied)
+                ? null : targetLocale,
             Notice = state.ArabicDisplay ? $"{state.Notice} · الخط: {db.DisplayFont.DisplayName}" : state.Notice,
             SkippedUnroutableFiles = skippedUnroutableOrdered,
-            Fingerprint = Identity.Hash(JsonSerializer.SerializeToUtf8Bytes(new
+            Fingerprint = Identity.Hash(JsonSerializer.SerializeToUtf8Bytes(WithUnrealFingerprintMetadata(db.UnrealDisplay, new
             {
                 source.Root,
                 source.Package,
@@ -207,26 +237,38 @@ public sealed partial class ProjectService
                 targetSlotApplied = state.TargetSlotApplied,
                 skippedUnroutableFiles = skippedUnroutableOrdered,
                 displayFont = db.DisplayFont.Id,
+                displayGroups = db.Groups.Digest,
                 unityWrap = db.UnityDisplay.WrapMode,
                 unityFontScale = db.UnityDisplay.FontScale,
                 unityShapeArabic = db.UnityDisplay.ShapeArabic,
                 gameMakerShapeArabic = db.GameMakerShapeArabic,
                 unityContrastBoost = db.UnityDisplay.ContrastBoost,
+                unrealArabicMode = db.UnrealDisplay.Mode,
+                unrealArabicAnchorUiLeft = db.UnrealDisplay.AnchorUiLeft,
                 unrealAesKeyHash = source.UnrealAesKey is { Length: > 0 } k ? Identity.Hash(k) : "",
                 notice = state.Notice,
                 inputs = db.Scanned.OrderBy(entry => entry.Key, StringComparer.Ordinal),
                 changedFiles,
                 revisions = db.Units.SelectMany(group => group.Select(unit => new { unit.Id, unit.Revision }))
-            }))
+            })))
         };
         return new(plan, profile, state.ExpectedHashes, state.Changes, state.ArabicDisplay);
     }
 
+    private static object WithUnrealFingerprintMetadata(UnrealArabicDisplayOptions options, object fingerprint)
+    {
+        if (options.Overrides is { } overrides)
+            fingerprint = new { fingerprint, unrealArabicOverrides = new { count = overrides.Count, digest = overrides.Digest } };
+        return options.DetectionMetadata is { } detection ? new { fingerprint, unrealArabicDetection = detection } : fingerprint;
+    }
+
     private BuildResult BuildSnapshot(string destination, bool final, string? password, CancellationToken cancellation,
-        PackagePreview? reviewed, bool? overlayOnly = null)
+        PackagePreview? reviewed, bool? overlayOnly = null, string? playerLocale = null, DiagnosticSelection? test = null)
     {
         destination = Path.GetFullPath(destination);
         var (source, db) = CaptureBuildState(final, cancellation);
+        if (test != null) db = test.Apply(db);
+        if (playerLocale != null) db = db with { TargetLanguageSlot = playerLocale };
         Identity.RequireNoLinks(destination);
         if (Directory.Exists(destination) || File.Exists(destination))
             throw new IOException("Choose a new output directory for each build.");
@@ -269,6 +311,8 @@ public sealed partial class ProjectService
                         Containers.Copy(input, target, length, token);
                     }));
                 });
+            if (playerLocale != null && plan.Preview.PlayerLocale != playerLocale)
+                throw new NotSupportedException("The selected language could not be applied.");
             if (reviewed != null && plan.Preview.Fingerprint != reviewed.Fingerprint)
                 throw new InvalidOperationException("تغيّرت خطة البناء. راجع القائمة وأعد المحاولة.");
 
@@ -330,6 +374,7 @@ public sealed partial class ProjectService
             }
             var displayFont = db.DisplayFont;
             var unityDisplay = db.UnityDisplay;
+            var unrealDisplay = db.UnrealDisplay;
             if (plan.ArabicDisplay)
             {
                 var assets = StarTruckerDisplay.WriteAssets(source.Root, Path.Combine(staging, payload), cancellation, displayFont);
@@ -338,17 +383,28 @@ public sealed partial class ProjectService
                 StarTruckerDisplay.WriteLicense(staging, displayFont);
             }
             if (Directory.Exists(rewriteDirectory)) Directory.Delete(rewriteDirectory, recursive: true);
+            if (test != null)
+            {
+                if (changes.Count == 0 || plan.Preview.Resources.Sum(r => r.Translations) != test.Samples.Length)
+                    throw new InvalidOperationException("تعذّر بناء عينة التشخيص لهذا المصدر.");
+                test.AppliedLanguageSlot = plan.Preview.PlayerLocale ?? "";
+                test.Write(staging, test.AppliedLanguageSlot);
+            }
+            if (db.Groups.Fonts.Count + db.Groups.Slots.Count > 0)
+                foreach (var face in ArabicFontCatalog.BuiltInFonts.Where(f =>
+                    db.Groups.Fonts.ContainsValue(f.Id) || db.Groups.Slots.ContainsValue(f.Id)))
+                    ArabicFontCatalog.WriteLicense(staging, ArabicFontCatalog.ResolveBilingual(face).Choice);
             PackageInstaller.WriteManifest(staging, new(payload, changes));
             int translated = plan.Preview.Resources.Sum(resource => resource.Translations);
             File.WriteAllText(Path.Combine(staging, "manifest.json"), JsonSerializer.Serialize(new
             {
                 project = db.ProjectName,
                 engine = plan.Profile.Name,
-                mode = final ? "final" : "preview",
+                mode = test != null ? "diagnostic" : final ? "final" : "preview",
                 container = plan.Preview.Package,
                 translations = translated,
                 files = manifestFiles,
-                display = new
+                display = UnrealManifestDisplay(unrealDisplay, new
                 {
                     arabic = plan.ArabicDisplay,
                     font = displayFont.DisplayName,
@@ -356,12 +412,31 @@ public sealed partial class ProjectService
                     unityFontScale = unityDisplay.FontScale,
                     unityShapeArabic = unityDisplay.ShapeArabic,
                     unityContrastBoost = unityDisplay.ContrastBoost,
+                    unrealArabicMode = unrealDisplay.Mode,
+                    unrealArabicAnchorUiLeft = unrealDisplay.AnchorUiLeft,
                     notice = plan.Preview.Notice
-                },
+                }),
                 deployment = plan.Profile.Deployment
             }, new JsonSerializerOptions { WriteIndented = true }));
-            cancellation.ThrowIfCancellationRequested();
-            Directory.Move(staging, destination);
+            // A Windows scanner can briefly hold a newly written resource open.
+            // Retry only the atomic rename, never rebuild or replace an existing destination.
+            for (int attempt = 0; ; attempt++)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                try
+                {
+                    Directory.Move(staging, destination);
+                    break;
+                }
+                catch (IOException error) when (OperatingSystem.IsWindows() && attempt < 5
+                    && ((error.HResult & 0xFFFF) == 5 || FolderContainer.IsSharingViolation(error))
+                    && Directory.Exists(staging) && !Path.Exists(destination))
+                {
+                    cancellation.WaitHandle.WaitOne(50 << attempt);
+                    Identity.RequireNoLinks(staging);
+                    Identity.RequireNoLinks(destination);
+                }
+            }
             return new(destination, plan.ArabicDisplay ? changes.Count : output.Count, translated);
         }
         finally
@@ -370,8 +445,18 @@ public sealed partial class ProjectService
         }
     }
 
-    public XUnityExportResult ExportXUnityAutoTranslator(string destination, bool final = false)
+    private static object UnrealManifestDisplay(UnrealArabicDisplayOptions options, object properties)
     {
+        var display = options.Overrides?.AddMetadata(properties) ?? properties;
+        if (options.DetectionMetadata is not { } detection) return display;
+        var metadata = JsonSerializer.SerializeToNode(display)!.AsObject();
+        metadata["unrealArabicDetection"] = JsonSerializer.SerializeToNode(detection);
+        return metadata;
+    }
+
+    public XUnityExportResult ExportXUnityAutoTranslator(string destination, bool final = false, CancellationToken cancellation = default)
+    {
+        cancellation.ThrowIfCancellationRequested();
         var allUnits = store.Query("""
             SELECT id,path,locator,source,target,context,status,warning,revision,imported FROM units
             WHERE active=1 AND target<>'' AND warning=''
@@ -381,6 +466,6 @@ public sealed partial class ProjectService
         var unityDisplay = settings.ResolveUnityDisplayOptions();
         string engineName = settings.ScannedEngine;
         if (string.IsNullOrWhiteSpace(engineName)) engineName = "unity";
-        return XUnityAutoTranslatorExporter.Export(destination, allUnits, displayFont, unityDisplay, final, engineName);
+        return XUnityAutoTranslatorExporter.Export(destination, allUnits, displayFont, unityDisplay, final, engineName, cancellation);
     }
 }

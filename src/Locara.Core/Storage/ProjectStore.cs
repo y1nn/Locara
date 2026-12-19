@@ -189,17 +189,24 @@ public sealed class ProjectStore : IDisposable
 
     public ProjectStore(string directory) : this(directory, 30) { }
 
-    public ProjectStore(string directory, int commandTimeout)
+    public ProjectStore(string directory, int commandTimeout) : this(directory, commandTimeout, readOnly: false) { }
+
+    public static ProjectStore OpenReadOnly(string directory) => new(directory, 30, readOnly: true);
+
+    private ProjectStore(string directory, int commandTimeout, bool readOnly)
     {
         DirectoryPath = Path.GetFullPath(directory);
         if (!File.Exists(Path.Combine(DirectoryPath, "project.db"))) throw new FileNotFoundException("Choose a Locara project folder.");
         connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = Path.Combine(DirectoryPath, "project.db"), DefaultTimeout = commandTimeout
+            DataSource = Path.Combine(DirectoryPath, "project.db"), DefaultTimeout = commandTimeout,
+            Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate,
+            Pooling = false
         }.ToString());
         try
         {
             connection.Open();
+            if (readOnly) return;
             Execute($"PRAGMA busy_timeout={Math.Min(commandTimeout, 15) * 1000}; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
             if (SchemaVersion() != 6) Upgrade();
             EnsureRuntimeIndexes();
@@ -345,7 +352,7 @@ public sealed class ProjectStore : IDisposable
         }
         if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any()) throw new IOException("Choose an empty project folder.");
         Directory.CreateDirectory(directory);
-        using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(directory, "project.db") }.ToString()))
+        using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(directory, "project.db"), Pooling = false }.ToString()))
         {
             db.Open();
             using var cmd = db.CreateCommand();
@@ -562,6 +569,23 @@ public sealed class ProjectStore : IDisposable
             """, r => r.GetInt32(0), ("$ids", idsJson), ("$id", effectiveSearch), ("$s", "%" + effectiveSearch + "%")).Single();
     }
 
+    internal IEnumerable<Unit> DiagnosticCandidates(CancellationToken cancellation)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT id,path,locator,source,context FROM units
+            WHERE active=1 AND warning='' AND status<>'conflict' AND length(source) BETWEEN 2 AND 1024
+            ORDER BY path,locator
+            """;
+        using var rows = command.ExecuteReader();
+        while (rows.Read())
+        {
+            cancellation.ThrowIfCancellationRequested();
+            yield return new Unit { Id = rows.GetString(0), Path = rows.GetString(1), Locator = rows.GetString(2),
+                Source = rows.GetString(3), Context = rows.GetString(4) };
+        }
+    }
+
     public List<Unit> UnitsByExactIds(IReadOnlyList<string> ids)
     {
         if (ids == null || ids.Count == 0) return [];
@@ -701,7 +725,7 @@ public sealed class ProjectStore : IDisposable
         return result;
     }
 
-    public static bool IsUnitIdSetFilter(string? statusFilter) => statusFilter is "glossary" or "length" or "bot-notes";
+    public static bool IsUnitIdSetFilter(string? statusFilter) => statusFilter is "glossary" or "length" or "bot-notes" or "attention";
 
     private int CountUnits(string search = "", string status = "")
     {
@@ -813,7 +837,7 @@ public sealed class ProjectStore : IDisposable
         return new(UnitsByExactIds(pageIds), total);
     }
 
-    internal List<Unit> ApplyPendingTranslations(IReadOnlyList<(Unit Unit, string Target)> matches, bool approve)
+    internal List<Unit> ApplyPendingTranslations(IReadOnlyList<(Unit Unit, string Target)> matches, bool approve, IReadOnlySet<string>? ambiguous)
     {
         if (matches.Count == 0) return [];
         var applied = new List<Unit>(matches.Count);
@@ -834,7 +858,12 @@ public sealed class ProjectStore : IDisposable
                     current.Target = target;
                     try
                     {
-                        commitCallbacks.Add(WriteEdit(current, approve, pendingOnly: true, engine));
+                        bool safeToApprove = approve && ambiguous?.Contains(current.Source) != true
+                            && !WorkflowReview.DetailsChanged(current.Source, target)
+                            && target.Length <= Math.Max(100, current.Source.Length * 4L)
+                            && UiLengthGuard.Evaluate(current.Source, target, current.Context, current.Locator, engine)
+                                .Severity != UiLengthSeverity.Overflow;
+                        commitCallbacks.Add(WriteEdit(current, safeToApprove, pendingOnly: true, engine));
                         currentRows.Remove(unit.Id);
                         applied.Add(current);
                     }
@@ -866,12 +895,18 @@ public sealed class ProjectStore : IDisposable
         catch { Execute("ROLLBACK"); throw; }
     }
 
-    public int ApproveAllValidDrafts()
+    public int ApproveAllValidDrafts() => ApproveDrafts(false, default);
+
+    public int ApproveUnflaggedDrafts(CancellationToken cancellation) => ApproveDrafts(true, cancellation);
+
+    private int ApproveDrafts(bool unflaggedOnly, CancellationToken cancellation)
     {
         Execute("BEGIN IMMEDIATE");
         try
         {
             string engine = Get("scanned_engine");
+            var exclusions = unflaggedOnly ? WorkflowReview.Read(this, cancellation).Reasons : null;
+            var categories = unflaggedOnly ? new ProjectSettings(this).SelectedContentCategories : ContentCategory.All;
             var candidates = Query("""
                 SELECT id,path,locator,source,target,context,status,warning,revision,imported
                 FROM units WHERE active=1 AND status IN ('translated','imported') AND target<>'' AND warning=''
@@ -879,6 +914,10 @@ public sealed class ProjectStore : IDisposable
             int approved = 0;
             foreach (var unit in candidates)
             {
+                cancellation.ThrowIfCancellationRequested();
+                if (exclusions?.ContainsKey(unit.Id) == true ||
+                    (categories != ContentCategory.All && (ContentCategoryClassifier.ClassifyUnit(unit, engine) & categories) == 0))
+                    continue;
                 if (Tokens.Validate(unit.Source, unit.Target, engine).Length != 0) continue;
                 Execute("""
                     UPDATE units SET status='approved', revision=revision+1
@@ -886,6 +925,7 @@ public sealed class ProjectStore : IDisposable
                     """, ("$i", unit.Id), ("$rev", unit.Revision));
                 approved += Query("SELECT changes()", r => r.GetInt32(0))[0];
             }
+            cancellation.ThrowIfCancellationRequested();
             Execute("COMMIT");
             return approved;
         }
@@ -1089,13 +1129,17 @@ public sealed class ProjectStore : IDisposable
                     check.CommandText = """
                         PRAGMA secure_delete=ON;
                         DELETE FROM settings WHERE key=$key OR key GLOB $scoped;
-                        VACUUM;
-                        PRAGMA wal_checkpoint(TRUNCATE);
                         """;
                     check.Parameters.AddWithValue("$key", ProjectSettings.UnrealAesKeySetting);
                     check.Parameters.AddWithValue("$scoped", ProjectSettings.UnrealAesKeySetting + ":*");
                     check.ExecuteNonQuery();
                     check.Parameters.Clear();
+                    SanitizeBackupDiagnostics(copy);
+                    check.CommandText = """
+                        VACUUM;
+                        PRAGMA wal_checkpoint(TRUNCATE);
+                        """;
+                    check.ExecuteNonQuery();
                 }
                 check.CommandText = "PRAGMA quick_check";
                 if ((string?)check.ExecuteScalar() != "ok") throw new InvalidDataException("تعذّر التحقق من نسخة المشروع.");
@@ -1105,6 +1149,88 @@ public sealed class ProjectStore : IDisposable
         finally
         {
             if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        }
+    }
+
+    private static void SanitizeBackupDiagnostics(SqliteConnection copy)
+    {
+        var runUpdates = new List<(string Id, string SupError, string PauseReason)>();
+        using (var cmd = copy.CreateCommand())
+        {
+            cmd.CommandText = "SELECT id, supervisor_error, pause_reason FROM team_runs WHERE supervisor_error<>'' OR pause_reason<>''";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                string id = reader.GetString(0);
+                string sup = reader.GetString(1);
+                string pause = reader.GetString(2);
+                string safeSup = ProviderErrorSanitizer.SanitizeText(sup);
+                string safePause = ProviderErrorSanitizer.SanitizeText(pause);
+                if (!string.Equals(sup, safeSup, StringComparison.Ordinal)
+                    || !string.Equals(pause, safePause, StringComparison.Ordinal))
+                    runUpdates.Add((id, safeSup, safePause));
+            }
+        }
+        foreach (var (id, sup, pause) in runUpdates)
+        {
+            using var upd = copy.CreateCommand();
+            upd.CommandText = "UPDATE team_runs SET supervisor_error=$s, pause_reason=$p WHERE id=$id";
+            upd.Parameters.AddWithValue("$s", sup);
+            upd.Parameters.AddWithValue("$p", pause);
+            upd.Parameters.AddWithValue("$id", id);
+            upd.ExecuteNonQuery();
+        }
+
+        var batchUpdates = new List<(string RunId, int BatchId, string Error, string ReviewsJson)>();
+        using (var cmd = copy.CreateCommand())
+        {
+            cmd.CommandText = "SELECT run_id, batch_id, error, reviews_json FROM team_batches WHERE error<>'' OR reviews_json<>''";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                string runId = reader.GetString(0);
+                int batchId = reader.GetInt32(1);
+                string err = reader.GetString(2);
+                string rev = reader.GetString(3);
+                string safeErr = ProviderErrorSanitizer.SanitizeText(err);
+                string safeRev = ProviderErrorSanitizer.SanitizeJsonReviewsColumn(rev);
+                if (!string.Equals(err, safeErr, StringComparison.Ordinal)
+                    || !string.Equals(rev, safeRev, StringComparison.Ordinal))
+                    batchUpdates.Add((runId, batchId, safeErr, safeRev));
+            }
+        }
+        foreach (var (runId, batchId, err, rev) in batchUpdates)
+        {
+            using var upd = copy.CreateCommand();
+            upd.CommandText = "UPDATE team_batches SET error=$e, reviews_json=$r WHERE run_id=$run AND batch_id=$bid";
+            upd.Parameters.AddWithValue("$e", err);
+            upd.Parameters.AddWithValue("$r", rev);
+            upd.Parameters.AddWithValue("$run", runId);
+            upd.Parameters.AddWithValue("$bid", batchId);
+            upd.ExecuteNonQuery();
+        }
+
+        var noteUpdates = new List<(long RowId, string Issue)>();
+        using (var cmd = copy.CreateCommand())
+        {
+            cmd.CommandText = "SELECT id, issue FROM team_notes WHERE issue<>''";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                long id = reader.GetInt64(0);
+                string issue = reader.GetString(1);
+                string safeIssue = ProviderErrorSanitizer.SanitizeText(issue);
+                if (!string.Equals(issue, safeIssue, StringComparison.Ordinal))
+                    noteUpdates.Add((id, safeIssue));
+            }
+        }
+        foreach (var (id, issue) in noteUpdates)
+        {
+            using var upd = copy.CreateCommand();
+            upd.CommandText = "UPDATE team_notes SET issue=$i WHERE id=$id";
+            upd.Parameters.AddWithValue("$i", issue);
+            upd.Parameters.AddWithValue("$id", id);
+            upd.ExecuteNonQuery();
         }
     }
     public void Dispose() => connection.Dispose();

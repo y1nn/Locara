@@ -21,11 +21,12 @@ public partial class MainWindow
 
         public event PropertyChangedEventHandler? PropertyChanged;
         public int WorkerId { get; init; }
-        public string AgentName { get; init; } = "";
+        public string AgentName => WorkerId == 0 ? L("بوت الكشّاف", "Scout") : L($"وكيل #{WorkerId}", $"Agent #{WorkerId}");
+        public AgentActivity? Latest { get; set; }
 
         public string Role
         {
-            get => role;
+            get => Latest is { } activity ? RoleText(activity) : role;
             set { if (role != value) { role = value; PropertyChanged?.Invoke(this, new(nameof(Role))); } }
         }
         public string ModelLabel
@@ -33,9 +34,10 @@ public partial class MainWindow
             get => modelLabel;
             set { if (modelLabel != value) { modelLabel = value; PropertyChanged?.Invoke(this, new(nameof(ModelLabel))); } }
         }
+        public string RawStage => stage;
         public string Stage
         {
-            get => stage;
+            get => StudioStrings.Stage(stage);
             set { if (stage != value) { stage = value; PropertyChanged?.Invoke(this, new(nameof(Stage))); } }
         }
         public string BatchLabel
@@ -50,7 +52,7 @@ public partial class MainWindow
         }
         public string Detail
         {
-            get => detail;
+            get => Latest is { } activity ? ActivityText(activity) : detail;
             set { if (detail != value) { detail = value; PropertyChanged?.Invoke(this, new(nameof(Detail))); } }
         }
     }
@@ -69,7 +71,7 @@ public partial class MainWindow
         public WorkerRoutingRow(int workerId, Func<string?, IReadOnlyList<string>> modelsForProfile, Action onChanged)
         {
             WorkerId = workerId;
-            AgentName = $"وكيل #{workerId}";
+            AgentName = (StudioStrings.English ? $"Agent #{workerId}" : $"وكيل #{workerId}");
             this.modelsForProfile = modelsForProfile;
             this.onChanged = onChanged;
         }
@@ -147,7 +149,12 @@ public partial class MainWindow
     }
 
     private readonly ObservableCollection<AgentRow> liveAgents = [];
-    private readonly ObservableCollection<string> liveEvents = [];
+    private sealed record LiveEntry(DateTime Time, Func<string> Render)
+    {
+        public override string ToString() => $"[{Time:HH:mm:ss}] {Render()}";
+    }
+
+    private readonly ObservableCollection<LiveEntry> liveEvents = [];
     private readonly Dictionary<int, AgentRow> agentByWorker = [];
     private readonly ObservableCollection<WorkerRoutingRow> workerRoutingRows = [];
     private readonly Dictionary<int, AgentTarget> workerTargetCache = [];
@@ -160,15 +167,29 @@ public partial class MainWindow
         WorkerRoutingList.ItemsSource = workerRoutingRows;
         if (PromptPresetSelector != null)
         {
-            PromptPresetSelector.ItemsSource = ArabicPromptPresets.All;
+            PromptPresetSelector.ItemsSource = LocalizedPresets();
             PromptPresetSelector.SelectedIndex = 0;
         }
         RefreshRoutingOptions();
     }
 
+    private static IEnumerable<ArabicPromptPreset> LocalizedPresets() => ArabicPromptPresets.All.Select(p => !English ? p : p with
+    {
+        Name = p.Id switch
+        {
+            "balanced" => "Balanced (recommended)",
+            "story-rpg" => "Story and cinematic RPG",
+            "action-ui" => "Compact action UI",
+            "scifi-sim" => "Science fiction and simulation",
+            "fantasy-lore" => "Epic fantasy and history",
+            "indie-light" => "Lighthearted and humorous",
+            _ => p.Id
+        }
+    });
+
     private static string FormatModelBadge(string? profile, string? model)
     {
-        string p = (profile ?? "").Trim();
+        string p = DisplayProfileName((profile ?? "").Trim());
         string m = (model ?? "").Trim();
         if (p.Length > 0 && m.Length > 0) return $"{p} · {m}";
         return m.Length > 0 ? m : p;
@@ -180,7 +201,7 @@ public partial class MainWindow
         foreach (var profile in savedProfiles)
         {
             string subtitle = string.IsNullOrWhiteSpace(profile.Model) ? profile.Provider : $"{profile.Provider} · {profile.Model}";
-            choices.Add(new(profile.Name, $"{profile.Name} ({subtitle})"));
+            choices.Add(new(profile.Name, $"{profile.DisplayName} ({subtitle})"));
         }
         return choices;
     }
@@ -191,8 +212,8 @@ public partial class MainWindow
         loadingRouting = true;
         try
         {
-            var roleChoices = BuildRoleProfileChoices("الافتراضي (الاتصال النشط)");
-            var workerChoices = BuildRoleProfileChoices("حسب الدور (افتراضي)");
+            var roleChoices = BuildRoleProfileChoices(StudioStrings.L("الافتراضي (الاتصال النشط)", "Default (active connection)"));
+            var workerChoices = BuildRoleProfileChoices(StudioStrings.L("حسب الدور (افتراضي)", "Use role (default)"));
 
             SyncRoleCombo(TranslatorProfileInput, TranslatorModelInput, roleChoices);
             SyncRoleCombo(ReviewerProfileInput, ReviewerModelInput, roleChoices);
@@ -205,20 +226,18 @@ public partial class MainWindow
 
     private void SyncRoleCombo(ComboBox profileBox, ComboBox modelBox, List<ProfileChoice> choices)
     {
-        string currentProfile = profileBox.SelectedValue as string ?? "";
-        string currentModel = modelBox.Text ?? "";
-        profileBox.ItemsSource = choices;
-        profileBox.SelectedValue = choices.Any(c => c.Key.Equals(currentProfile, StringComparison.OrdinalIgnoreCase))
-            ? choices.First(c => c.Key.Equals(currentProfile, StringComparison.OrdinalIgnoreCase)).Key
-            : "";
-        string activeProfile = profileBox.SelectedValue as string ?? "";
-        modelBox.ItemsSource = GetModelsForProfile(activeProfile);
-        modelBox.Text = currentModel;
+        SetRoleRoutingUi(profileBox, modelBox, profileBox.SelectedValue as string, modelBox.Text, choices);
+    }
+
+    private static List<ProfileChoice> IncludeMissing(List<ProfileChoice> choices, string profile)
+    {
+        if (choices.Any(c => c.Key.Equals(profile, StringComparison.OrdinalIgnoreCase))) return choices;
+        return [.. choices, new(profile, profile + L(" (غير متاح)", " (unavailable)"))];
     }
 
     private void SyncWorkerRoutingRows(List<ProfileChoice>? workerChoices = null)
     {
-        workerChoices ??= BuildRoleProfileChoices("حسب الدور (افتراضي)");
+        workerChoices ??= BuildRoleProfileChoices(StudioStrings.L("حسب الدور (افتراضي)", "Use role (default)"));
         foreach (var existing in workerRoutingRows)
             workerTargetCache[existing.WorkerId] = new AgentTarget(existing.SelectedProfile.Trim(), existing.SelectedModel.Trim());
 
@@ -227,9 +246,10 @@ public partial class MainWindow
         for (int i = 1; i <= count; i++)
         {
             var cached = workerTargetCache.GetValueOrDefault(i) ?? new AgentTarget();
-            string matchedProfile = workerChoices.FirstOrDefault(c => c.Key.Equals(cached.Profile, StringComparison.OrdinalIgnoreCase))?.Key ?? "";
+            var available = IncludeMissing(workerChoices, cached.Profile);
+            string matchedProfile = available.First(c => c.Key.Equals(cached.Profile, StringComparison.OrdinalIgnoreCase)).Key;
             var row = new WorkerRoutingRow(i, GetModelsForProfile, OnWorkerRowChanged);
-            row.SetInitial(matchedProfile, cached.Model, workerChoices);
+            row.SetInitial(matchedProfile, cached.Model, available);
             workerRoutingRows.Add(row);
         }
     }
@@ -237,6 +257,7 @@ public partial class MainWindow
     private void OnWorkerRowChanged()
     {
         if (loadingRouting) return;
+        AllowAlternateWorker.IsChecked = false;
         foreach (var row in workerRoutingRows)
             workerTargetCache[row.WorkerId] = new AgentTarget(row.SelectedProfile.Trim(), row.SelectedModel.Trim());
         RefreshProviderSummary();
@@ -245,6 +266,7 @@ public partial class MainWindow
     private void RoleProfileChanged(object sender, SelectionChangedEventArgs e)
     {
         if (loadingRouting) return;
+        if (AllowAlternateWorker != null) AllowAlternateWorker.IsChecked = false;
         if (sender == TranslatorProfileInput) UpdateRoleModelDropdown(TranslatorProfileInput, TranslatorModelInput);
         else if (sender == ReviewerProfileInput) UpdateRoleModelDropdown(ReviewerProfileInput, ReviewerModelInput);
         else if (sender == SupervisorProfileInput) UpdateRoleModelDropdown(SupervisorProfileInput, SupervisorModelInput);
@@ -273,6 +295,7 @@ public partial class MainWindow
     private void TogglePerWorkerRouting(object sender, RoutedEventArgs e)
     {
         if (PerWorkerRoutingContainer == null) return;
+        AllowAlternateWorker.IsChecked = false;
         bool enabled = EnablePerWorkerRouting.IsChecked == true;
         PerWorkerRoutingContainer.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         if (enabled && workerRoutingRows.Count != SelectedWorkers())
@@ -287,6 +310,8 @@ public partial class MainWindow
     private void WorkersCountChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!IsLoaded || loadingRouting) return;
+        AllowAlternateWorker.IsChecked = false;
+        hasSavedTeamPlan = true;
         loadingRouting = true;
         try { SyncWorkerRoutingRows(); }
         finally { loadingRouting = false; }
@@ -297,13 +322,16 @@ public partial class MainWindow
 
     private void SpeedModeChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (IsLoaded && !loadingRouting) RefreshProviderSummary();
         if (!IsLoaded || loadingRouting) return;
+        UpdateScopeDisclosure();
         SchedulePreRunCostEstimate();
     }
 
     private void BatchSizeChoiceChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!IsLoaded || loadingRouting) return;
+        hasSavedTeamPlan = true;
         UpdateBotAdvancedSummary();
         SchedulePreRunCostEstimate();
     }
@@ -316,10 +344,10 @@ public partial class MainWindow
 
     private static string FormatWorkersLabel(int workers) => workers switch
     {
-        1 => "1 بوت",
-        2 => "2 بوتان",
-        <= 10 => $"{workers} بوتات",
-        _ => $"{workers} بوتاً"
+        1 => StudioStrings.L("1 بوت", "1 worker"),
+        2 => StudioStrings.L("2 بوتان", "2 workers"),
+        <= 10 => (StudioStrings.English ? $"{workers} workers" : $"{workers} بوتات"),
+        _ => (StudioStrings.English ? $"{workers} workers" : $"{workers} بوتاً")
     };
 
     private void UpdateBotAdvancedSummary()
@@ -327,41 +355,38 @@ public partial class MainWindow
         if (BotAdvancedSummaryText == null) return;
         string workersLabel = FormatWorkersLabel(SelectedWorkers());
         int batchSize = SelectedBatchSize();
-        string approveLabel = AutoApproveReviewed?.IsChecked == true ? "اعتماد تلقائي" : "اعتماد يدوي";
-        string memoryLabel = UseSharedMemoryPrefill?.IsChecked == true ? "ذاكرة مشتركة" : "دون ذاكرة مشتركة";
-        BotAdvancedSummaryText.Text = $"ضبط التشغيل المتقدم · {workersLabel} · {batchSize} نصاً/دفعة · {approveLabel} · {memoryLabel}";
+        BotAdvancedSummaryText.Text = L($"خيارات متقدمة · {workersLabel} · {batchSize} نصًا للدفعة",
+            $"Advanced · {SelectedWorkers()} workers · {batchSize} lines per batch");
     }
 
     private void RefreshProviderSummary()
     {
         if (ProviderSummary == null || Provider == null || Provider.SelectedItem == null) return;
-        string providerName = Selected(Provider);
-        string activeName = savedProfiles.Count > 0 ? ActiveProfile.Name : "الافتراضي";
-        string baseSummary = string.IsNullOrWhiteSpace(Model.Text) && providerName != "azure"
-            ? $"⚠ إعداد الـ API: {activeName} ({providerName})"
+        string activeName = savedProfiles.Count > 0 ? ActiveProfile.DisplayName : StudioStrings.L("الافتراضي", "Default");
+        string baseSummary = string.IsNullOrWhiteSpace(Model.Text)
+            ? L("ضبط الاتصال", "Connection settings")
             : $"{activeName} · {Model.Text.Trim()}";
-        if (NavSettings != null)
-            NavSettings.Tag = string.IsNullOrWhiteSpace(Model.Text) && providerName != "azure" ? "!" : "";
 
         var overrides = new List<string>();
         string trP = TranslatorProfileInput?.SelectedValue as string ?? "";
         string trM = TranslatorModelInput?.Text?.Trim() ?? "";
-        if (trP.Length > 0 || trM.Length > 0) overrides.Add($"مترجم: {FormatModelBadge(trP, trM)}");
+        if (trP.Length > 0 || trM.Length > 0) overrides.Add((StudioStrings.English ? $"Translator · {FormatModelBadge(trP, trM)}" : $"مترجم: {FormatModelBadge(trP, trM)}"));
 
         string rvP = ReviewerProfileInput?.SelectedValue as string ?? "";
         string rvM = ReviewerModelInput?.Text?.Trim() ?? "";
-        if (rvP.Length > 0 || rvM.Length > 0) overrides.Add($"مراجع: {FormatModelBadge(rvP, rvM)}");
+        if (rvP.Length > 0 || rvM.Length > 0) overrides.Add((StudioStrings.English ? $"Reviewer · {FormatModelBadge(rvP, rvM)}" : $"مراجع: {FormatModelBadge(rvP, rvM)}"));
 
         string supP = SupervisorProfileInput?.SelectedValue as string ?? "";
         string supM = SupervisorModelInput?.Text?.Trim() ?? "";
-        if (supP.Length > 0 || supM.Length > 0) overrides.Add($"مشرف: {FormatModelBadge(supP, supM)}");
+        if (supP.Length > 0 || supM.Length > 0) overrides.Add((StudioStrings.English ? $"Supervisor · {FormatModelBadge(supP, supM)}" : $"مشرف: {FormatModelBadge(supP, supM)}"));
 
         if (EnablePerWorkerRouting?.IsChecked == true)
         {
             int customWorkers = workerRoutingRows.Count(r => !string.IsNullOrWhiteSpace(r.SelectedProfile) || !string.IsNullOrWhiteSpace(r.SelectedModel));
-            if (customWorkers > 0) overrides.Add($"تخصيص فردي ({customWorkers} وكيل)");
+            if (customWorkers > 0) overrides.Add((StudioStrings.English ? $"Individual routing ({customWorkers} agents)" : $"تخصيص فردي ({customWorkers} وكيل)"));
         }
 
+        RefreshStartButton();
         ProviderSummary.Text = overrides.Count == 0
             ? baseSummary
             : $"{baseSummary}  |  {string.Join(" · ", overrides)}";
@@ -386,11 +411,12 @@ public partial class MainWindow
                 ? targetBatch : "30";
             SpeedMode.SelectedValue = settings.FastMode ? "fast" : settings.SmartReview ? "smart" : "team";
 
-            var roleChoices = BuildRoleProfileChoices("الافتراضي (الاتصال النشط)");
+            var roleChoices = BuildRoleProfileChoices(StudioStrings.L("الافتراضي (الاتصال النشط)", "Default (active connection)"));
             SetRoleRoutingUi(TranslatorProfileInput, TranslatorModelInput, settings.TranslatorProfile, settings.TranslatorModel, roleChoices);
             SetRoleRoutingUi(ReviewerProfileInput, ReviewerModelInput, settings.ReviewerProfile, settings.ReviewerModel, roleChoices);
             SetRoleRoutingUi(SupervisorProfileInput, SupervisorModelInput, settings.SupervisorProfile, settings.SupervisorModel, roleChoices);
 
+            workerRoutingRows.Clear();
             workerTargetCache.Clear();
             bool hasWorkerTargets = false;
             if (settings.WorkerTargets != null)
@@ -416,16 +442,21 @@ public partial class MainWindow
 
     private void SetRoleRoutingUi(ComboBox profileBox, ComboBox modelBox, string? profile, string? model, List<ProfileChoice> choices)
     {
-        profileBox.ItemsSource = choices;
         string p = (profile ?? "").Trim();
+        choices = IncludeMissing(choices, p);
+        profileBox.ItemsSource = choices;
         var match = choices.FirstOrDefault(c => c.Key.Equals(p, StringComparison.OrdinalIgnoreCase));
         profileBox.SelectedValue = match?.Key ?? "";
         modelBox.ItemsSource = GetModelsForProfile(profileBox.SelectedValue as string);
         modelBox.Text = (model ?? "").Trim();
     }
 
-    private int SelectedWorkers() => int.TryParse(WorkersCount?.SelectedValue as string, out int n) ? Math.Clamp(n, 1, 16) : 4;
-    private int SelectedBatchSize() => int.TryParse(BatchSizeChoice?.SelectedValue as string, out int n) ? Math.Clamp(n, 1, 80) : 30;
+    private int SelectedWorkers() => UseLocalDefaults ? LocalLlmPresets.Ollama.DefaultWorkers : int.TryParse(WorkersCount?.SelectedValue as string, out int n) ? Math.Clamp(n, 1, 16) : 4;
+    private int SelectedBatchSize()
+    {
+        if (UseLocalDefaults) return LocalLlmPresets.Ollama.DefaultBatchSize;
+        return int.TryParse(BatchSizeChoice?.SelectedValue as string, out int n) ? Math.Clamp(n, 1, 80) : 30;
+    }
     private bool SelectedFastMode() => (SpeedMode.SelectedValue as string) == "fast";
     private bool SelectedSmartMode() => (SpeedMode.SelectedValue as string) is null or "smart";
 
@@ -466,16 +497,27 @@ public partial class MainWindow
 
     private void SaveTeamRoleSettings(object sender, RoutedEventArgs e)
     {
-        if (!SaveBudgetSettings() || projectPath == null) return;
+        if (projectPath == null || work != null) return;
+        var settings = ReadInlineTeamSettings(false);
+        var names = savedProfiles.Select(profile => profile.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var roles = new[] { settings.TranslatorProfile, settings.ReviewerProfile, settings.SupervisorProfile };
+        if (roles.Concat(settings.WorkerTargets?.Values.Select(target => target.Profile) ?? [])
+            .Any(name => !string.IsNullOrWhiteSpace(name) && !names.Contains(name)))
+        {
+            ShowSetupFailure(new SetupException(SetupPage.Routing,
+                L("اختر ملف اتصال موجودًا لكل دور.", "Select an existing profile for each role.")));
+            return;
+        }
+        if (!SaveBudgetSettings()) return;
         try
         {
             using var project = new ProjectStore(projectPath);
-            new TranslationTeam(project).Settings = ReadInlineTeamSettings(reviewDrafts: false);
+            new TranslationTeam(project).Settings = settings;
             RefreshProviderSummary();
             SchedulePreRunCostEstimate();
-            Status.Text = "حُفظ توزيع النماذج وإعدادات الأدوار لهذا المشروع.";
+            Notify(StudioStrings.L("حُفظ توزيع النماذج وإعدادات الأدوار لهذا المشروع.", "Saved model routing and roles for this project."), NoticeKind.Success);
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     private void ResetRoutingSettings(object sender, RoutedEventArgs e)
@@ -483,10 +525,11 @@ public partial class MainWindow
         loadingRouting = true;
         try
         {
-            var roleChoices = BuildRoleProfileChoices("الافتراضي (الاتصال النشط)");
+            var roleChoices = BuildRoleProfileChoices(StudioStrings.L("الافتراضي (الاتصال النشط)", "Default (active connection)"));
             SetRoleRoutingUi(TranslatorProfileInput, TranslatorModelInput, "", "", roleChoices);
             SetRoleRoutingUi(ReviewerProfileInput, ReviewerModelInput, "", "", roleChoices);
             SetRoleRoutingUi(SupervisorProfileInput, SupervisorModelInput, "", "", roleChoices);
+            workerRoutingRows.Clear();
             workerTargetCache.Clear();
             EnablePerWorkerRouting.IsChecked = false;
             PerWorkerRoutingContainer.Visibility = Visibility.Collapsed;
@@ -495,7 +538,7 @@ public partial class MainWindow
         finally { loadingRouting = false; }
         RefreshProviderSummary();
         SchedulePreRunCostEstimate();
-        Status.Text = "أُعيد توزيع النماذج إلى الاتصال الافتراضي للجميع.";
+        Notify(StudioStrings.L("أُعيد توزيع النماذج إلى الاتصال الافتراضي للجميع.", "Reset all roles to the default connection."));
     }
 
     private void ResetTeamRoleSettings(object sender, RoutedEventArgs e)
@@ -503,39 +546,52 @@ public partial class MainWindow
         SupervisorPromptInput.Clear();
         TranslatorPromptInput.Clear();
         ReviewerPromptInput.Clear();
-        Status.Text = "أُعيدت قوالب الأدوار الافتراضية. اضغط «حفظ إعدادات الأدوار» لتثبيتها.";
+        Notify(StudioStrings.L("أُعيدت قوالب الأدوار الافتراضية. اضغط «حفظ إعدادات الأدوار» لتثبيتها.", "Default instructions restored. Save role settings to keep them."));
     }
 
     private void ApplySelectedPromptPreset(object sender, RoutedEventArgs e)
     {
         if (PromptPresetSelector?.SelectedItem is not ArabicPromptPreset preset) return;
+        ApplyArabicStyle(preset);
+        RefreshArabicStyles();
+        SaveArabicStyle(preset);
+    }
+
+    private void ApplyArabicStyle(ArabicPromptPreset preset)
+    {
         TeamStyleInput.Text = preset.Style;
         SupervisorPromptInput.Text = preset.Supervisor;
         TranslatorPromptInput.Text = preset.Translator;
         ReviewerPromptInput.Text = preset.Reviewer;
+    }
+
+    private void SaveArabicStyle(ArabicPromptPreset preset)
+    {
         if (projectPath != null)
         {
             try
             {
                 using var project = new ProjectStore(projectPath);
-                new TranslationTeam(project).Settings = ReadInlineTeamSettings(reviewDrafts: false);
-                Status.Text = $"طُبّق وحُفظ قالب التوجيهات «{preset.Name}» لهذا المشروع.";
+                var team = new TranslationTeam(project);
+                team.Settings = team.Settings with { Style = preset.Style, Supervisor = preset.Supervisor,
+                    Translator = preset.Translator, Reviewer = preset.Reviewer };
+                Notify((StudioStrings.English ? $"Applied and saved the {preset.Name} preset for this project." : $"طُبّق وحُفظ قالب التوجيهات «{preset.Name}» لهذا المشروع."));
                 return;
             }
-            catch (Exception error) { Status.Text = error.Message; return; }
+            catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); return; }
         }
-        Status.Text = $"طُبّق قالب «{preset.Name}» في حقول التوجيهات.";
+        Notify((StudioStrings.English ? $"Applied {preset.Name} to the instruction fields." : $"طُبّق قالب «{preset.Name}» في حقول التوجيهات."));
     }
 
     private void PreviewTeamPrompts(object sender, RoutedEventArgs e)
     {
         var settings = ReadInlineTeamSettings(reviewDrafts: false);
-        string prompts = string.Join("\n\n", new[] { ("المشرف", "supervisor"), ("المترجم", "translator"), ("المراجع", "reviewer") }
+        string prompts = string.Join("\n\n", new[] { (StudioStrings.L("المشرف", "Supervisor"), "supervisor"), (StudioStrings.L("المترجم", "Translator"), "translator"), (StudioStrings.L("المراجع", "Reviewer"), "reviewer") }
             .Select(role => role.Item1 + "\n" + TranslationTeam.PromptPreview(role.Item2, settings)));
         var win = new Window
         {
-            Owner = this, Title = "تعليمات النظام الكاملة", Width = 740, Height = 540,
-            FlowDirection = FlowDirection.RightToLeft, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = this, Title = StudioStrings.L("تعليمات النظام الكاملة", "Full system instructions"), Width = 740, Height = 540,
+            FlowDirection = StudioStrings.English ? FlowDirection.LeftToRight : FlowDirection.RightToLeft, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = new Border
             {
                 Margin = new Thickness(18),
@@ -557,10 +613,10 @@ public partial class MainWindow
             RequestBudget.Text = estimate.Requests.ToString();
             UnlimitedBudget.IsChecked = false;
             UpdateBudgetCapBadge();
-            if (!PersistProfilesFile()) return;
-            Status.Text = "حُسبت الحدود التقديرية للاستئناف. يمكنك تعديلها أو تفعيل «بلا سقف».";
+            if (!PersistProfilesFile(saveBudget: true)) return;
+            Notify(StudioStrings.L("حُسبت الحدود التقديرية للاستئناف. يمكنك تعديلها أو تفعيل «بلا سقف».", "Estimated resume limits. Adjust them or choose unlimited use."));
         }
-        catch (Exception error) { if (path == projectPath) Status.Text = error.Message; }
+        catch (Exception error) { if (path == projectPath) Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     private async void ReviewDraftsWithAi(object sender, RoutedEventArgs e) => await ReviewDraftsWithAiCore();
@@ -568,7 +624,6 @@ public partial class MainWindow
     private async Task ReviewDraftsWithAiCore()
     {
         TranslationMode.SelectedValue = "review-drafts";
-        AutoApproveReviewed.IsChecked = true;
         Tabs.SelectedItem = TranslationPage;
         await StartUnifiedTranslationCore();
     }
@@ -576,9 +631,12 @@ public partial class MainWindow
     private async void ApproveAllDrafts(object sender, RoutedEventArgs e)
     {
         if (projectPath is not { } path || work != null || !SaveEdits()) return;
+        bool focused = simpleMode;
         if (MessageBox.Show(this,
-            "سيتم اعتماد جميع المسودات السليمة (الخالية من أخطاء الرموز والتعارضات) في المشروع دفعة واحدة. هل تريد المتابعة؟",
-            "اعتماد جميع المسودات السليمة", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes) != MessageBoxResult.Yes)
+            focused ? L("اعتماد المسودات غير المنبّه عليها ضمن الفئات المحددة فقط؟ راجع المسودات قبل الاعتماد، فالفحص الآلي لا يضمن الدقة.",
+                "Approve only unflagged drafts in the selected categories? Check the drafts first. Automated checks can miss errors.") :
+            StudioStrings.L("سيتم اعتماد جميع المسودات السليمة (الخالية من أخطاء الرموز والتعارضات) في المشروع دفعة واحدة. هل تريد المتابعة؟", "Approve all valid drafts in this project? Lines with errors will be excluded. This affects the next final build."),
+            StudioStrings.L("اعتماد جميع المسودات السليمة", "Approve all valid drafts"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
         await Run(async cancellation =>
         {
@@ -586,121 +644,236 @@ public partial class MainWindow
             {
                 cancellation.ThrowIfCancellationRequested();
                 using var project = new ProjectStore(path);
-                return project.ApproveAllValidDrafts();
+                return focused ? project.ApproveUnflaggedDrafts(cancellation) : project.ApproveAllValidDrafts();
             }, cancellation);
             if (count > 0) SyncProjectApprovedToSharedMemoryBackground(path);
-            Status.Text = count == 0
-                ? "لا توجد مسودات سليمة جاهزة للاعتماد."
-                : $"تم اعتماد {count:N0} مسودة سليمة دفعة واحدة.";
+            Notify(count == 0
+                ? StudioStrings.L("لا توجد مسودات سليمة جاهزة للاعتماد.", "No valid drafts ready for approval.")
+                : (StudioStrings.English ? $"Approved {count:N0} valid drafts." : $"تم اعتماد {count:N0} مسودة سليمة دفعة واحدة."), count == 0 ? NoticeKind.Warning : NoticeKind.Success);
         });
     }
 
-    private async void StartUnifiedTranslation(object sender, RoutedEventArgs e) => await StartUnifiedTranslationCore();
+    private void ShowSetupFailure(Exception error)
+    {
+        if (error is SetupException { Page: SetupPage.Routing or SetupPage.Budget } setup)
+        {
+            OpenRoutingSettings();
+            if (setup.Page == SetupPage.Budget) Dispatcher.BeginInvoke(() => BudgetPanel.BringIntoView());
+        }
+        else OpenConnectionSettings();
+        Notify(StudioStrings.Error(error), NoticeKind.Error);
+    }
+
+    private bool TryPrepareTeam(TeamSettings settings, out ProviderOptions options,
+        out Dictionary<string, ProviderOptions> profiles, bool report = true, bool sample = false, bool lore = false, bool structuralOnly = false)
+    {
+        options = null!;
+        profiles = null!;
+        try
+        {
+            options = ReadProvider(team: true);
+            profiles = BuildProviderProfiles(options);
+            options = ProviderReadiness.TeamConnection(options, settings, profiles);
+            int workers = sample ? 1 : Math.Clamp(estimatedBatchCount ?? settings.Workers, 1, Math.Max(1, settings.Workers));
+            ProviderReadiness.CheckRoutes(options, settings, profiles, workers,
+                supervisor: lore || (!sample && estimatedSupervisor && !settings.FastMode && !settings.ReviewDrafts),
+                loreOnly: lore, structuralOnly: structuralOnly);
+            return true;
+        }
+        catch (Exception error)
+        {
+            if (report) ShowSetupFailure(error);
+            return false;
+        }
+    }
+
+    private int? estimatedBatchCount;
+    private bool estimatedSupervisor;
+
+    private bool NeedsModelSetup() => !TryPrepareTeam(
+        ReadInlineTeamSettings(TranslationMode.SelectedValue as string == "review-drafts"), out _, out _, report: false);
+
+    private void RefreshStartButton()
+    {
+        if (StartTranslationPrimary == null || Provider.SelectedItem == null || SpeedMode == null || ReviewerModelInput == null || RequestTimeoutInput == null) return;
+        bool setup = NeedsModelSetup();
+        NavSettings.Tag = setup ? "!" : "";
+        var preview = ReadInlineTeamSettings(false);
+        SampleAction.Visibility = TryPrepareTeam(preview, out _, out _, report: false, sample: true)
+            ? Visibility.Visible : Visibility.Collapsed;
+        ScoutLoreButton.Visibility = TryPrepareTeam(preview, out _, out _, report: false, lore: true)
+            ? Visibility.Visible : Visibility.Collapsed;
+        StartTranslationPrimary.Content = setup
+            ? L("إعداد اتصال النموذج", "Set up model")
+            : ResumeTeamPrimary.Visibility == Visibility.Visible
+                ? L("بدء جلسة جديدة", "New session")
+                : L("بدء الترجمة", "Start translation");
+    }
+
+    private async void StartUnifiedTranslation(object sender, RoutedEventArgs e)
+    {
+        await StartUnifiedTranslationCore();
+    }
+
+    private static string? ReadUnfinishedSession(string path)
+    {
+        using var store = ProjectStore.OpenReadOnly(path);
+        var team = new TranslationTeam(store);
+        // Persistence replaces all runs for the source, including other packages.
+        if (team.Latest is not { } latest) return null;
+        var summary = team.Summary(latest);
+        return summary.Completed < summary.Total ? latest.Id : null;
+    }
+
+    private bool ConfirmReplacingSession()
+    {
+        return MessageBox.Show(this, L(
+            "سيحل التشغيل الجديد محل الجلسة التي لم تكتمل. ستبقى النصوص المحفوظة، لكنك ستفقد موضع الاستئناف. هل تريد المتابعة؟",
+            "A new run replaces the unfinished session. Saved lines remain, but the resume point will be lost. Continue?"),
+            "Locara", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+    }
+
+    private bool preparingTeam;
 
     private async Task StartUnifiedTranslationCore()
     {
-        if (projectPath is not { } path || work != null || !SaveEdits()) return;
-        ProviderOptions options;
-        try { options = ReadProvider(); }
-        catch (Exception error)
-        {
-            OpenConnectionSettings();
-            Status.Text = error.Message;
-            return;
-        }
-
-        string mode = TranslationMode.SelectedValue as string ?? "all-pending";
-        bool reviewDrafts = mode == "review-drafts";
-        bool editorScope = mode == "editor-scope";
-        bool persistSharedPrefill = UseSharedMemoryPrefill?.IsChecked == true;
-        bool useSharedPrefill = !reviewDrafts && persistSharedPrefill;
-        bool approveReviewed = AutoApproveReviewed?.IsChecked == true;
-        var settings = ReadInlineTeamSettings(reviewDrafts);
-        var profiles = BuildProviderProfiles(options);
-        string search = Search.Text, filter = ReviewStatus;
-        ContentCategory editorCategory = ReadEditorCategoryFilter();
-        HashSet<string>? editorFilterIds = CaptureEditorUnitIdFilter(filter);
-
-        TeamPlan? plan;
-        SharedMemoryPrefillResult? prefillResult = null;
+        if (projectPath is not { } path || openingProject || work != null || preparingTeam) return;
+        preparingTeam = true;
         try
         {
-            (plan, prefillResult) = await Task.Run(() =>
+            string mode = TranslationMode.SelectedValue as string ?? "all-pending";
+            bool reviewDrafts = mode == "review-drafts";
+            bool editorScope = mode == "editor-scope";
+            bool persistSharedPrefill = UseSharedMemoryPrefill?.IsChecked == true;
+            bool useSharedPrefill = !reviewDrafts && persistSharedPrefill;
+            bool approveReviewed = AllowAutomaticApproval;
+            var settings = ReadInlineTeamSettings(reviewDrafts);
+            if (!TryPrepareTeam(settings, out var options, out var profiles, structuralOnly: true)) return;
+            string search = Search.Text, filter = ReviewStatus;
+            ContentCategory editorCategory = ReadEditorCategoryFilter();
+            HashSet<string>? editorFilterIds = CaptureEditorUnitIdFilter(filter);
+
+            List<Unit> ReadScope(ProjectStore project)
             {
-                using var project = new ProjectStore(path);
-                var projSettings = new ProjectSettings(project);
-                projSettings.UseSharedMemoryPrefill = persistSharedPrefill;
-                string engine = projSettings.ScannedEngine;
                 var runner = new TranslationRunner(project);
-                var team = new TranslationTeam(project);
-                List<Unit> rows = reviewDrafts
+                string engine = new ProjectSettings(project).ScannedEngine;
+                return reviewDrafts
                     ? TranslationRunner.FilterUnitsByProjectCategories(project, project.Units(limit: -1, status: "review"))
                     : editorScope
                         ? project.FilteredUnits(search, filter, editorFilterIds, editorCategory, engine, offset: 0, limit: -1)
                         : runner.ResolveProjectPendingUnits();
+            }
 
-                SharedMemoryPrefillResult? prefill = null;
-                if (useSharedPrefill && rows.Any(r => r.Status == "pending"))
+            void CheckScope(ProjectStore store, List<Unit> scope, IReadOnlySet<string>? matches = null)
+            {
+                if (matches is { Count: > 0 })
                 {
-                    using var tm = SharedTranslationMemory.OpenDefault();
-                    prefill = tm.PrefillProject(project, rows, autoApprove: approveReviewed);
-                    if (prefill.MatchedUnits > 0)
-                    {
-                        rows = editorScope
-                            ? project.FilteredUnits(search, filter, editorFilterIds, editorCategory, engine, offset: 0, limit: -1)
-                            : runner.ResolveProjectPendingUnits();
-                    }
+                    scope = scope.Where(row => row.Status == "pending" && !matches.Contains(row.Id)).ToList();
+                    if (scope.Count == 0) return;
                 }
+                var preview = new TranslationTeam(store).Capture(scope, options, settings, profiles);
+                ProviderReadiness.CheckRoutes(options, settings, profiles, preview.Workers, preview.UseSupervisor);
+            }
 
-                if (!reviewDrafts && !rows.Any(r => r.Status == "pending") && prefill is { MatchedUnits: > 0 })
-                    return ((TeamPlan?)null, prefill);
+            async Task<T> WhilePreparing<T>(Func<T> prepare)
+            {
+                Tabs.IsEnabled = false;
+                SetStudioNavEnabled(false);
+                try { return await Task.Run(prepare); }
+                finally
+                {
+                    Tabs.IsEnabled = true;
+                    SetStudioNavEnabled(true);
+                }
+            }
 
-                return ((TeamPlan?)team.Capture(rows, options, settings, profiles), prefill);
-            });
-        }
-        catch (Exception error)
-        {
+            string? confirmedPlanId;
+            try
+            {
+                confirmedPlanId = await WhilePreparing(() =>
+                {
+                    using var project = ProjectStore.OpenReadOnly(path);
+                    var rows = ReadScope(project);
+                    using var memory = useSharedPrefill ? SharedTranslationMemory.OpenExistingReadOnly() : null;
+                    CheckScope(project, rows, memory?.EstimatePrefill(project, rows).MatchedUnitIds);
+                    return ReadUnfinishedSession(path);
+                });
+            }
+            catch (SetupException error) { ShowSetupFailure(error); return; }
+            catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); return; }
+            if (!IsLoaded || openingProject || projectPath != path || work != null) return;
+            if (confirmedPlanId != null && !ConfirmReplacingSession()) { Notify(L("أُلغيت العملية.", "Cancelled."), NoticeKind.Cancelled); return; }
+            if (!SaveEdits()) return;
+
+            TeamPlan? plan;
+            SharedMemoryPrefillResult? prefillResult = null;
+            try
+            {
+                (plan, prefillResult) = await WhilePreparing(() =>
+                {
+                    using var project = new ProjectStore(path);
+                    var projSettings = new ProjectSettings(project);
+                    var rows = ReadScope(project);
+                    var team = new TranslationTeam(project);
+
+                    SharedMemoryPrefillResult? prefill = null;
+                    if (useSharedPrefill && rows.Any(r => r.Status == "pending"))
+                    {
+                        using var tm = SharedTranslationMemory.OpenDefault();
+                        prefill = tm.PrefillProject(project, rows, approveReviewed,
+                            matches => CheckScope(project, rows, matches));
+                        if (prefill.MatchedUnits > 0) rows = ReadScope(project);
+                    }
+                    else CheckScope(project, rows);
+                    projSettings.UseSharedMemoryPrefill = persistSharedPrefill;
+
+                    if (!reviewDrafts && !rows.Any(r => r.Status == "pending") && prefill is { MatchedUnits: > 0 })
+                        return ((TeamPlan?)null, prefill);
+
+                    return ((TeamPlan?)team.Capture(rows, options, settings, profiles), prefill);
+                });
+            }
+            catch (SetupException error) { ShowSetupFailure(error); return; }
+            catch (Exception error)
+            {
+                if (useSharedPrefill) InvalidateEditorCategoryCache();
+                Notify(StudioStrings.Error(error), NoticeKind.Error);
+                return;
+            }
+
             if (useSharedPrefill) InvalidateEditorCategoryCache();
-            Status.Text = error.Message;
-            return;
+            if (path != projectPath || openingProject || work != null || !IsLoaded) return;
+
+            if (prefillResult is { MatchedUnits: > 0 })
+            {
+                _ = RefreshSharedMemoryBadgeAsync();
+                string ConflictNote() => prefillResult.SkippedGlossaryConflicts > 0
+                    ? (StudioStrings.English ? $" (left {prefillResult.SkippedGlossaryConflicts:N0} lines unchanged to respect the manual glossary)" : $" (تُرك {prefillResult.SkippedGlossaryConflicts:N0} سطر لاحترام المعجم اليدوي)")
+                    : "";
+                string PrefillMessage() => (StudioStrings.English ? $"Shared memory filled {prefillResult.MatchedUnits:N0} exact matches (saved ~{prefillResult.SavedCharacters:N0} characters){ConflictNote()}." : $"الذاكرة المشتركة: عُبّئ {prefillResult.MatchedUnits:N0} نصاً متطابقاً 100% (توفير ~{prefillResult.SavedCharacters:N0} حرف){ConflictNote()}.");
+                string ResultMessage() => PrefillMessage() + (prefillResult.HeldForReview == 0 ? "" :
+                    StudioStrings.L($" بقي {prefillResult.HeldForReview:N0} سطرًا للمراجعة بسبب السياق أو التفاصيل أو الطول.",
+                        $" Held {prefillResult.HeldForReview:N0} lines for context, detail or length review."));
+                AppendLiveEvent(ResultMessage);
+                Notify(ResultMessage());
+            }
+
+            if (plan == null)
+            {
+                await RefreshRows();
+                UpdateOverview();
+                return;
+            }
+
+            await RunTeamLive(path, plan, options, profiles, saveSettings: true,
+                overrideWorkers: settings.Workers, overrideFastMode: settings.FastMode, overrideSettings: settings, confirmedPlanId: confirmedPlanId);
         }
-
-        if (useSharedPrefill) InvalidateEditorCategoryCache();
-        if (path != projectPath || openingProject || work != null || !IsLoaded) return;
-
-        if (prefillResult is { MatchedUnits: > 0 })
-        {
-            _ = RefreshSharedMemoryBadgeAsync();
-            string conflictNote = prefillResult.SkippedGlossaryConflicts > 0
-                ? $" (تُرك {prefillResult.SkippedGlossaryConflicts:N0} سطر لاحترام المعجم اليدوي)"
-                : "";
-            string prefillMsg = $"الذاكرة المشتركة: عُبّئ {prefillResult.MatchedUnits:N0} نصاً متطابقاً 100% (توفير ~{prefillResult.SavedCharacters:N0} حرف){conflictNote}.";
-            AppendLiveEvent(prefillMsg);
-            Status.Text = prefillMsg;
-        }
-
-        if (plan == null)
-        {
-            await RefreshRows();
-            UpdateOverview();
-            return;
-        }
-
-        await RunTeamLive(path, plan, options, profiles, saveSettings: true,
-            overrideWorkers: settings.Workers, overrideFastMode: settings.FastMode, overrideSettings: settings);
+        finally { preparingTeam = false; }
     }
 
     private async Task StartTargetedGlossaryReviewAsync(IReadOnlyList<Unit> violatingUnits)
     {
-        if (projectPath is not { } path || work != null || violatingUnits.Count == 0 || !SaveEdits()) return;
-        ProviderOptions options;
-        try { options = ReadProvider(); }
-        catch (Exception error)
-        {
-            OpenConnectionSettings();
-            Status.Text = error.Message;
-            return;
-        }
+        if (preparingTeam || projectPath is not { } path || work != null || violatingUnits.Count == 0) return;
 
         var baseSettings = ReadInlineTeamSettings(reviewDrafts: true) with
         {
@@ -709,7 +882,7 @@ public partial class MainWindow
             ReviewDrafts = true,
             IncludeApproved = true
         };
-        var profiles = BuildProviderProfiles(options);
+        if (!TryPrepareTeam(baseSettings, out var options, out var profiles, structuralOnly: true)) return;
 
         TeamPlan plan;
         try
@@ -722,7 +895,7 @@ public partial class MainWindow
                 return new TranslationTeam(project).Capture(freshRows, options, baseSettings, profiles);
             });
         }
-        catch (Exception error) { Status.Text = error.Message; return; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); return; }
 
         if (path != projectPath || openingProject || work != null || !IsLoaded) return;
         SelectStage(TranslationPage);
@@ -734,15 +907,7 @@ public partial class MainWindow
 
     private async Task StartTargetedLengthShorteningAsync(IReadOnlyList<string> unitIds)
     {
-        if (projectPath is not { } path || work != null || unitIds.Count == 0 || !SaveEdits()) return;
-        ProviderOptions options;
-        try { options = ReadProvider(); }
-        catch (Exception error)
-        {
-            OpenConnectionSettings();
-            Status.Text = error.Message;
-            return;
-        }
+        if (preparingTeam || projectPath is not { } path || work != null || unitIds.Count == 0) return;
 
         var baseSettings = ReadInlineTeamSettings(reviewDrafts: true) with
         {
@@ -752,7 +917,7 @@ public partial class MainWindow
             IncludeApproved = true,
             ShortenLength = true
         };
-        var profiles = BuildProviderProfiles(options);
+        if (!TryPrepareTeam(baseSettings, out var options, out var profiles, structuralOnly: true)) return;
         var freshIds = unitIds.ToHashSet(StringComparer.Ordinal);
 
         TeamPlan plan;
@@ -765,7 +930,7 @@ public partial class MainWindow
                 return new TranslationTeam(project).Capture(freshRows, options, baseSettings, profiles);
             });
         }
-        catch (Exception error) { Status.Text = error.Message; return; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); return; }
 
         if (path != projectPath || openingProject || work != null || !IsLoaded) return;
         SelectStage(TranslationPage);
@@ -782,28 +947,22 @@ public partial class MainWindow
 
     private async Task ResumeTeamQuickCore()
     {
-        if (projectPath is not { } path || work != null || !SaveEdits()) return;
-        ProviderOptions options;
-        try { options = ReadProvider(); }
-        catch (Exception error)
-        {
-            OpenConnectionSettings();
-            Status.Text = error.Message;
-            return;
-        }
+        if (preparingTeam || projectPath is not { } path || work != null) return;
         TeamPlan plan;
+        bool savedReviewer;
         try
         {
-            plan = await Task.Run(() => ReadLatestTeam(path, (_, active) => active));
+            (plan, savedReviewer) = await Task.Run(() => ReadLatestTeam(path,
+                (team, active) => (active, team.RequiresSavedReviewer(active))));
         }
-        catch (Exception error) { Status.Text = error.Message; return; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); return; }
         if (path != projectPath || openingProject || work != null || !IsLoaded) return;
         Tabs.SelectedItem = TranslationPage;
         var currentSettings = ReadInlineTeamSettings(plan.Settings.ReviewDrafts);
-        var profiles = BuildProviderProfiles(options);
+        if (!TryPrepareTeam(currentSettings, out var options, out var profiles, structuralOnly: true)) return;
         bool fastMode = SelectedFastMode() && !plan.Settings.ReviewDrafts;
         await RunTeamLive(path, plan, options, profiles, saveSettings: true,
-            overrideWorkers: SelectedWorkers(), overrideFastMode: fastMode, overrideSettings: currentSettings);
+            overrideWorkers: SelectedWorkers(), overrideFastMode: fastMode, overrideSettings: currentSettings, savedReviewer: savedReviewer);
     }
 
     private async void ResumeTeam(object sender, RoutedEventArgs e) => await ResumeTeamQuickCore();
@@ -812,27 +971,18 @@ public partial class MainWindow
     {
         long thinking = Math.Max(0, totalTokens - inputTokens - outputTokens);
         string inPart = cachedInputTokens > 0
-            ? $"دخل: {inputTokens:N0} (كاش: {cachedInputTokens:N0})"
-            : $"دخل: {inputTokens:N0}";
+            ? (StudioStrings.English ? $"Input {inputTokens:N0} (cached {cachedInputTokens:N0})" : $"دخل: {inputTokens:N0} (كاش: {cachedInputTokens:N0})")
+            : (StudioStrings.English ? $"Input {inputTokens:N0}" : $"دخل: {inputTokens:N0}");
         return thinking > 0
-            ? $"{inPart} · خرج: {outputTokens:N0} · تفكير: {thinking:N0}"
-            : $"{inPart} · خرج: {outputTokens:N0}";
+            ? (StudioStrings.English ? $"{inPart} · Output {outputTokens:N0} · Reasoning {thinking:N0}" : $"{inPart} · خرج: {outputTokens:N0} · تفكير: {thinking:N0}")
+            : (StudioStrings.English ? $"{inPart} · Output {outputTokens:N0}" : $"{inPart} · خرج: {outputTokens:N0}");
     }
 
     private async void ScoutLoreOnlyClick(object sender, RoutedEventArgs e)
     {
-        if (projectPath is not { } path || work != null || !SaveEdits()) return;
-        ProviderOptions options;
-        try { options = ReadProvider(); }
-        catch (Exception error)
-        {
-            OpenConnectionSettings();
-            Status.Text = error.Message;
-            return;
-        }
-
+        if (projectPath is not { } path || work != null) return;
         var settings = ReadInlineTeamSettings(reviewDrafts: false);
-        var profiles = BuildProviderProfiles(options);
+        if (!TryPrepareTeam(settings, out var options, out var profiles, lore: true) || !SaveEdits()) return;
         BotTabLore.IsChecked = true;
         bool scouted = false;
 
@@ -853,13 +1003,13 @@ public partial class MainWindow
 
             if (outcome.Empty || outcome.Result is not { } result)
             {
-                Status.Text = "لا توجد نصوص مفحوصة لاستكشاف عالم اللعبة.";
+                Notify(StudioStrings.L("لا توجد نصوص مفحوصة لاستكشاف عالم اللعبة.", "No scanned lines for world discovery."), NoticeKind.Warning);
                 return;
             }
 
             scouted = true;
-            Status.Text = $"اكتمل استكشاف العالم — حُفظت البطاقة واكتُشف {result.DiscoveredTerms.Count:N0} مصطلح ({result.Tokens.TotalTokens:N0} توكن).";
-            AppendLiveEvent($"بوت الكشّاف ← اكتمل استكشاف العالم واكتُشف {result.DiscoveredTerms.Count:N0} مصطلح ({result.Tokens.TotalTokens:N0} توكن).");
+            Notify((StudioStrings.English ? $"World brief saved · {result.DiscoveredTerms.Count:N0} terms discovered ({result.Tokens.TotalTokens:N0} tokens)." : $"اكتمل استكشاف العالم — حُفظت البطاقة واكتُشف {result.DiscoveredTerms.Count:N0} مصطلح ({result.Tokens.TotalTokens:N0} توكن)."), NoticeKind.Success);
+            AppendLiveEvent(() => (StudioStrings.English ? $"Scout completed world discovery · {result.DiscoveredTerms.Count:N0} terms ({result.Tokens.TotalTokens:N0} tokens)." : $"بوت الكشّاف ← اكتمل استكشاف العالم واكتُشف {result.DiscoveredTerms.Count:N0} مصطلح ({result.Tokens.TotalTokens:N0} توكن)."));
             await ReloadLoreAndGlossariesAsync();
         }, keepTranslationInteractive: true);
 
@@ -871,19 +1021,11 @@ public partial class MainWindow
 
     private async Task PreviewBotSampleCoreAsync()
     {
-        if (projectPath is not { } path || work != null || !SaveEdits()) return;
-        ProviderOptions options;
-        try { options = ReadProvider(); }
-        catch (Exception error)
-        {
-            OpenConnectionSettings();
-            Status.Text = error.Message;
-            return;
-        }
-
+        if (projectPath is not { } path || work != null) return;
         var settings = ReadInlineTeamSettings(reviewDrafts: false);
-        var profiles = BuildProviderProfiles(options);
-        bool approveSaved = AutoApproveReviewed?.IsChecked == true;
+        if (!TryPrepareTeam(settings, out var options, out var profiles, sample: true) || !SaveEdits()) return;
+        bool approveSaved = AllowAutomaticApproval;
+        var sampleTimer = Stopwatch.StartNew();
         bool editorScope = (TranslationMode?.SelectedValue as string) == "editor-scope";
         string search = Search.Text;
         string filter = ReviewStatus;
@@ -905,46 +1047,52 @@ public partial class MainWindow
 
             if (result.Items.Count == 0)
             {
-                Status.Text = "لا توجد نصوص معلّقة لتجربة العينة في النطاق المختار.";
+                Notify(StudioStrings.L("لا توجد نصوص معلّقة لتجربة العينة في النطاق المختار.", "No pending lines in the selected sample scope."), NoticeKind.Warning);
                 return;
             }
 
             InvalidateEditorCategoryCache();
+            if (result.Requests > 0 && result.Items.All(item => item.QaPassed))
+            {
+                sampleTiming = (path, options.Provider, options.Model, options.BaseUrl, settings,
+                    sampleTimer.Elapsed.TotalSeconds / result.Requests);
+                SchedulePreRunCostEstimate();
+            }
             foreach (var item in result.Items)
             {
-                string displayTarget = item.Target.Length > 0 ? item.Target : $"⚠ {item.QaNote}";
+                string displayTarget = item.Target.Length > 0 ? item.Target : $"⚠ {StudioStrings.Diagnostic(item.QaNote)}";
                 AppendLiveSample(item.Section, item.Source, displayTarget);
-                AppendLiveEvent(item.QaPassed
-                    ? $"تجربة البوتات [{item.Section}] ✓ {displayTarget}"
-                    : $"تجربة البوتات [{item.Section}] ⚠ {item.QaNote}");
+                AppendLiveEvent(() => item.QaPassed
+                    ? (StudioStrings.English ? $"Sample [{item.Section}] ✓ {displayTarget}" : $"تجربة البوتات [{item.Section}] ✓ {displayTarget}")
+                    : (StudioStrings.English ? $"Sample [{item.Section}] ⚠ {StudioStrings.Diagnostic(item.QaNote)}" : $"تجربة البوتات [{item.Section}] ⚠ {StudioStrings.Diagnostic(item.QaNote)}"));
             }
 
             LiveTokensTotal.Text = result.Tokens.TotalTokens > 0 ? result.Tokens.TotalTokens.ToString("N0") : "0";
             LiveTokensBreakdown.Text = FormatTokenBreakdown(result.Tokens.InputTokens, result.Tokens.OutputTokens, result.Tokens.TotalTokens, result.Tokens.CachedInputTokens);
-            LiveRequestsText.Text = $"{result.Requests:N0} طلب";
+            LiveRequestsText.Text = (StudioStrings.English ? $"{result.Requests:N0} requests" : $"{result.Requests:N0} طلب");
 
             int savedCount = result.Items.Count(i => i.Saved);
             int passedCount = result.Items.Count(i => i.QaPassed);
             if (approveSaved && savedCount > 0)
                 SyncProjectApprovedToSharedMemoryBackground(path);
-            Status.Text = $"تجربة البوتات: اجتاز {passedCount} من {result.Items.Count} تدقيق الجودة (حُفظ {savedCount} نصاً · {result.Tokens.TotalTokens:N0} توكن).";
+            Notify((StudioStrings.English ? $"Sample · {passedCount} of {result.Items.Count} passed QA ({savedCount} lines saved · {result.Tokens.TotalTokens:N0} tokens)." : $"تجربة البوتات: اجتاز {passedCount} من {result.Items.Count} تدقيق الجودة (حُفظ {savedCount} نصاً · {result.Tokens.TotalTokens:N0} توكن)."),
+                savedCount > 0 && passedCount == result.Items.Count ? NoticeKind.Success : NoticeKind.Warning);
         }, keepTranslationInteractive: true);
     }
 
     private async void RetryBotNotesWithAiClick(object sender, RoutedEventArgs e)
     {
-        if (work != null || projectPath is not { } path || botNoteUnitIds.Count == 0 || !SaveEdits()) return;
-        ProviderOptions options;
-        try { options = ReadProvider(); }
-        catch (Exception error)
-        {
-            OpenConnectionSettings();
-            Status.Text = error.Message;
-            return;
-        }
+        if (preparingTeam || work != null || openingProject || projectPath is not { } path || botNoteUnitIds.Count == 0) return;
+        preparingTeam = true;
+        try { await RetryBotNotesAsync(path); }
+        catch (Exception error) { ShowSetupFailure(error); }
+        finally { preparingTeam = false; }
+    }
 
-        var profiles = BuildProviderProfiles(options);
+    private async Task RetryBotNotesAsync(string path)
+    {
         var inlineSettings = ReadInlineTeamSettings(reviewDrafts: false);
+        if (!TryPrepareTeam(inlineSettings, out var options, out var profiles, structuralOnly: true)) return;
         var targetIds = new HashSet<string>(botNoteUnitIds, StringComparer.Ordinal);
 
         (TeamPlan? PendingPlan, TeamSettings PendingSettings, List<Unit> DraftRows, List<TeamNote> SavedDraftNotes) prepared;
@@ -970,18 +1118,26 @@ public partial class MainWindow
                 return (pendingPlan, pendingSettings, draftRows, savedDraftNotes);
             });
         }
-        catch (Exception error) { Status.Text = error.Message; return; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); return; }
 
         if (path != projectPath || openingProject || work != null || !IsLoaded) return;
 
         if (prepared.PendingPlan == null && prepared.DraftRows.Count == 0)
         {
-            Status.Text = "لا توجد أسطر قابلة لإعادة المحاولة ضمن الملاحظات الحالية.";
+            Notify(StudioStrings.L("لا توجد أسطر قابلة لإعادة المحاولة ضمن الملاحظات الحالية.", "No lines to retry in the current notes."), NoticeKind.Warning);
             return;
         }
 
         SelectStage(TranslationPage);
         var reviewSettings = inlineSettings with { FastMode = false, SmartReview = false, ReviewDrafts = true, IncludeApproved = true };
+
+        if (prepared.DraftRows.Count > 0)
+        {
+            using var project = ProjectStore.OpenReadOnly(path);
+            var preview = new TranslationTeam(project).Capture(prepared.DraftRows, options, reviewSettings, profiles);
+            ProviderReadiness.CheckRoutes(options, reviewSettings, profiles,
+                Math.Min(Math.Max(1, reviewSettings.Workers), preview.Batches.Length), supervisor: false);
+        }
 
         if (prepared.PendingPlan != null)
         {
@@ -998,7 +1154,9 @@ public partial class MainWindow
                         await Task.Run(() =>
                         {
                             using var project = new ProjectStore(path);
-                            new TranslationTeam(project).CarryForwardNotes(null, prepared.SavedDraftNotes);
+                            var team = new TranslationTeam(project);
+                            if (team.Latest?.Id == prepared.PendingPlan.Id)
+                                team.CarryForwardNotes(prepared.PendingPlan, prepared.SavedDraftNotes);
                         });
                     }
                 }
@@ -1024,7 +1182,7 @@ public partial class MainWindow
                             return (draftPlan, pass1Notes);
                         });
                     }
-                    catch (Exception error) { Status.Text = error.Message; pass2 = (null, []); }
+                    catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); pass2 = (null, []); }
 
                     if (pass2.DraftPlan != null && IsLoaded && projectPath == path && work == null)
                     {
@@ -1035,7 +1193,9 @@ public partial class MainWindow
                             await Task.Run(() =>
                             {
                                 using var project = new ProjectStore(path);
-                                new TranslationTeam(project).CarryForwardNotes(null, pass2.Pass1Notes);
+                                var team = new TranslationTeam(project);
+                            if (team.Latest?.Id == pass2.DraftPlan.Id)
+                                team.CarryForwardNotes(pass2.DraftPlan, pass2.Pass1Notes);
                             });
                         }
                     }
@@ -1053,7 +1213,7 @@ public partial class MainWindow
                     return new TranslationTeam(project).Capture(prepared.DraftRows, options, reviewSettings, profiles);
                 });
             }
-            catch (Exception error) { Status.Text = error.Message; return; }
+            catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); return; }
 
             if (path != projectPath || openingProject || work != null || !IsLoaded) return;
             await RunTeamLive(path, draftPlan, options, profiles, saveSettings: false,
@@ -1075,10 +1235,10 @@ public partial class MainWindow
         liveEvents.Clear();
         liveSamples.Clear();
         LiveSamplesEmptyText.Visibility = Visibility.Visible;
-        if (NavTranslation != null) NavTranslation.Tag = "نشط ●";
+        if (NavTranslation != null) NavTranslation.Tag = StudioStrings.L("نشط ●", "Active ●");
         if (LoreBotBadge != null)
         {
-            LoreBotBadge.Text = !fastMode && plan.UseSupervisor ? "يحلّل الآن ●" : "مسرد محفوظ";
+            LoreBotBadge.Text = !fastMode && plan.UseSupervisor ? StudioStrings.L("يحلّل الآن ●", "Analyzing ●") : StudioStrings.L("مسرد محفوظ", "Saved glossary");
             LoreBotBadge.SetResourceReference(TextBlock.ForegroundProperty, "AccentIndicator");
         }
 
@@ -1087,50 +1247,50 @@ public partial class MainWindow
             var supTarget = TranslationTeam.ResolveAssignment(activeSettings, options, profiles, 0, "supervisor");
             var sup = new AgentRow
             {
-                WorkerId = 0, AgentName = "بوت الكشّاف", Role = "بناء العالم والمسرد",
+                WorkerId = 0, Role = StudioStrings.L("بناء العالم والمسرد", "World and glossary"),
                 ModelLabel = FormatModelBadge(supTarget.Profile, supTarget.Model),
-                Stage = "جاهز", Detail = "ينتظر تحليل مصطلحات اللعبة…"
+                Stage = "جاهز", Detail = StudioStrings.L("ينتظر تحليل مصطلحات اللعبة…", "Waiting for term analysis…")
             };
             liveAgents.Add(sup);
             agentByWorker[0] = sup;
         }
-        string defaultRole = plan.Settings.ReviewDrafts ? "مدقق مسودات"
-            : fastMode ? "بوت مترجم متسلسل"
-            : activeSettings.SmartReview ? "بوت مشهدي + مدقق ذكي" : "مترجم + مدقق شامل";
+        string defaultRole = plan.Settings.ReviewDrafts ? StudioStrings.L("مدقق مسودات", "Draft reviewer")
+            : fastMode ? StudioStrings.L("بوت مترجم متسلسل", "Sequential translator")
+            : activeSettings.SmartReview ? StudioStrings.L("بوت مشهدي + مدقق ذكي", "Scene translator + smart review") : StudioStrings.L("مترجم + مدقق شامل", "Translator + full review");
         string initialRoleKey = plan.Settings.ReviewDrafts ? "reviewer" : "translator";
         for (int i = 1; i <= workers; i++)
         {
             var target = TranslationTeam.ResolveAssignment(activeSettings, options, profiles, i, initialRoleKey);
             var row = new AgentRow
             {
-                WorkerId = i, AgentName = $"وكيل #{i}", Role = defaultRole,
+                WorkerId = i, Role = defaultRole,
                 ModelLabel = FormatModelBadge(target.Profile, target.Model),
-                Stage = "جاهز", Detail = "ينتظر استلام مسار مشهدي متصل…"
+                Stage = "جاهز", Detail = StudioStrings.L("ينتظر استلام مسار مشهدي متصل…", "Waiting for a connected scene…")
             };
             liveAgents.Add(row);
             agentByWorker[i] = row;
         }
 
         LiveMonitorTitle.Text = plan.Settings.ReviewDrafts
-            ? "الوكلاء يراجعون المسودات الآن…"
-            : fastMode ? "البوتات تعمل الآن (وضع سريع متسلسل)…"
-            : activeSettings.SmartReview ? "البوتات الذكية المترابطة تعمل الآن…" : "فريق الترجمة والمراجعة الشاملة يعمل الآن…";
-        LiveModeBadge.Text = plan.Settings.ShortenLength ? "اختصار طول الواجهة"
-            : plan.Settings.ReviewDrafts ? "مراجعة مسودات"
-            : fastMode ? "وضع سريع"
-            : activeSettings.SmartReview ? "بوتات ذكية مترابطة" : "مراجعة شاملة";
+            ? StudioStrings.L("الوكلاء يراجعون المسودات الآن…", "Reviewing drafts…")
+            : fastMode ? StudioStrings.L("البوتات تعمل الآن (وضع سريع متسلسل)…", "Translating in fast sequential mode…")
+            : activeSettings.SmartReview ? StudioStrings.L("البوتات الذكية المترابطة تعمل الآن…", "Smart team running…") : StudioStrings.L("فريق الترجمة والمراجعة الشاملة يعمل الآن…", "Translation and full review running…");
+        LiveModeBadge.Text = plan.Settings.ShortenLength ? StudioStrings.L("اختصار طول الواجهة", "Shorten UI text")
+            : plan.Settings.ReviewDrafts ? StudioStrings.L("مراجعة مسودات", "Draft review")
+            : fastMode ? StudioStrings.L("وضع سريع", "Fast mode")
+            : activeSettings.SmartReview ? StudioStrings.L("بوتات ذكية مترابطة", "Smart team") : StudioStrings.L("مراجعة شاملة", "Full review");
         LiveActiveAgentsText.Text = $"{workers} / {workers}";
         LiveProgressBar.Value = 0;
-        LiveProgressText.Text = $"0 / {plan.Batches.Length:N0} دفعة (0.0%)";
+        LiveProgressText.Text = (StudioStrings.English ? $"0 / {plan.Batches.Length:N0} batches (0.0%)" : $"0 / {plan.Batches.Length:N0} دفعة (0.0%)");
         LiveEtaText.Text = "";
         LiveSpeedText.Text = "—";
         LiveTokensTotal.Text = "0";
-        LiveTokensBreakdown.Text = "دخل: 0 · خرج: 0";
-        LiveRequestsText.Text = "0 طلب";
+        LiveTokensBreakdown.Text = StudioStrings.L("دخل: 0 · خرج: 0", "Input 0 · Output 0");
+        LiveRequestsText.Text = StudioStrings.L("0 طلب", "0 requests");
         LiveSavedText.Text = "0";
-        SavedTeamSummary.Text = "جارٍ تشغيل الوكلاء…";
-        LiveNotesCountText.Text = "ملاحظات: 0";
-        TeamNotesButton.Header = "ملاحظات المدقق";
+        SavedTeamSummary.Text = StudioStrings.L("جارٍ تشغيل الوكلاء…", "Starting agents…");
+        LiveNotesCountText.Text = StudioStrings.L("ملاحظات: 0", "Notes · 0");
+        TeamNotesButton.Header = StudioStrings.L("ملاحظات المدقق", "Reviewer notes");
         ActivityFeedExpander.IsExpanded = false;
     }
 
@@ -1140,30 +1300,58 @@ public partial class MainWindow
         string logFile = Path.Combine(projectPath, "team-live.log");
         if (!File.Exists(logFile))
         {
-            Status.Text = "لم يُنشأ ملف السجل بعد — سيُنشأ تلقائياً عند بدء التشغيل.";
+            Notify(StudioStrings.L("لم يُنشأ ملف السجل بعد — سيُنشأ تلقائياً عند بدء التشغيل.", "The log file will be created when the run starts."), NoticeKind.Warning);
             return;
         }
         try { Process.Start(new ProcessStartInfo(logFile) { UseShellExecute = true }); }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
-    private void AppendLiveEvent(string text)
+    private static string RoleText(AgentActivity act) => !English ? act.Role : act.WorkerId == 0 ? "Scout"
+        : act.Role.StartsWith("مدقق", StringComparison.Ordinal) ? "Reviewer" : "Translator";
+
+    private static string ActivityText(AgentActivity act) => !English ? act.Detail : act.WorkerId == 0 ? StudioStrings.Stage(act.Stage)
+        : $"{StudioStrings.Stage(act.Stage)} · batch {act.BatchId} · {act.RowCount} lines";
+
+    private void AppendLiveEvent(Func<string> text)
     {
-        liveEvents.Insert(0, $"[{DateTime.Now:HH:mm:ss}] {text}");
+        liveEvents.Insert(0, new(DateTime.Now, text));
         while (liveEvents.Count > 60) liveEvents.RemoveAt(liveEvents.Count - 1);
     }
 
     private async Task<bool> RunTeamLive(string path, TeamPlan plan, ProviderOptions options,
         IReadOnlyDictionary<string, ProviderOptions> profiles, bool saveSettings,
-        int overrideWorkers, bool overrideFastMode, TeamSettings overrideSettings)
+        int overrideWorkers, bool overrideFastMode, TeamSettings overrideSettings, string? confirmedPlanId = null, bool savedReviewer = false)
     {
+        try
+        {
+            var effective = overrideSettings with { ShortenLength = plan.Settings.ShortenLength, ReviewDrafts = plan.Settings.ReviewDrafts };
+            ProviderReadiness.CheckRoutes(options, effective, profiles, Math.Min(Math.Max(1, overrideWorkers), plan.Batches.Length),
+                // Core keeps the captured worker count for supervision, even when concurrency changes.
+                !overrideFastMode && (plan with { Settings = effective }).UseSupervisor,
+                savedReviewer: savedReviewer);
+        }
+        catch (Exception error) { ShowSetupFailure(error); return false; }
+        string? prior;
+        try { prior = await Task.Run(() => ReadUnfinishedSession(path)); }
+        catch (Exception ex) { Notify(StudioStrings.Error(ex), NoticeKind.Error); return false; }
+        if (!IsLoaded || openingProject || projectPath != path || work != null) return false;
+        if (prior != null && prior != plan.Id && prior != confirmedPlanId && !ConfirmReplacingSession())
+        {
+            Notify(L("أُلغيت العملية.", "Cancelled."), NoticeKind.Cancelled);
+            return false;
+        }
+        if (plan.Settings.IncludeApproved && MessageBox.Show(this,
+            L("يشمل هذا التشغيل سطورًا قد تكون معتمدة. قد يستبدلها أو يعيدها إلى المسودات. هل تريد المتابعة؟",
+              "This run can replace approved lines or return them to drafts. Continue?"),
+            "Locara", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return false;
+        if (!SaveEdits()) return false;
         string password = ZipPassword.Password;
-        bool approveReviewed = AutoApproveReviewed.IsChecked == true;
+        bool approveReviewed = AllowAutomaticApproval;
         int workers = Math.Clamp(overrideWorkers, 1, Math.Max(1, Math.Min(16, plan.Batches.Length)));
         PrepareLiveAgentsGrid(plan, options, profiles, overrideSettings, workers, overrideFastMode);
 
         var baseline = ComputeBaselineUsageSummary();
-        long sessionCachedInputTokens = 0;
         double liveSessionCost = 0;
         long liveSessionRequests = 0;
         int liveUnknownPriceModels = 0;
@@ -1172,13 +1360,14 @@ public partial class MainWindow
         int initialSaved = -1;
         int initialCompleted = -1;
 
+        bool acceptingProgress = true;
         var progress = new Progress<TeamProgress>(value =>
         {
+            if (!acceptingProgress || work == null || projectPath != path || !IsLoaded) return;
             if (initialSaved < 0) { initialSaved = value.Saved; initialCompleted = value.Completed; }
             if (value.Activity?.DeltaTokens is { } delta
                 && (delta.TotalTokens > 0 || delta.InputTokens > 0 || delta.OutputTokens > 0))
             {
-                sessionCachedInputTokens += Math.Max(0, delta.CachedInputTokens);
                 liveSessionRequests++;
                 var (price, _) = ResolveModelPrice(value.Activity.Model);
                 if (price != null)
@@ -1195,20 +1384,23 @@ public partial class MainWindow
                 double totalCost = baseline.Cost + liveSessionCost;
                 int totalUnknown = baseline.UnknownPriceModels + liveUnknownPriceModels;
                 OverviewTotalCost.Text = totalUnknown > 0 && totalCost == 0
-                    ? "حدد السعر"
+                    ? StudioStrings.L("حدد السعر", "Set price")
                     : totalUnknown > 0 ? $"{FormatUsd(totalCost)}+" : FormatUsd(totalCost);
-                OverviewTotalRequests.Text = $"{baseline.Requests + liveSessionRequests:N0} طلب مسجّل (حي)";
+                OverviewTotalRequests.Text = (StudioStrings.English ? $"{baseline.Requests + liveSessionRequests:N0} recorded requests (live)" : $"{baseline.Requests + liveSessionRequests:N0} طلب مسجّل (حي)");
             }
-            UpdateLiveTelemetry(value, workers, clock.Elapsed, initialSaved, initialCompleted, sessionCachedInputTokens);
+            UpdateLiveTelemetry(value, workers, clock.Elapsed, initialSaved, initialCompleted, value.SessionCachedTokens);
         });
 
         BotTabLive.IsChecked = true;
+        MonitorReview.Visibility = Visibility.Collapsed;
         drainTeamCts?.Dispose();
         drainTeamCts = new CancellationTokenSource();
         isDrainingTeam = false;
-        if (StopTranslationButton != null) StopTranslationButton.Content = "إيقاف مؤقت آمن";
+        if (StopTranslationButton != null) StopTranslationButton.Content = StudioStrings.L("إيقاف مؤقت آمن", "Pause after batch");
         var drainToken = drainTeamCts.Token;
 
+        bool allowFailover = !simpleMode && EnablePerWorkerRouting.IsChecked == true && AllowAlternateWorker.IsChecked == true;
+        AllowAlternateWorker.IsChecked = false;
         bool finishedNormally = false;
         bool completedAllBatches = false;
         try
@@ -1218,7 +1410,7 @@ public partial class MainWindow
                 var result = await Task.Run(async () =>
                 {
                     using var project = new ProjectStore(path);
-                    var team = new TranslationTeam(project);
+                    var team = new TranslationTeam(project) { AllowWorkerFailover = allowFailover };
                     if (saveSettings && !plan.Settings.ReviewDrafts)
                         team.Settings = overrideSettings with { ReviewDrafts = false };
                     TeamProgress status = await team.Run(plan, options, progress, cancellation,
@@ -1240,43 +1432,60 @@ public partial class MainWindow
                     var flaggedIds = team.ReadFlaggedNoteUnitIds(plan);
                     int validSuggestions = allNotes.Count(n => !string.IsNullOrWhiteSpace(n.Id) && !string.IsNullOrWhiteSpace(n.Suggestion));
                     int manualSkipped = allNotes.Count(n => n.Issue.Contains("تغيّر السطر", StringComparison.Ordinal));
-                    return (status, output, notes: allNotes.Count, flaggedIds, validSuggestions, manualSkipped);
+                    var review = simpleMode && RunOutcome.IsComplete(status) ? WorkflowReview.Read(project, cancellation) : null;
+                    return (status, output, notes: allNotes.Count, flaggedIds, validSuggestions, manualSkipped, review);
                 }, cancellation);
 
+                acceptingProgress = false;
+                cancellation.ThrowIfCancellationRequested();
+                if (result.review != null) attentionReasons = result.review.Reasons;
+                lastSessionTokens = (plan.Id, result.status.SessionCachedTokens);
+                UpdateLiveTelemetry(result.status, workers, clock.Elapsed, initialSaved, initialCompleted, result.status.SessionCachedTokens);
                 finishedNormally = true;
-                completedAllBatches = result.status.Completed >= result.status.Total;
+                completedAllBatches = RunOutcome.IsComplete(result.status);
                 ApplyBotNotesState(result.flaggedIds, result.validSuggestions, result.notes);
                 LiveActiveAgentsText.Text = $"0 / {workers}";
-                LiveNotesCountText.Text = $"ملاحظات التدقيق: {result.notes:N0}";
-                TeamNotesButton.Header = result.notes > 0 ? $"ملاحظات المدقق ({result.notes:N0})" : "ملاحظات المدقق";
-                TeamStatus.Text = FormatTeamStatus(result.status) + (result.notes > 0 ? $" · ملاحظات {result.notes:N0}" : "");
+                LiveNotesCountText.Text = (StudioStrings.English ? $"Review notes · {result.notes:N0}" : $"ملاحظات التدقيق: {result.notes:N0}");
+                TeamNotesButton.Header = result.notes > 0 ? (StudioStrings.English ? $"Review notes ({result.notes:N0})" : $"ملاحظات المدقق ({result.notes:N0})") : StudioStrings.L("ملاحظات المدقق", "Reviewer notes");
+                TeamStatus.Text = FormatTeamStatus(result.status) + (result.notes > 0 ? (StudioStrings.English ? $" · Notes {result.notes:N0}" : $" · ملاحظات {result.notes:N0}") : "");
 
                 if (completedAllBatches)
                 {
-                    if (result.notes > 0)
+                    if (result.review is { Reasons.Count: > 0 } review)
                     {
-                        LiveMonitorTitle.Text = $"اكتمل التشغيل مع {result.notes:N0} ملاحظة للمراجعة";
-                        Status.Text = $"اكتمل التشغيل — حُفظت {result.status.Saved:N0} ترجمة، وتوجد {result.notes:N0} ملاحظة في «ملاحظات المدقق»"
-                            + (result.manualSkipped > 0 ? $" (منها {result.manualSkipped:N0} متجاوَزة لتعديل متزامن)." : ".");
+                        LiveMonitorTitle.Text = L($"اكتملت الترجمة · راجع {review.Reasons.Count:N0} سطرًا",
+                            $"Translation finished · check {review.Reasons.Count:N0} lines");
+                        Notify(LiveMonitorTitle.Text, NoticeKind.Warning);
+                    }
+                    else if (result.notes > 0)
+                    {
+                        LiveMonitorTitle.Text = (StudioStrings.English ? $"Run finished with {result.notes:N0} review notes" : $"اكتمل التشغيل مع {result.notes:N0} ملاحظة للمراجعة");
+                        Notify((StudioStrings.English ? $"Saved {result.status.Saved:N0} translations with {result.notes:N0} review notes" : $"اكتمل التشغيل — حُفظت {result.status.Saved:N0} ترجمة، وتوجد {result.notes:N0} ملاحظة في «ملاحظات المدقق»")
+                            + (result.manualSkipped > 0 ? (StudioStrings.English ? $" (including {result.manualSkipped:N0} skipped due to concurrent edits)." : $" (منها {result.manualSkipped:N0} متجاوَزة لتعديل متزامن).") : "."), NoticeKind.Warning);
+                    }
+                    else if (result.status.Saved == 0)
+                    {
+                        LiveMonitorTitle.Text = L("لم تُحفظ ترجمات.", "No translations saved.");
+                        Notify(LiveMonitorTitle.Text, NoticeKind.Warning);
                     }
                     else
                     {
-                        LiveMonitorTitle.Text = "اكتمل التشغيل بنجاح";
-                        Status.Text = $"اكتمل التشغيل بنجاح — حُفظت {result.status.Saved:N0} ترجمة صافية.";
+                        LiveMonitorTitle.Text = StudioStrings.L("اكتمل التشغيل بنجاح", "Run complete");
+                        Notify((StudioStrings.English ? $"Run complete · {result.status.Saved:N0} translations saved." : $"اكتمل التشغيل بنجاح — حُفظت {result.status.Saved:N0} ترجمة صافية."), NoticeKind.Success);
                     }
                 }
                 else
                 {
-                    LiveMonitorTitle.Text = "توقّف التشغيل مع حفظ جميع الدفعات المكتملة";
-                    Status.Text = !string.IsNullOrWhiteSpace(result.status.PauseReason)
-                        ? result.status.PauseReason
-                        : "توقّف التشغيل وحُفظت النتائج المكتملة؛ يمكنك الاستئناف في أي وقت.";
+                    LiveMonitorTitle.Text = StudioStrings.L("توقّف التشغيل مع حفظ جميع الدفعات المكتملة", "Run stopped. Completed batches saved.");
+                    Notify(!string.IsNullOrWhiteSpace(result.status.PauseReason)
+                        ? StudioStrings.Diagnostic(result.status.PauseReason)
+                        : StudioStrings.L("توقّف التشغيل وحُفظت النتائج المكتملة؛ يمكنك الاستئناف في أي وقت.", "Run paused. Completed results saved. Resume anytime."), NoticeKind.Warning);
                 }
 
                 if (result.output != null)
                 {
                     packagePath = result.output;
-                    BuildLog.Text = "معاينة الفريق جاهزة\n" + result.output;
+                    SetBuildDetails(() => StudioStrings.L("معاينة الفريق جاهزة\n", "Team preview ready\n") + result.output);
                 }
                 if (approveReviewed && result.status.Saved > 0)
                     SyncProjectApprovedToSharedMemoryBackground(path);
@@ -1285,19 +1494,21 @@ public partial class MainWindow
         }
         finally
         {
+            acceptingProgress = false;
             drainTeamCts?.Dispose();
             drainTeamCts = null;
             isDrainingTeam = false;
-            if (StopTranslationButton != null) StopTranslationButton.Content = "إيقاف مؤقت آمن";
+            if (StopTranslationButton != null) StopTranslationButton.Content = StudioStrings.L("إيقاف مؤقت آمن", "Pause after batch");
         }
 
         if (!finishedNormally && IsLoaded && projectPath == path)
         {
-            LiveMonitorTitle.Text = "توقّف التشغيل مع حفظ جميع الدفعات المكتملة";
+            TeamStatus.Text = "";
+            LiveMonitorTitle.Text = StudioStrings.L("توقّف التشغيل مع حفظ جميع الدفعات المكتملة", "Run stopped. Completed batches saved.");
             LiveActiveAgentsText.Text = $"0 / {workers}";
             foreach (var agent in liveAgents)
             {
-                if (agent.Stage is not ("انتهى" or "مكتمل" or TranslationTeam.ScoutFallbackStage))
+                if (agent.RawStage is not ("انتهى" or "مكتمل" or TranslationTeam.ScoutFallbackStage))
                     agent.Stage = "متوقف";
             }
             _ = ReloadLoreAndGlossariesAsync();
@@ -1310,17 +1521,17 @@ public partial class MainWindow
     {
         double percent = value.Total == 0 ? 0 : value.Completed * 100.0 / value.Total;
         LiveProgressBar.Value = percent;
-        LiveProgressText.Text = $"{value.Completed:N0} / {value.Total:N0} دفعة ({percent:0.0}%)";
+        LiveProgressText.Text = (StudioStrings.English ? $"{value.Completed:N0} / {value.Total:N0} batches ({percent:0.0}%)" : $"{value.Completed:N0} / {value.Total:N0} دفعة ({percent:0.0}%)");
 
         var usage = value.Usage;
-        LiveTokensTotal.Text = usage.TotalTokens > 0 ? usage.TotalTokens.ToString("N0") : $"{usage.Characters:N0} حرف";
+        LiveTokensTotal.Text = usage.TotalTokens > 0 ? usage.TotalTokens.ToString("N0") : (StudioStrings.English ? $"{usage.Characters:N0} characters" : $"{usage.Characters:N0} حرف");
         if (usage.TotalTokens > 0)
             LiveTokensBreakdown.Text = FormatTokenBreakdown(usage.InputTokens, usage.OutputTokens, usage.TotalTokens, sessionCachedInputTokens);
         else
-            LiveTokensBreakdown.Text = "المزوّد لم يُرجع عدّاد توكنز — يُعرض عدد الأحرف";
+            LiveTokensBreakdown.Text = StudioStrings.L("المزوّد لم يُرجع عدّاد توكنز — يُعرض عدد الأحرف", "Provider returned no token counts. Showing characters.");
         SavedTeamSummary.Text = FormatTeamStatus(value);
 
-        LiveRequestsText.Text = $"{usage.Requests:N0} طلب";
+        LiveRequestsText.Text = (StudioStrings.English ? $"{usage.Requests:N0} requests" : $"{usage.Requests:N0} طلب");
         LiveSavedText.Text = value.Saved.ToString("N0");
 
         int sessionSaved = Math.Max(0, value.Saved - initialSaved);
@@ -1328,28 +1539,29 @@ public partial class MainWindow
         if (elapsed.TotalSeconds >= 3 && sessionSaved > 0)
         {
             double rowsPerMin = sessionSaved / elapsed.TotalMinutes;
-            LiveSpeedText.Text = $"{rowsPerMin:0} نص/د";
+            LiveSpeedText.Text = (StudioStrings.English ? $"{rowsPerMin:0} lines/min" : $"{rowsPerMin:0} نص/د");
         }
         if (elapsed.TotalSeconds >= 3 && sessionBatches > 0 && value.Completed < value.Total)
         {
             double remainingMin = (value.Total - value.Completed) * (elapsed.TotalMinutes / sessionBatches);
-            LiveEtaText.Text = remainingMin < 1 ? "المتبقي: أقل من دقيقة"
-                : remainingMin < 60 ? $"المتبقي ~ {remainingMin:0} د"
-                : $"المتبقي ~ {remainingMin / 60.0:0.0} س";
+            LiveEtaText.Text = remainingMin < 1 ? StudioStrings.L("المتبقي: أقل من دقيقة", "Under a minute left")
+                : remainingMin < 60 ? (StudioStrings.English ? $"~{remainingMin:0} min left" : $"المتبقي ~ {remainingMin:0} د")
+                : (StudioStrings.English ? $"~{remainingMin / 60.0:0.0} h left" : $"المتبقي ~ {remainingMin / 60.0:0.0} س");
         }
         else if (value.Completed >= value.Total && value.Total > 0)
         {
-            LiveEtaText.Text = "مكتمل";
+            LiveEtaText.Text = StudioStrings.L("مكتمل", "Complete");
         }
 
         if (value.Activity is { } act)
         {
             if (!agentByWorker.TryGetValue(act.WorkerId, out var row))
             {
-                row = new AgentRow { WorkerId = act.WorkerId, AgentName = act.WorkerId == 0 ? "المشرف" : $"وكيل #{act.WorkerId}" };
+                row = new AgentRow { WorkerId = act.WorkerId };
                 liveAgents.Add(row);
                 agentByWorker[act.WorkerId] = row;
             }
+            row.Latest = act;
             row.Role = act.Role;
             if (!string.IsNullOrWhiteSpace(act.Model) || !string.IsNullOrWhiteSpace(act.Profile))
                 row.ModelLabel = FormatModelBadge(act.Profile, act.Model);
@@ -1358,87 +1570,91 @@ public partial class MainWindow
             if (act.Stage == "مكتمل") row.CompletedCount += act.RowCount;
             row.Detail = act.Detail;
 
-            int activeNow = liveAgents.Count(a => a.Stage is not ("انتهى" or "جاهز" or TranslationTeam.ScoutFallbackStage));
+            int activeNow = liveAgents.Count(a => a.WorkerId > 0 && a.RawStage is not
+                ("" or "انتهى" or "مكتمل" or "متوقف" or "جاهز" or TranslationTeam.ScoutFallbackStage));
             LiveActiveAgentsText.Text = $"{activeNow} / {workers}";
             if (act.WorkerId == 0 && LoreBotBadge != null)
             {
                 bool scoutDone = act.Stage is "انتهى" or "مكتمل";
-                LoreBotBadge.Text = scoutDone ? "جاهز ✓" : act.Stage;
+                LoreBotBadge.Text = scoutDone ? StudioStrings.L("جاهز ✓", "Ready ✓") : StudioStrings.Stage(act.Stage);
                 LoreBotBadge.SetResourceReference(TextBlock.ForegroundProperty, act.Stage == TranslationTeam.ScoutFallbackStage ? "WarningFg" : scoutDone ? "SuccessFg" : "AccentIndicator");
-                if (LoreBotDetail != null) LoreBotDetail.Text = act.Detail;
+                if (LoreBotDetail != null) LoreBotDetail.Text = row.Detail;
                 if (scoutDone) _ = ReloadLoreAndGlossariesAsync();
             }
             AppendLiveSample(act.Section, act.SampleSource, act.SampleTarget);
             string modelTag = string.IsNullOrWhiteSpace(row.ModelLabel) ? "" : $" [{row.ModelLabel}]";
-            AppendLiveEvent($"{act.Role}{modelTag} ← {act.Detail}");
+            AppendLiveEvent(() => $"{RoleText(act)}{modelTag} · {ActivityText(act)}");
         }
 
         TeamStatus.Text = FormatTeamStatus(value);
     }
 
+    private (string? Id, long Cached) lastSessionTokens;
+
     private void UpdateIdleMonitor(TeamProgress? progress, int notesCount, TeamPlan? plan)
     {
         if (progress == null)
         {
-            LiveMonitorTitle.Text = "لوحة مراقبة الوكلاء والتوكنز";
+            LiveMonitorTitle.Text = StudioStrings.L("لوحة مراقبة الوكلاء والتوكنز", "Agent and token monitor");
             LiveProgressBar.Value = 0;
-            LiveProgressText.Text = "لا يوجد تشغيل محفوظ حالياً — اختر الإعدادات واضغط «ابدأ الترجمة الآن»";
+            LiveProgressText.Text = StudioStrings.L("لا يوجد تشغيل محفوظ حالياً — اختر الإعدادات واضغط «ابدأ الترجمة الآن»", "No saved run. Select settings to begin.");
             LiveEtaText.Text = "";
             LiveTokensTotal.Text = "0";
-            LiveTokensBreakdown.Text = "دخل: 0 · خرج: 0";
+            LiveTokensBreakdown.Text = StudioStrings.L("دخل: 0 · خرج: 0", "Input 0 · Output 0");
             LiveSpeedText.Text = "—";
-            LiveRequestsText.Text = "0 طلب";
+            LiveRequestsText.Text = StudioStrings.L("0 طلب", "0 requests");
             LiveSavedText.Text = "0";
-            LiveNotesCountText.Text = "ملاحظات: 0";
+            LiveNotesCountText.Text = StudioStrings.L("ملاحظات: 0", "Notes · 0");
             LiveActiveAgentsText.Text = "0";
-            LiveModeBadge.Text = "في وضع الانتظار";
+            LiveModeBadge.Text = L("في وضع الانتظار", "Idle");
             ResumeTeamPrimary.Visibility = Visibility.Collapsed;
-            StartTranslationPrimary.Content = "تشغيل البوتات الآن";
-            StartTranslationPrimary.Style = (Style)FindResource("PrimaryButtonStyle");
-            TeamNotesButton.Header = "ملاحظات المدقق";
+            RefreshStartButton();
+            StartTranslationPrimary.SetResourceReference(StyleProperty, "PrimaryButtonStyle");
+            TeamNotesButton.Header = StudioStrings.L("ملاحظات المدقق", "Reviewer notes");
             return;
         }
 
         double percent = progress.Total == 0 ? 0 : progress.Completed * 100.0 / progress.Total;
-        LiveMonitorTitle.Text = progress.Completed < progress.Total ? "تشغيل محفوظ جاهز للاستئناف" : "ملخّص آخر تشغيل مكتمل";
+        LiveMonitorTitle.Text = progress.Completed < progress.Total ? StudioStrings.L("تشغيل محفوظ جاهز للاستئناف", "Saved run ready to resume") : StudioStrings.L("ملخّص آخر تشغيل مكتمل", "Last completed run");
         LiveProgressBar.Value = percent;
-        LiveProgressText.Text = $"{progress.Completed:N0} / {progress.Total:N0} دفعة ({percent:0.0}%)";
-        LiveEtaText.Text = progress.Completed < progress.Total ? $"متبقي {progress.Total - progress.Completed:N0} دفعة" : "مكتمل";
+        LiveProgressText.Text = (StudioStrings.English ? $"{progress.Completed:N0} / {progress.Total:N0} batches ({percent:0.0}%)" : $"{progress.Completed:N0} / {progress.Total:N0} دفعة ({percent:0.0}%)");
+        LiveEtaText.Text = progress.Completed < progress.Total ? (StudioStrings.English ? $"{progress.Total - progress.Completed:N0} batches left" : $"متبقي {progress.Total - progress.Completed:N0} دفعة") : StudioStrings.L("مكتمل", "Complete");
         LiveTokensTotal.Text = progress.Usage.TotalTokens > 0
             ? progress.Usage.TotalTokens.ToString("N0")
-            : $"{progress.Usage.Characters:N0} حرف";
+            : (StudioStrings.English ? $"{progress.Usage.Characters:N0} characters" : $"{progress.Usage.Characters:N0} حرف");
         if (progress.Usage.TotalTokens > 0)
-            LiveTokensBreakdown.Text = FormatTokenBreakdown(progress.Usage.InputTokens, progress.Usage.OutputTokens, progress.Usage.TotalTokens);
+            LiveTokensBreakdown.Text = FormatTokenBreakdown(progress.Usage.InputTokens, progress.Usage.OutputTokens, progress.Usage.TotalTokens,
+                lastSessionTokens.Id == plan?.Id ? lastSessionTokens.Cached : 0);
         else
-            LiveTokensBreakdown.Text = "الاستهلاك السابق مسجّل بالأحرف";
-        LiveRequestsText.Text = $"{progress.Usage.Requests:N0} طلب";
+            LiveTokensBreakdown.Text = StudioStrings.L("الاستهلاك السابق مسجّل بالأحرف", "Previous usage recorded in characters");
+        LiveRequestsText.Text = (StudioStrings.English ? $"{progress.Usage.Requests:N0} requests" : $"{progress.Usage.Requests:N0} طلب");
         LiveSavedText.Text = progress.Saved.ToString("N0");
-        LiveNotesCountText.Text = $"ملاحظات: {notesCount:N0}";
+        LiveNotesCountText.Text = (StudioStrings.English ? $"Notes · {notesCount:N0}" : $"ملاحظات: {notesCount:N0}");
         LiveActiveAgentsText.Text = "0";
         LiveModeBadge.Text = plan == null ? "—"
-            : plan.Settings.ShortenLength ? "اختصار طول الواجهة"
-            : plan.Settings.ReviewDrafts ? "مراجعة مسودات"
-            : plan.Settings.FastMode ? "وضع سريع"
-            : plan.Settings.SmartReview ? "بوتات ذكية مترابطة" : "مراجعة شاملة";
-        TeamNotesButton.Header = notesCount > 0 ? $"ملاحظات المدقق ({notesCount:N0})" : "ملاحظات المدقق";
+            : plan.Settings.ShortenLength ? StudioStrings.L("اختصار طول الواجهة", "Shorten UI text")
+            : plan.Settings.ReviewDrafts ? StudioStrings.L("مراجعة مسودات", "Draft review")
+            : plan.Settings.FastMode ? StudioStrings.L("وضع سريع", "Fast mode")
+            : plan.Settings.SmartReview ? StudioStrings.L("بوتات ذكية مترابطة", "Smart team") : StudioStrings.L("مراجعة شاملة", "Full review");
+        TeamNotesButton.Header = notesCount > 0 ? (StudioStrings.English ? $"Review notes ({notesCount:N0})" : $"ملاحظات المدقق ({notesCount:N0})") : StudioStrings.L("ملاحظات المدقق", "Reviewer notes");
 
         bool canResume = progress.Completed < progress.Total;
         ResumeTeamPrimary.Visibility = canResume ? Visibility.Visible : Visibility.Collapsed;
-        StartTranslationPrimary.Content = canResume ? "بدء جلسة جديدة" : "تشغيل البوتات الآن";
-        StartTranslationPrimary.Style = (Style)FindResource(canResume ? typeof(Button) : "PrimaryButtonStyle");
+        RefreshStartButton();
+        StartTranslationPrimary.SetResourceReference(StyleProperty, canResume ? typeof(Button) : "PrimaryButtonStyle");
     }
 
     private static string FormatTeamStatus(TeamProgress value)
     {
         string tokenText = value.Usage.TotalTokens > 0
-            ? $"{value.Usage.TotalTokens:N0} توكن"
-            : $"{value.Usage.Characters:N0} حرفاً";
+            ? (StudioStrings.English ? $"{value.Usage.TotalTokens:N0} tokens" : $"{value.Usage.TotalTokens:N0} توكن")
+            : (StudioStrings.English ? $"{value.Usage.Characters:N0} characters" : $"{value.Usage.Characters:N0} حرفاً");
         return value.Section.Length > 0 && value.Activity != null
-            ? $"الفريق — {value.Completed}/{value.Total} دفعة · {value.Saved} محفوظة · {tokenText}"
-            : $"الفريق — {value.Completed}/{value.Total} دفعة · {value.Saved} ترجمة محفوظة · {value.Usage.Requests} طلباً / {tokenText}"
-                + (value.Unknown > 0 ? $" · {value.Unknown} طلب منقطع يُستعاد عند الاستئناف"
-                    : value.PauseReason.Length > 0 ? " · " + value.PauseReason
-                    : value.Completed < value.Total ? " · جاهز للاستئناف." : "");
+            ? (StudioStrings.English ? $"Team · {value.Completed}/{value.Total} batches · {value.Saved} saved · {tokenText}" : $"الفريق — {value.Completed}/{value.Total} دفعة · {value.Saved} محفوظة · {tokenText}")
+            : (StudioStrings.English ? $"Team · {value.Completed}/{value.Total} batches · {value.Saved} saved · {value.Usage.Requests} requests / {tokenText}" : $"الفريق — {value.Completed}/{value.Total} دفعة · {value.Saved} ترجمة محفوظة · {value.Usage.Requests} طلباً / {tokenText}")
+                + (value.Unknown > 0 ? (StudioStrings.English ? $" · {value.Unknown} interrupted requests recoverable on resume" : $" · {value.Unknown} طلب منقطع يُستعاد عند الاستئناف")
+                    : value.PauseReason.Length > 0 ? " · " + StudioStrings.Diagnostic(value.PauseReason)
+                    : value.Completed < value.Total ? StudioStrings.L(" · جاهز للاستئناف.", " · Ready to resume.") : "");
     }
 
     private async void ShowTeamNotes(object sender, RoutedEventArgs e)
@@ -1453,11 +1669,11 @@ public partial class MainWindow
         TeamStatus.Text = FormatTeamStatus(progress);
         int validSuggestionsCount = notes.Count(n => !string.IsNullOrWhiteSpace(n.Id) && !string.IsNullOrWhiteSpace(n.Suggestion));
         ApplyBotNotesState(flaggedIds, validSuggestionsCount, notes.Count);
-        if (notes.Count == 0) { Status.Text = "لا توجد ملاحظات محفوظة من الفريق."; return; }
+        if (notes.Count == 0) { Notify(StudioStrings.L("لا توجد ملاحظات محفوظة من الفريق.", "No saved team notes."), NoticeKind.Warning); return; }
         var changes = notes.Select(note => new ReviewChange(null, note.Source, note.Draft, note.Suggestion, note.Issue)).ToArray();
         var dialog = new ReviewExchangeWindow(changes, notes: true, validSuggestionsCount: validSuggestionsCount, canMutate: work == null)
         {
-            Title = "ملاحظات فريق الترجمة",
+            Title = StudioStrings.L("ملاحظات فريق الترجمة", "Translation team notes"),
             Owner = this
         };
         if (dialog.ShowDialog() == true)
@@ -1470,7 +1686,7 @@ public partial class MainWindow
             {
                 if (botNoteUnitIds.Count == 0)
                 {
-                    Status.Text = "جميع الملاحظات تخص الأقسام فقط ولا ترتبط بأسطر محددة.";
+                    Notify(StudioStrings.L("جميع الملاحظات تخص الأقسام فقط ولا ترتبط بأسطر محددة.", "All notes refer to entire sections."));
                     return;
                 }
                 await OpenEditorFilter("bot-notes");
@@ -1478,21 +1694,21 @@ public partial class MainWindow
             else if (dialog.SelectedIndex >= 0)
             {
                 string id = notes[dialog.SelectedIndex].Id;
-                if (id.Length == 0) { Status.Text = "تخص الملاحظة القسم بأكمله."; return; }
+                if (id.Length == 0) { Notify(StudioStrings.L("تخص الملاحظة القسم بأكمله.", "This note applies to the whole section.")); return; }
                 await OpenEditorFilter("", id);
-                if (Rows.Items.Count == 0) Status.Text = "هذا النص خارج المصدر الحالي.";
+                if (Rows.Items.Count == 0) Notify(StudioStrings.L("هذا النص خارج المصدر الحالي.", "This line is outside the current source."), NoticeKind.Warning);
             }
         }
     }
 
     private static T ReadLatestTeam<T>(string path, Func<TranslationTeam, TeamPlan, T> read)
     {
-        using var project = new ProjectStore(path);
+        using var project = ProjectStore.OpenReadOnly(path);
         var team = new TranslationTeam(project);
-        var plan = team.Latest ?? throw new InvalidOperationException("لا يوجد تشغيل فريق محفوظ لهذا المصدر.");
+        var plan = team.Latest ?? throw new InvalidOperationException(StudioStrings.L("لا يوجد تشغيل فريق محفوظ لهذا المصدر.", "No saved team run for this source."));
         var projSettings = new ProjectSettings(project);
         if (plan.Package != projSettings.ScannedPackage || plan.Engine != projSettings.ScannedEngine)
-            throw new InvalidOperationException("اختر الحزمة التي تخص تشغيل الفريق.");
+            throw new InvalidOperationException(StudioStrings.L("اختر الحزمة التي تخص تشغيل الفريق.", "Select the package used by the team run."));
         return read(team, plan);
     }
 
@@ -1503,6 +1719,6 @@ public partial class MainWindow
         {
             return await Task.Run(() => ReadLatestTeam(path, read));
         }
-        catch (Exception error) { if (projectPath == path) Status.Text = error.Message; return null; }
+        catch (Exception error) { if (projectPath == path) Notify(StudioStrings.Error(error), NoticeKind.Error); return null; }
     }
 }

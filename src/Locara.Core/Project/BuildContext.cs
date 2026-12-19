@@ -16,13 +16,18 @@ internal sealed record BuildDbSnapshot(
     byte[]? UnrealAesKey,
     ArabicFontChoice DisplayFont,
     UnityArabicDisplayOptions UnityDisplay,
+    UnrealArabicDisplayOptions UnrealDisplay,
     ScanErrorClassification ScanErrors,
     Dictionary<string, string> Scanned,
     Dictionary<string, string> ScannedFormats,
     HashSet<string> ActiveUnitFilePaths,
     ILookup<string, Unit> Units,
     int BlockedCount,
-    Dictionary<string, ExtractionRule> ExtractionRules);
+    Dictionary<string, ExtractionRule> ExtractionRules)
+{
+    internal DisplayGroups Groups { get; init; } = new();
+    internal DiagnosticSlots? Diagnostic { get; init; }
+}
 
 internal sealed record DeferredUntranslatedSlotFallback(
     ResourceEntry? ExistingTarget,

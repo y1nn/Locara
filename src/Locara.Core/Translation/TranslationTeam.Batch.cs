@@ -29,10 +29,18 @@ public sealed partial class TranslationTeam
         ProviderOptions options, IReadOnlyDictionary<string, ProviderOptions>? profiles,
         Func<TeamRequest, CancellationToken, Task<StructuredResponse>> send, RouteCooldownGate cooldowns,
         bool approveReviewed, bool fastMode, RunTelemetry telemetry, IProgress<TeamProgress>? progress,
-        string logPath, CancellationToken cancellation)
+        string logPath, string[] knownSecrets, int fallbackWorkers, CancellationToken cancellation)
     {
+        int routeWorker = workerId;
+        bool transferred = false;
         bool reviewDrafts = plan.Settings.ReviewDrafts;
         var work = ReadWork(worker, plan.Id, batch.Id);
+        // Earlier checkpoints can contain provider diagnostics that predate redaction.
+        if (work.Reviews is { Count: > 0 } savedReviews)
+        {
+            foreach (var (id, review) in savedReviews)
+                savedReviews[id] = review with { Reason = ProviderErrorSanitizer.SanitizeText(review.Reason, knownSecrets) };
+        }
         int failures = 0;
         var lastRoute = ResolveRoute(plan.Settings, options, profiles, workerId, reviewDrafts ? "reviewer" : "translator");
         while (!work.InFlight && work.Stage != "complete")
@@ -72,7 +80,7 @@ public sealed partial class TranslationTeam
                 continue;
             }
 
-            var pending = BuildBatchRequest(plan, batch, work, rows, workerId, translate, guidance, promptSuffix,
+            var pending = BuildBatchRequest(plan, batch, work, rows, routeWorker, translate, guidance, promptSuffix,
                 laneSession, upcomingLines, liveGlossary, customSender, options, profiles);
             var request = pending.Request;
             var route = pending.Route;
@@ -110,10 +118,11 @@ public sealed partial class TranslationTeam
                 bool retryMissingRows = translate
                     ? HandleTranslationResponse(worker, plan, batch, pending, structured, requestClock, liveGlossary,
                         fastMode, smartReview, logPath, ref work, ref failures)
-                    : HandleReviewResponse(worker, plan, batch, pending, structured, requestClock, logPath, ref work, ref failures);
+                    : HandleReviewResponse(worker, plan, batch, pending, structured, requestClock, logPath, knownSecrets, ref work, ref failures);
                 if (retryMissingRows) continue;
 
                 failures = 0;
+                // Keep an authorized alternate for review and corrections in this batch.
                 work = work with { InFlight = false, Error = "" };
                 work = WriteWork(worker, plan.Id, batch, work, syncNotes: false);
                 if (structured.Tokens.TotalTokens > 0)
@@ -128,16 +137,41 @@ public sealed partial class TranslationTeam
             {
                 cancellation.ThrowIfCancellationRequested();
                 failures++;
-                bool isNetworkError = error is HttpRequestException or IOException or TaskCanceledException;
+                bool isNetworkError = error is HttpRequestException or IOException or TaskCanceledException or TimeoutException;
                 int delaySeconds = isNetworkError ? Math.Min(16, 1 << failures) : failures;
                 var delay = RetryDelay(error, TimeSpan.FromSeconds(delaySeconds), cooldowns, routeKey);
-                WriteLog(logPath, $"W{workerId} batch=#{batch.Id} ERROR role={roleKey} target={FormatRoute(route)} attempt={failures} ms={requestClock.ElapsedMilliseconds} err={error.Message}");
-                work = work with { InFlight = false, Error = error.Message };
+                string safeError = ProviderErrorSanitizer.SanitizeDiagnostic(error, knownSecrets);
+                WriteLog(logPath, $"W{workerId} batch=#{batch.Id} ERROR role={roleKey} target={FormatRoute(route)} attempt={failures} ms={requestClock.ElapsedMilliseconds} err={safeError}");
+                work = work with { InFlight = false, Error = safeError };
                 work = WriteWork(worker, plan.Id, batch, work, syncNotes: false);
                 if (!TranslationRunner.CanRetry(error))
                 {
                     if (awaitingProvider) throw new BatchRouteException(route, error);
                     throw;
+                }
+                // Only an explicit unavailable response can change providers. Timeouts have an
+                // unknown outcome. Re-enter the normal reservation and cooldown path for every send.
+                if (!transferred && fallbackWorkers > 1 && awaitingProvider &&
+                    error is ProviderHttpException { StatusCode: System.Net.HttpStatusCode.ServiceUnavailable }
+                    && plan.Settings.WorkerTargets is { } targets)
+                {
+                    for (int id = 1; id <= fallbackWorkers; id++)
+                    {
+                        if (id == workerId || !targets.TryGetValue(id, out var target)
+                            || string.IsNullOrWhiteSpace(target?.Profile)) continue;
+                        var alternate = ResolveRoute(plan.Settings, options, profiles, id, roleKey);
+                        if (alternate.CooldownKey == route.CooldownKey ||
+                            (!LocalLlmPresets.IsLocalEndpoint(alternate.Options) && string.IsNullOrWhiteSpace(alternate.Options.ApiKey)))
+                            continue;
+                        routeWorker = id;
+                        transferred = true;
+                        progress?.Report(telemetry.Snapshot(plan.Batches.Length, batch.Section,
+                            new AgentActivity(workerId, roleLabel, "تحويل احتياطي", batch.Section, batch.Id, rows.Length,
+                                "الخدمة غير متاحة. إعادة المحاولة عبر " + alternate.ProfileName,
+                                Model: alternate.Model, Profile: alternate.ProfileName)));
+                        break;
+                    }
+                    if (transferred) continue;
                 }
                 int maxRetries = isNetworkError ? 4 : 2;
                 if (failures > maxRetries)
@@ -146,7 +180,7 @@ public sealed partial class TranslationTeam
                     if (error is not (InvalidDataException or JsonException or KeyNotFoundException)) throw;
                     var reviews = work.Reviews ?? new();
                     foreach (var row in rows)
-                        reviews[row.Id] = new(false, "تعذّر الحصول على رد صالح بعد إعادة المحاولة. " + error.Message, Unavailable: true);
+                        reviews[row.Id] = new(false, "تعذّر الحصول على رد صالح بعد إعادة المحاولة. " + safeError, Unavailable: true);
                     work = work with { Reviews = reviews };
                     work = work.Stage == "translate"
                         ? FinishTranslation(plan, batch, work, liveGlossary, fastMode, smartReview)
@@ -324,7 +358,7 @@ public sealed partial class TranslationTeam
                 : null,
             upcomingLines = translate && upcomingLines is { Count: > 0 } ? upcomingLines : null,
             stage = work.Stage,
-            responseError = work.Error.Length > 0 ? work.Error : null,
+            responseError = ProviderErrorSanitizer.IsSafePromptRetryHint(work.Error) ? work.Error : null,
             entries = representatives.Select(row => new
             {
                 id = realToWire[row.Id],
@@ -521,7 +555,7 @@ public sealed partial class TranslationTeam
 
     private static bool HandleReviewResponse(ProjectStore worker, TeamPlan plan, TeamBatch batch,
         BatchRequest pending, StructuredResponse structured, Stopwatch requestClock, string logPath,
-        ref Work work, ref int failures)
+        string[] knownSecrets, ref Work work, ref int failures)
     {
         var (request, route, rows, masked, wireToReal, _) = pending;
         int workerId = request.WorkerId;
@@ -570,11 +604,12 @@ public sealed partial class TranslationTeam
                 : string.IsNullOrWhiteSpace(verdict.Reason) && !verdict.Ok ? "تحتاج المسودة إلى مراجعة المعنى." : verdict.Reason ?? "";
             if (!verdict.Ok && issue.Length > 0 && !string.IsNullOrWhiteSpace(verdict.Reason) && issue != verdict.Reason)
                 reason += " " + verdict.Reason;
+            reason = ProviderErrorSanitizer.SanitizeText(reason, knownSecrets);
             allReviews[row.Id] = new(ok, reason, suggestion, LocalOnly: issue.Length > 0 && (verdict.Ok || verdict.Reason == issue));
             if (!ok)
             {
                 stillRejected++;
-                WriteLog(logPath, $"  W{workerId} batch=#{batch.Id} REJECT id={row.Id[..Math.Min(8, row.Id.Length)]} reason=\"{reason}\"");
+                WriteLog(logPath, $"  W{workerId} batch=#{batch.Id} REJECT id={row.Id[..Math.Min(8, row.Id.Length)]} reason=\"{ProviderErrorSanitizer.SanitizeText(reason, knownSecrets, 200)}\"");
             }
         }
 
@@ -622,7 +657,7 @@ public sealed partial class TranslationTeam
 
     private static bool RequestFailure(Exception error) =>
         error is HttpRequestException or IOException or JsonException or InvalidDataException or KeyNotFoundException
-            or InvalidOperationException or ArgumentOutOfRangeException or TaskCanceledException;
+            or InvalidOperationException or ArgumentOutOfRangeException or TaskCanceledException or TimeoutException;
 
     private static string LocalIssue(TeamPlan plan, TeamRow row, string draft)
     {
@@ -640,7 +675,10 @@ public sealed partial class TranslationTeam
         ParseSupervisorResponse(string content, (string Id, string Name)[] sections, int workerCount)
     {
         string cleaned = ApiProvider.CleanJsonPayload(content);
-        using var doc = JsonDocument.Parse(cleaned, ApiProvider.LenientJson);
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(cleaned, ApiProvider.LenientJson); }
+        catch (JsonException) { throw new InvalidDataException("أعاد المشرف استجابة JSON غير صالحة."); }
+        using var docScope = doc;
         var root = doc.RootElement;
 
         if (root.ValueKind == JsonValueKind.Object
@@ -707,7 +745,10 @@ public sealed partial class TranslationTeam
     private static Dictionary<string, T> ReadMapCore<T>(string response, IEnumerable<string> ids, bool allowPartial, out List<string> missingIds)
     {
         var expected = ids.ToHashSet(StringComparer.Ordinal);
-        using var json = JsonDocument.Parse(ApiProvider.CleanJsonPayload(response), ApiProvider.LenientJson);
+        JsonDocument json;
+        try { json = JsonDocument.Parse(ApiProvider.CleanJsonPayload(response), ApiProvider.LenientJson); }
+        catch (JsonException) { throw new InvalidDataException("أعاد الفريق استجابة JSON غير صالحة."); }
+        using var jsonScope = json;
         var payload = ApiProvider.UnwrapSingleContainer(json.RootElement);
         var result = new Dictionary<string, T>(StringComparer.Ordinal);
 
@@ -789,7 +830,12 @@ public sealed partial class TranslationTeam
                 result.Add(id, (T)(object)parsedReview);
                 return;
             }
-            var item = value.Deserialize<T>(Json) ?? throw new InvalidDataException("رد الفريق فارغ.");
+            T item;
+            try { item = value.Deserialize<T>(Json) ?? throw new InvalidDataException("رد الفريق فارغ."); }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException)
+            {
+                throw new InvalidDataException("أعاد الفريق استجابة JSON غير صالحة.");
+            }
             expected.Remove(id);
             result.Add(id, item);
         }

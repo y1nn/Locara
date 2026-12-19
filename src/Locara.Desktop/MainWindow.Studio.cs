@@ -33,7 +33,7 @@ public partial class MainWindow
             }
         }
         public string Note { get; } = note;
-        public string OriginLabel => Note == "lore-bot" ? "[بوت الكشّاف]" : "[بوت المشهد]";
+        public string OriginLabel => Note == "lore-bot" ? StudioStrings.L("[بوت الكشّاف]", "[Scout]") : StudioStrings.L("[بوت المشهد]", "[Scene bot]");
 
         public bool CanMutate
         {
@@ -49,7 +49,7 @@ public partial class MainWindow
 
     private sealed record TokenChipItem(string Token, string Label, bool IsSatisfied);
 
-    private sealed record NeighborRowItem(string Source, string TargetPreview, bool IsCurrent);
+    private sealed record NeighborRowItem(string Source, string TargetPreview, bool IsCurrent, FlowDirection TargetDirection);
 
     private readonly ObservableCollection<LiveSampleItem> liveSamples = [];
     private readonly ObservableCollection<BotTermRow> botTermRows = [];
@@ -99,9 +99,9 @@ public partial class MainWindow
             return;
         }
         UpdateThemeToggleVisual();
-        RefreshScannedFiles();
-        RefreshDirectInstallStatus();
-        SchedulePreRunCostEstimate();
+        foreach (var row in currentScannedFiles) row.RefreshBrush();
+        if (ScannedFilesGrid?.SelectedItem is ScannedFileRow selected)
+            SelectedFileReasonText.Foreground = selected.VerdictBrush;
     }
 
     private void UpdateThemeToggleVisual()
@@ -109,12 +109,12 @@ public partial class MainWindow
         if (ThemeToggleButton == null) return;
         bool isDark = ThemeManager.IsDark;
         if (ThemeToggleText != null)
-            ThemeToggleText.Text = isDark ? "فاتح" : "داكن";
+            ThemeToggleText.Text = isDark ? L("فاتح", "Light") : L("داكن", "Dark");
         if (ThemeSunIcon != null)
             ThemeSunIcon.Visibility = isDark ? Visibility.Visible : Visibility.Collapsed;
         if (ThemeMoonIcon != null)
             ThemeMoonIcon.Visibility = isDark ? Visibility.Collapsed : Visibility.Visible;
-        ThemeToggleButton.ToolTip = isDark ? "التبديل إلى المظهر الفاتح" : "التبديل إلى المظهر الداكن";
+        ThemeToggleButton.ToolTip = isDark ? L("التبديل إلى المظهر الفاتح", "Switch to light mode") : L("التبديل إلى المظهر الداكن", "Switch to dark mode");
     }
 
     private void ToggleThemeClick(object sender, RoutedEventArgs e)
@@ -163,7 +163,9 @@ public partial class MainWindow
 
     private void UpdateHeaderPrimaryVisibility()
     {
-        if (Primary != null) Primary.Visibility = Visibility.Collapsed;
+        if (GuideBar != null)
+            GuideBar.Visibility = projectPath != null && work == null && !openingProject
+                ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void SyncSettingsProjectScope()
@@ -203,7 +205,7 @@ public partial class MainWindow
         ConnectionPanel.Visibility = SettingsTabApi.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         RoutingPanel.Visibility = SettingsTabRouting.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         UsageCostPanel.Visibility = SettingsTabUsage.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        SettingsTabUpdates.Visibility = ConnectionPanel.Visibility;
+        AppPreferences.Visibility = SettingsTabApp.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         SettingsScroll.ScrollToTop();
     }
 
@@ -253,7 +255,7 @@ public partial class MainWindow
         }
         catch (Exception error)
         {
-            if (IsLoaded && projectPath == path) Status.Text = error.Message;
+            if (IsLoaded && projectPath == path) Notify(StudioStrings.Error(error), NoticeKind.Error);
         }
     }
 
@@ -299,15 +301,15 @@ public partial class MainWindow
         if (LoreBotBadge != null && work == null)
         {
             bool hasLore = !string.IsNullOrWhiteSpace(cleanBrief) || botTermRows.Count > 0;
-            LoreBotBadge.Text = hasLore ? $"جاهز ({botTermRows.Count:N0} مصطلح)" : "في الانتظار";
+            LoreBotBadge.Text = hasLore ? (StudioStrings.English ? $"Ready ({botTermRows.Count:N0} terms)" : $"جاهز ({botTermRows.Count:N0} مصطلح)") : L("في الانتظار", "Waiting");
             LoreBotBadge.SetResourceReference(TextBlock.ForegroundProperty, hasLore ? "SuccessFg" : "TextMuted");
             if (LoreBotDetail != null)
             {
                 LoreBotDetail.Text = hasLore
                     ? (string.IsNullOrWhiteSpace(cleanBrief)
-                        ? $"اكتشف البوت {botTermRows.Count:N0} مصطلحاً — انقر للمراجعة أو التثبيت"
+                        ? (StudioStrings.English ? $"{botTermRows.Count:N0} terms found · review or pin them" : $"اكتشف البوت {botTermRows.Count:N0} مصطلحاً — انقر للمراجعة أو التثبيت")
                         : cleanBrief)
-                    : "يبني بطاقة عالم اللعبة ويكتشف الأسماء والمصطلحات تلقائياً";
+                    : StudioStrings.L("يبني بطاقة عالم اللعبة ويكتشف الأسماء والمصطلحات تلقائياً", "Build the world brief and discover terms");
             }
         }
     }
@@ -332,14 +334,14 @@ public partial class MainWindow
         {
             using var store = new ProjectStore(path);
             new ProjectSettings(store).PlayerAddress = mode;
-            Status.Text = mode switch
+            Notify(mode switch
             {
-                PlayerAddressMode.Feminine => "حُفظ أسلوب مخاطبة اللاعب: مؤنث (أنتِ).",
-                PlayerAddressMode.Neutral => "حُفظ أسلوب مخاطبة اللاعب: محايد / جمع.",
-                _ => "حُفظ أسلوب مخاطبة اللاعب: مذكر افتراضي (أنتَ)."
-            };
+                PlayerAddressMode.Feminine => StudioStrings.L("حُفظ أسلوب مخاطبة اللاعب: مؤنث (أنتِ).", "Player address saved · feminine"),
+                PlayerAddressMode.Neutral => StudioStrings.L("حُفظ أسلوب مخاطبة اللاعب: محايد / جمع.", "Player address saved · neutral or plural"),
+                _ => StudioStrings.L("حُفظ أسلوب مخاطبة اللاعب: مذكر افتراضي (أنتَ).", "Player address saved · masculine (default)")
+            });
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     private async void SaveWorldBriefClick(object sender, RoutedEventArgs e)
@@ -378,9 +380,9 @@ public partial class MainWindow
             });
             if (!IsLoaded || projectPath != path) return;
             await ReloadLoreAndGlossariesAsync();
-            Status.Text = "حُفظت بطاقة عالم اللعبة.";
+            Notify(StudioStrings.L("حُفظت بطاقة عالم اللعبة.", "World brief saved."), NoticeKind.Success);
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     private async void PromoteBotTermClick(object sender, RoutedEventArgs e)
@@ -400,10 +402,10 @@ public partial class MainWindow
                 store.PromoteBotTerm(termSource, targetOverride);
             });
             InvalidateEditorCategoryCache();
-            Status.Text = $"ثُبّت المصطلح «{termSource}» في معجمك اليدوي المعتمد.";
+            Notify((StudioStrings.English ? $"Pinned {termSource} in the manual glossary." : $"ثُبّت المصطلح «{termSource}» في معجمك اليدوي المعتمد."));
             await ReloadLoreAndGlossariesAsync();
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     private async void RemoveBotTermClick(object sender, RoutedEventArgs e)
@@ -416,17 +418,17 @@ public partial class MainWindow
                 using var store = new ProjectStore(path);
                 store.RemoveBotTerm(termSource);
             });
-            Status.Text = $"حُذف المصطلح التلقائي «{termSource}».";
+            Notify((StudioStrings.English ? $"Removed generated term {termSource}." : $"حُذف المصطلح التلقائي «{termSource}»."));
             await ReloadLoreAndGlossariesAsync();
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     private async void ClearBotGlossaryClick(object sender, RoutedEventArgs e)
     {
         if (work != null || projectPath is not { } path || botTermRows.Count == 0) return;
-        if (MessageBox.Show(this, "سيتم مسح المصطلحات المكتشفة تلقائياً فقط دون المساس بمعجمك اليدوي المعتمد. هل تريد المتابعة؟",
-            "مسح المصطلحات التلقائية", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+        if (MessageBox.Show(this, StudioStrings.L("سيتم مسح المصطلحات المكتشفة تلقائياً فقط دون المساس بمعجمك اليدوي المعتمد. هل تريد المتابعة؟", "Clear only automatically discovered terms? Manual glossary entries will remain."),
+            StudioStrings.L("مسح المصطلحات التلقائية", "Clear generated terms"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
         try
         {
@@ -435,10 +437,10 @@ public partial class MainWindow
                 using var store = new ProjectStore(path);
                 store.ClearBotGlossary();
             });
-            Status.Text = "مُسحت المصطلحات التلقائية.";
+            Notify(StudioStrings.L("مُسحت المصطلحات التلقائية.", "Cleared generated terms."));
             await ReloadLoreAndGlossariesAsync();
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     private void AppendLiveSample(string section, string? sampleSource, string? sampleTarget)
@@ -456,7 +458,8 @@ public partial class MainWindow
     {
         if (!IsLoaded) return;
         UpdateBudgetCapBadge();
-        PersistProfilesFile();
+        RefreshProviderSummary();
+        PersistProfilesFile(saveBudget: true);
     }
 
     private bool SaveBudgetSettings()
@@ -466,15 +469,15 @@ public partial class MainWindow
             if (!int.TryParse(CharacterBudget.Text, out int c) || c <= 0
                 || !int.TryParse(RequestBudget.Text, out int r) || r <= 0)
             {
-                Status.Text = "أدخل حدّاً موجباً للأحرف والطلبات أو فعّل خيار «بلا سقف».";
+                Notify(StudioStrings.L("أدخل حدّاً موجباً للأحرف والطلبات أو فعّل خيار «بلا سقف».", "Enter positive character and request limits or enable unlimited use."), NoticeKind.Warning);
                 return false;
             }
         }
-        if (!PersistProfilesFile()) return false;
+        if (!PersistProfilesFile(saveBudget: true)) return false;
         UpdateBudgetCapBadge();
-        Status.Text = UnlimitedBudget.IsChecked == true
-            ? "حُفظ إعداد الميزانية: بلا سقف."
-            : $"حُفظ سقف الميزانية ({CharacterBudget.Text} حرف / {RequestBudget.Text} طلب).";
+        Notify(UnlimitedBudget.IsChecked == true
+            ? StudioStrings.L("حُفظ إعداد الميزانية: بلا سقف.", "Saved unlimited budget.")
+            : (StudioStrings.English ? $"Saved limits ({CharacterBudget.Text} characters / {RequestBudget.Text} requests)." : $"حُفظ سقف الميزانية ({CharacterBudget.Text} حرف / {RequestBudget.Text} طلب)."));
         return true;
     }
 
@@ -482,9 +485,11 @@ public partial class MainWindow
     {
         if (BudgetCapBadge == null || UnlimitedBudget == null) return;
         bool capped = UnlimitedBudget.IsChecked != true;
-        BudgetCapBadge.Visibility = capped ? Visibility.Visible : Visibility.Collapsed;
-        if (capped)
-            BudgetCapBadge.Text = $"سقف نشط: {CharacterBudget.Text} حرف · {RequestBudget.Text} طلب";
+        RefreshStartButton();
+        BudgetCapBadge.Visibility = Visibility.Visible;
+        BudgetCapBadge.Text = capped
+            ? L($"الحدّ {CharacterBudget.Text} حرف · {RequestBudget.Text} طلب", $"Limit {CharacterBudget.Text} chars · {RequestBudget.Text} requests")
+            : L("بلا سقف للطلبات", "No request limit");
         if (CharacterBudget != null) CharacterBudget.IsEnabled = capped;
         if (RequestBudget != null) RequestBudget.IsEnabled = capped;
     }
@@ -529,6 +534,7 @@ public partial class MainWindow
         syncingEditorChips = true;
         try
         {
+            EditorChipAttention.IsChecked = filter == "attention";
             EditorChipAll.IsChecked = filter == "";
             EditorChipPending.IsChecked = filter == "pending";
             EditorChipReview.IsChecked = filter is "review" or "translated";
@@ -560,13 +566,14 @@ public partial class MainWindow
     {
         inspectorDebounceTimer?.Stop();
         if (InspectorSourceText == null) return;
+        ShowReviewReason(row);
         DeskRowPosition.Text = row == null ? "" : $"{offset + Rows.SelectedIndex + 1:N0} / {lastEditorTotalCount:N0}";
         updatingInspector = true;
         try
         {
             if (row == null)
             {
-                InspectorMetaText.Text = "اختر سطراً من الجدول لعرض سياقه وتحريره.";
+                InspectorMetaText.Text = StudioStrings.L("اختر سطراً من الجدول لعرض سياقه وتحريره.", "Choose a row to edit it in context.");
                 InspectorSourceText.Text = "";
                 InspectorTargetBox.Text = "";
                 InspectorTargetBox.IsEnabled = false;
@@ -581,14 +588,27 @@ public partial class MainWindow
 
             InspectorTargetBox.IsEnabled = work == null;
             ContentCategory rowCat = ContentCategoryClassifier.ClassifyUnit(row, scannedEngine);
-            string catLabel = ContentCategoryClassifier.GetShortArabicLabel(rowCat);
+            string catLabel = !English ? ContentCategoryClassifier.GetShortArabicLabel(rowCat) : rowCat switch
+            {
+                ContentCategory.DialogueAndSubtitles => "Dialogue",
+                ContentCategory.UiAndSettings => "Menus",
+                ContentCategory.LoreQuestsAndItems => "Quests and items",
+                _ => "General"
+            };
             ContentCategory selectedStage2 = ReadSelectedContentCategories();
             string excludedPart = selectedStage2 != ContentCategory.All
                 && (rowCat & selectedStage2) == ContentCategory.None
-                ? " · خارج فئات التعريب المختارة"
+                ? StudioStrings.L(" · خارج فئات التعريب المختارة", " · Outside selected categories")
                 : "";
             string contextPart = string.IsNullOrWhiteSpace(row.Context) ? "" : $" · {row.Context}";
-            InspectorMetaText.Text = $"[{catLabel}] · {row.Path} · {row.Locator}{contextPart}{excludedPart}";
+            string state = row.Status switch
+            {
+                "approved" => L("معتمد", "Approved"),
+                "pending" => L("معلّق", "Pending"),
+                "conflict" => L("تعارض", "Conflict"),
+                _ => L("مسودة", "Draft")
+            };
+            InspectorMetaText.Text = $"{state} · [{catLabel}] · {row.Path} · {row.Locator}{contextPart}{excludedPart}";
             InspectorSourceText.Text = row.Source;
             InspectorTargetBox.Text = row.Target;
             UpdateInspectorTokenAndLengthState(row, row.Source, row.Target, row.Warning, includeGlossary: true);
@@ -605,8 +625,9 @@ public partial class MainWindow
                     var u = pageUnits[i];
                     if (i != idx && !string.Equals(u.Path, row.Path, StringComparison.Ordinal)) continue;
                     bool isCurrent = i == idx;
-                    string tgt = string.IsNullOrWhiteSpace(u.Target) ? "(بانتظار الترجمة)" : u.Target;
-                    neighbors.Add(new NeighborRowItem(u.Source, tgt, isCurrent));
+                    string tgt = string.IsNullOrWhiteSpace(u.Target) ? StudioStrings.L("(بانتظار الترجمة)", "(awaiting translation)") : u.Target;
+                    neighbors.Add(new NeighborRowItem(u.Source, tgt, isCurrent,
+                        English && string.IsNullOrWhiteSpace(u.Target) ? FlowDirection.LeftToRight : FlowDirection.RightToLeft));
                 }
             }
             InspectorNeighborsList.ItemsSource = neighbors;
@@ -628,8 +649,8 @@ public partial class MainWindow
         }
         else
         {
-            InspectorGlossaryAlertText.Text = "مخالفة معجم يدوي: " + string.Join(" · ",
-                glossaryViolations.Select(v => $"«{v.TermSource}» ← المطلوب «{v.ExpectedArabic}»"));
+            InspectorGlossaryAlertText.Text = StudioStrings.L("مخالفة معجم يدوي: ", "Manual glossary mismatch · ") + string.Join(" · ",
+                glossaryViolations.Select(v => (StudioStrings.English ? $"{v.TermSource} → expected {v.ExpectedArabic}" : $"«{v.TermSource}» ← المطلوب «{v.ExpectedArabic}»")));
             InspectorGlossaryAlertBorder.Visibility = Visibility.Visible;
         }
     }
@@ -672,8 +693,8 @@ public partial class MainWindow
     {
         var lengthEval = UiLengthGuard.Evaluate(source, target, row?.Context, row?.Locator, scannedEngine);
         InspectorLengthText.Text = lengthEval.Severity != UiLengthSeverity.NotApplicable && lengthEval.RecommendedMaxLength > 0
-            ? $"{lengthEval.VisibleTargetLength:N0} / {lengthEval.VisibleSourceLength:N0} حرف (UI ≤{lengthEval.RecommendedMaxLength:N0})"
-            : $"{target.Length:N0} / {source.Length:N0} حرف";
+            ? $"{lengthEval.VisibleTargetLength:N0} / {lengthEval.VisibleSourceLength:N0} {L("حرف","chars")} (UI ≤{lengthEval.RecommendedMaxLength:N0})"
+            : $"{target.Length:N0} / {source.Length:N0} {L("حرف","chars")}";
 
         if (InspectorLengthGuardPanel != null)
         {
@@ -685,7 +706,7 @@ public partial class MainWindow
             {
                 InspectorLengthGuardPanel.Visibility = Visibility.Visible;
                 InspectorLengthBar.Value = lengthEval.FillPercent;
-                InspectorLengthGuardStatusText.Text = lengthEval.Summary;
+                InspectorLengthGuardStatusText.Text = English ? $"UI length · {lengthEval.Severity}" : lengthEval.Summary;
                 InspectorLengthGuardBudgetText.Text = $"{lengthEval.VisibleTargetLength:N0} / ≤{lengthEval.RecommendedMaxLength:N0}";
 
                 string fgKey = lengthEval.Severity switch
@@ -734,7 +755,7 @@ public partial class MainWindow
             InspectorTokensList.ItemsSource = chips;
 
             bool allOk = liveValidation.Length == 0;
-            InspectorTokenStatusText.Text = allOk ? "✓ الرموز سليمة" : liveValidation;
+            InspectorTokenStatusText.Text = allOk ? StudioStrings.L("✓ الرموز سليمة", "✓ Placeholders valid") : StudioStrings.Diagnostic(liveValidation);
             InspectorTokenStatusText.SetResourceReference(TextBlock.ForegroundProperty, allOk ? "SuccessFg" : "WarningFg");
         }
 
@@ -742,7 +763,7 @@ public partial class MainWindow
         if (effectiveWarning.Length == 0 && !string.IsNullOrWhiteSpace(savedWarning))
             effectiveWarning = savedWarning;
 
-        InspectorWarningText.Text = effectiveWarning;
+        InspectorWarningText.Text = StudioStrings.Diagnostic(effectiveWarning);
         InspectorWarningText.Visibility = effectiveWarning.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -762,7 +783,7 @@ public partial class MainWindow
         {
             if (SaveEdits(commit: false))
             {
-                Status.Text = "حُفظ التعديل تلقائياً.";
+                Notify(StudioStrings.L("حُفظ التعديل تلقائياً.", "Edit saved automatically."), NoticeKind.Success);
                 PopulateEditorInspector(row);
                 UpdateOverview();
                 return;
@@ -801,18 +822,40 @@ public partial class MainWindow
         }
     }
 
-    private void ApproveSelectedAndAdvance()
+    private async void ApproveSelectedAndAdvance()
     {
         if (work != null || !Rows.IsEnabled || projectPath == null || Rows.SelectedItem is not Unit current) return;
         var selectedSet = Rows.SelectedItems.OfType<Unit>().ToHashSet();
         if (selectedSet.Count == 0) selectedSet.Add(current);
+        if (selectedSet.Count > 1 && MessageBox.Show(this,
+            L($"اعتماد {selectedSet.Count:N0} سطرًا محددًا؟", $"Approve {selectedSet.Count:N0} selected lines?"),
+            "Locara", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         if (!SaveEdits(approveUnits: selectedSet)) return;
 
-        Status.Text = $"اعتُمد النص ({selectedSet.Count}).";
+        Notify(L($"اعتُمد النص ({selectedSet.Count}).", $"Approved {selectedSet.Count} line(s)."));
         UpdateOverview();
 
         var items = Rows.Items.OfType<Unit>().ToList();
         int idx = items.IndexOf(current);
+        if (ReviewStatus == "attention")
+        {
+            // Approved rows may still have real exceptions. Move by position in the refreshed queue.
+            var path = projectPath;
+            int request = editorRequest + 1;
+            await RefreshRows();
+            if (path != projectPath || editorRequest != request || !EditorPage.IsSelected || ReviewStatus != "attention") return;
+            if (Rows.Items.Count == 0)
+            {
+                if (offset >= 100) { offset -= 100; await RefreshRows(); }
+                return;
+            }
+            int next = idx + (attentionReasons.ContainsKey(current.Id) ? 1 : 0);
+            Rows.SelectedIndex = Math.Clamp(next, 0, Rows.Items.Count - 1);
+            if (next >= Rows.Items.Count && EditorNextBtn.IsEnabled) { StepInspectorRow(1); return; }
+            Rows.ScrollIntoView(Rows.SelectedItem);
+            InspectorTargetBox.Focus();
+            return;
+        }
         for (int i = idx + 1; i < items.Count; i++)
         {
             if (items[i].Status != "approved")
@@ -832,7 +875,7 @@ public partial class MainWindow
         string tgt = (QuickTermTarget.Text ?? "").Trim();
         if (src.Length == 0 || tgt.Length == 0)
         {
-            Status.Text = "أدخل المصطلح الأصلي وترجمته العربية أولاً.";
+            Notify(StudioStrings.L("أدخل المصطلح الأصلي وترجمته العربية أولاً.", "Enter the source term and its Arabic translation."), NoticeKind.Warning);
             return;
         }
         try
@@ -844,10 +887,10 @@ public partial class MainWindow
             });
             QuickTermSource.Clear();
             QuickTermTarget.Clear();
-            Status.Text = $"ثُبّت المصطلح «{src} ← {tgt}» في المعجم.";
+            Notify((StudioStrings.English ? $"Pinned {src} → {tgt} in the glossary." : $"ثُبّت المصطلح «{src} ← {tgt}» في المعجم."));
             await ReloadLoreAndGlossariesAsync();
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     private TabItem? lastNonSettingsStage;
@@ -874,7 +917,6 @@ public partial class MainWindow
                 SelectStage(lastNonSettingsStage is { IsEnabled: true } prev ? prev : LibraryPage);
             else
             {
-                lastNonSettingsStage = Tabs.SelectedItem as TabItem;
                 SelectStage(SettingsPage);
             }
             return;
@@ -887,6 +929,12 @@ public partial class MainWindow
             return;
         }
         if (Tabs.SelectedItem != EditorPage) return;
+        if (modifiers == ModifierKeys.Control && key == Key.M && work == null && SuggestFromMemory.IsEnabled)
+        {
+            e.Handled = true;
+            SuggestMemory(SuggestFromMemory, new RoutedEventArgs());
+            return;
+        }
         if (modifiers == ModifierKeys.Control && key == Key.F)
         {
             e.Handled = true;
@@ -964,7 +1012,7 @@ public partial class MainWindow
         RecentProjects.ItemsSource = remaining;
         RecentEmptyHint.Visibility = remaining.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         SaveRecent(remaining);
-        Status.Text = "أُزيل المشروع من القائمة الأخيرة.";
+        Notify(StudioStrings.L("أُزيل المشروع من القائمة الأخيرة.", "Removed from recent projects."), NoticeKind.Success);
     }
 
     // ==================== SHARED TRANSLATION MEMORY ====================
@@ -995,10 +1043,11 @@ public partial class MainWindow
                     return (IReadOnlyList<Unit>)project.FilteredUnits(search, filter, editorIds, editorCat, engine, offset: 0, limit: -1);
                 });
             }
-            catch (Exception error) { Status.Text = error.Message; return; }
+            catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); return; }
         }
 
         if (!IsLoaded || projectPath != path || work != null) return;
+        ClearNotification();
         var dialog = new ChatBridgeWindow(path, scannedEngine, scope, explicitUnits, initialFilter) { Owner = this };
         dialog.ShowDialog();
 
@@ -1011,7 +1060,9 @@ public partial class MainWindow
             UpdateOverview();
             _ = RefreshRows();
             SchedulePreRunCostEstimate();
-            Status.Text = $"تم حفظ {dialog.TotalSavedCount:N0} ترجمة عبر جسر النسخ واللصق.";
+            Notify(L($"حُفظت {dialog.TotalSavedCount:N0} ترجمة.", $"Saved {dialog.TotalSavedCount:N0} translations.")
+                + (dialog.HadSkippedRows ? L(" راجع الأسطر المتخطاة أو الأخطاء.", " Check skipped lines or errors.") : ""),
+                dialog.HadSkippedRows ? NoticeKind.Warning : NoticeKind.Success);
         }
     }
 
@@ -1021,20 +1072,20 @@ public partial class MainWindow
         {
             var stats = await Task.Run(() =>
             {
-                using var tm = SharedTranslationMemory.OpenDefault();
-                return tm.GetStats();
+                using var tm = SharedTranslationMemory.OpenExistingReadOnly();
+                return tm?.GetStats() ?? new SharedMemoryStats(0, 0, "");
             });
             if (!IsLoaded) return;
             if (SharedMemoryBadge != null)
             {
                 SharedMemoryBadge.Text = stats.TotalEntries > 0
-                    ? $"الذاكرة المشتركة: {stats.TotalEntries:N0} نص جاهز"
-                    : "الذاكرة المشتركة: فارغة بعد";
+                    ? (StudioStrings.English ? $"Shared memory · {stats.TotalEntries:N0} available lines" : $"الذاكرة المشتركة: {stats.TotalEntries:N0} نص جاهز")
+                    : StudioStrings.L("الذاكرة المشتركة: فارغة بعد", "Shared memory · empty");
                 SharedMemoryBadge.Visibility = Visibility.Visible;
             }
             if (SharedMemorySettingsStats != null)
             {
-                SharedMemorySettingsStats.Text = $"المحفوظ حالياً: {stats.TotalEntries:N0} نص معتمد · إجمالي الاستخدام: {stats.TotalReuses:N0} مرة";
+                SharedMemorySettingsStats.Text = (StudioStrings.English ? $"{stats.TotalEntries:N0} approved lines · used {stats.TotalReuses:N0} times" : $"المحفوظ حالياً: {stats.TotalEntries:N0} نص معتمد · إجمالي الاستخدام: {stats.TotalReuses:N0} مرة");
             }
         }
         catch { }
@@ -1098,21 +1149,21 @@ public partial class MainWindow
                 using var tm = SharedTranslationMemory.OpenDefault();
                 return tm.SyncApprovedFromProject(store);
             });
-            Status.Text = count == 0
-                ? "لا توجد نصوص معتمدة قابلة للمزامنة في المشروع الحالي."
-                : $"تمت مزامنة {count:N0} ترجمة معتمدة إلى الذاكرة المشتركة.";
+            Notify(count == 0
+                ? StudioStrings.L("لا توجد نصوص معتمدة قابلة للمزامنة في المشروع الحالي.", "No approved lines to sync in this project.")
+                : (StudioStrings.English ? $"Synced {count:N0} approved translations to shared memory." : $"تمت مزامنة {count:N0} ترجمة معتمدة إلى الذاكرة المشتركة."), count == 0 ? NoticeKind.Warning : NoticeKind.Success);
             await RefreshSharedMemoryBadgeAsync();
             SchedulePreRunCostEstimate();
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     private async void ClearSharedMemoryClick(object sender, RoutedEventArgs e)
     {
         if (work != null) return;
         if (MessageBox.Show(this,
-            "سيتم مسح جميع النصوص المحفوظة في الذاكرة المشتركة عابرة للمشاريع دون المساس بمشاريعك الحالية. هل تريد المتابعة؟",
-            "مسح الذاكرة المشتركة", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            StudioStrings.L("سيتم مسح جميع النصوص المحفوظة في الذاكرة المشتركة عابرة للمشاريع دون المساس بمشاريعك الحالية. هل تريد المتابعة؟", "Clear all shared translation memory across projects? Existing project data will remain intact."),
+            StudioStrings.L("مسح الذاكرة المشتركة", "Clear shared memory"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
         try
         {
@@ -1121,11 +1172,11 @@ public partial class MainWindow
                 using var tm = SharedTranslationMemory.OpenDefault();
                 tm.Clear();
             });
-            Status.Text = "مُسحت الذاكرة المشتركة بنجاح.";
+            Notify(StudioStrings.L("مُسحت الذاكرة المشتركة بنجاح.", "Shared memory cleared."));
             await RefreshSharedMemoryBadgeAsync();
             SchedulePreRunCostEstimate();
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     // ==================== GLOSSARY CONSISTENCY CHECK ====================
@@ -1140,7 +1191,7 @@ public partial class MainWindow
         if (EditorChipGlossary != null)
         {
             EditorChipGlossary.Visibility = Visibility.Collapsed;
-            EditorChipGlossary.Content = "مخالفات المعجم";
+            EditorChipGlossary.Content = StudioStrings.L("مخالفات المعجم", "Glossary issues");
         }
         if (ReviewStatus == "glossary" && ReviewFilter != null)
             ReviewFilter.SelectedValue = "";
@@ -1157,7 +1208,7 @@ public partial class MainWindow
         if (work != null || projectPath is not { } path || !SaveEdits()) return;
         try
         {
-            Status.Text = "جارٍ فحص اتّساق السطور المترجمة مع المعجم اليدوي…";
+            Notify(StudioStrings.L("جارٍ فحص اتّساق السطور المترجمة مع المعجم اليدوي…", "Checking translations against the manual glossary…"), NoticeKind.Progress);
             var report = await Task.Run(() =>
             {
                 using var store = new ProjectStore(path);
@@ -1168,12 +1219,12 @@ public partial class MainWindow
             ApplyGlossaryAuditReport(report);
             if (report.ManualTermCount == 0)
             {
-                Status.Text = "المعجم اليدوي فارغ — أضف أو ثبّت مصطلحات أولاً ثم أعد الفحص.";
+                Notify(StudioStrings.L("المعجم اليدوي فارغ — أضف أو ثبّت مصطلحات أولاً ثم أعد الفحص.", "Add or pin manual glossary terms before checking again."));
                 return;
             }
             if (report.ViolatingUnitCount == 0)
             {
-                Status.Text = $"✓ ممتاز! جميع السطور المفحوصة ({report.ScannedUnits:N0} سطر) متّسقة مع المعجم اليدوي ({report.ManualTermCount:N0} مصطلح).";
+                Notify((StudioStrings.English ? $"All {report.ScannedUnits:N0} checked lines match the {report.ManualTermCount:N0} manual terms." : $"✓ ممتاز! جميع السطور المفحوصة ({report.ScannedUnits:N0} سطر) متّسقة مع المعجم اليدوي ({report.ManualTermCount:N0} مصطلح)."));
                 if (ReviewStatus == "glossary")
                 {
                     ReviewFilter.SelectedValue = "";
@@ -1183,7 +1234,7 @@ public partial class MainWindow
                 return;
             }
 
-            Status.Text = $"عُثر على {report.ViolatingUnitCount:N0} سطر يخالف المعجم اليدوي ({report.TotalTermViolations:N0} مخالفة).";
+            Notify((StudioStrings.English ? $"{report.ViolatingUnitCount:N0} lines conflict with the manual glossary ({report.TotalTermViolations:N0} violations)." : $"عُثر على {report.ViolatingUnitCount:N0} سطر يخالف المعجم اليدوي ({report.TotalTermViolations:N0} مخالفة)."));
             if (autoFilterInEditor || ReviewStatus == "glossary")
             {
                 ReviewFilter.SelectedValue = "glossary";
@@ -1191,7 +1242,7 @@ public partial class MainWindow
                 await RefreshRows();
             }
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     private void ApplyGlossaryAuditReport(GlossaryAuditReport report)
@@ -1201,11 +1252,11 @@ public partial class MainWindow
         InvalidateEditorCategoryCache();
 
         bool hasViolations = report.ViolatingUnitCount > 0;
-        string title = $"عُثر على {report.ViolatingUnitCount:N0} سطر يخالف المعجم اليدوي ({report.TotalTermViolations:N0} مخالفة)";
+        string title = (StudioStrings.English ? $"{report.ViolatingUnitCount:N0} lines conflict with the manual glossary ({report.TotalTermViolations:N0} violations)" : $"عُثر على {report.ViolatingUnitCount:N0} سطر يخالف المعجم اليدوي ({report.TotalTermViolations:N0} مخالفة)");
         string exactPart = report.ExactFixableCount > 0
-            ? $" · يمكن تحديث {report.ExactFixableCount:N0} سطر متطابق 100% فوراً"
+            ? (StudioStrings.English ? $" · {report.ExactFixableCount:N0} exact matches can be updated now" : $" · يمكن تحديث {report.ExactFixableCount:N0} سطر متطابق 100% فوراً")
             : "";
-        string detail = $"فُحص {report.ScannedUnits:N0} سطر مترجم مقابل {report.ManualTermCount:N0} مصطلحاً معتمداً{exactPart}.";
+        string detail = (StudioStrings.English ? $"Checked {report.ScannedUnits:N0} translated lines against {report.ManualTermCount:N0} approved terms{exactPart}." : $"فُحص {report.ScannedUnits:N0} سطر مترجم مقابل {report.ManualTermCount:N0} مصطلحاً معتمداً{exactPart}.");
 
         if (BotGlossaryAuditBanner != null)
         {
@@ -1213,7 +1264,7 @@ public partial class MainWindow
             BotGlossaryAuditTitle.Text = title;
             BotGlossaryAuditDetail.Text = detail;
             BotGlossaryExactFixBtn.Visibility = report.ExactFixableCount > 0 ? Visibility.Visible : Visibility.Collapsed;
-            BotGlossaryExactFixBtn.Content = $"تحديث المطابقات التامة ({report.ExactFixableCount:N0})";
+            BotGlossaryExactFixBtn.Content = (StudioStrings.English ? $"Update exact matches ({report.ExactFixableCount:N0})" : $"تحديث المطابقات التامة ({report.ExactFixableCount:N0})");
         }
 
         if (GlossaryAuditBanner != null)
@@ -1221,14 +1272,14 @@ public partial class MainWindow
             GlossaryAuditBannerTitle.Text = title;
             GlossaryAuditBannerDetail.Text = detail;
             EditorGlossaryExactFixBtn.Visibility = report.ExactFixableCount > 0 ? Visibility.Visible : Visibility.Collapsed;
-            EditorGlossaryExactFixBtn.Content = $"تحديث المطابقات التامة ({report.ExactFixableCount:N0})";
+            EditorGlossaryExactFixBtn.Content = (StudioStrings.English ? $"Update exact matches ({report.ExactFixableCount:N0})" : $"تحديث المطابقات التامة ({report.ExactFixableCount:N0})");
             UpdateEditorAttention();
         }
 
         if (EditorChipGlossary != null)
         {
             EditorChipGlossary.Visibility = hasViolations ? Visibility.Visible : Visibility.Collapsed;
-            EditorChipGlossary.Content = hasViolations ? $"مخالفات المعجم ({report.ViolatingUnitCount:N0})" : "مخالفات المعجم";
+            EditorChipGlossary.Content = hasViolations ? (StudioStrings.English ? $"Glossary violations ({report.ViolatingUnitCount:N0})" : $"مخالفات المعجم ({report.ViolatingUnitCount:N0})") : StudioStrings.L("مخالفات المعجم", "Glossary issues");
         }
     }
 
@@ -1271,14 +1322,14 @@ public partial class MainWindow
                 InvalidateEditorCategoryCache();
                 SyncProjectApprovedToSharedMemoryBackground(path);
             }
-            Status.Text = fixedCount == 0
-                ? "لم تتبقَ مطابقات تامة للتحديث."
-                : $"تم تحديث {fixedCount:N0} سطر متطابق 100% وفق المعجم اليدوي.";
+            Notify(fixedCount == 0
+                ? StudioStrings.L("لم تتبقَ مطابقات تامة للتحديث.", "No exact matches left to update.")
+                : (StudioStrings.English ? $"Updated {fixedCount:N0} exact matches from the manual glossary." : $"تم تحديث {fixedCount:N0} سطر متطابق 100% وفق المعجم اليدوي."), fixedCount == 0 ? NoticeKind.Warning : NoticeKind.Success);
             await RunGlossaryAuditCoreAsync(autoFilterInEditor: ReviewStatus == "glossary");
             await RefreshRows();
             UpdateOverview();
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     // ==================== QUIET GITHUB RELEASES UPDATE CHECKER ====================
@@ -1301,8 +1352,8 @@ public partial class MainWindow
         if (UpdateCheckStatusText != null)
         {
             UpdateCheckStatusText.Text = enabled
-                ? $"الإصدار الحالي {current.ToTagString()} — سيتحقّق البرنامج بهدوء عند التشغيل."
-                : $"التحقق التلقائي متوقف — يمكنك التحقق يدوياً في أي وقت (الإصدار الحالي {current.ToTagString()}).";
+                ? (StudioStrings.English ? $"Current version {current.ToTagString()} · checks quietly at startup." : $"الإصدار الحالي {current.ToTagString()} — سيتحقّق البرنامج بهدوء عند التشغيل.")
+                : (StudioStrings.English ? $"Automatic checks disabled. Check manually anytime. Current version {current.ToTagString()}." : $"التحقق التلقائي متوقف — يمكنك التحقق يدوياً في أي وقت (الإصدار الحالي {current.ToTagString()}).");
         }
     }
 
@@ -1323,12 +1374,12 @@ public partial class MainWindow
         {
             if (UpdateAvailableBadge != null) UpdateAvailableBadge.Visibility = Visibility.Collapsed;
             if (UpdateCheckStatusText != null)
-                UpdateCheckStatusText.Text = "أُوقف التحقق التلقائي من التحديثات — يمكنك التحقق يدوياً في أي وقت.";
+                UpdateCheckStatusText.Text = StudioStrings.L("أُوقف التحقق التلقائي من التحديثات — يمكنك التحقق يدوياً في أي وقت.", "Automatic checks disabled. Check manually anytime.");
         }
         else
         {
             if (UpdateCheckStatusText != null)
-                UpdateCheckStatusText.Text = "فُعّل التحقق الهادئ من التحديثات عند التشغيل.";
+                UpdateCheckStatusText.Text = StudioStrings.L("فُعّل التحقق الهادئ من التحديثات عند التشغيل.", "Quiet startup checks enabled.");
             if (latestUpdateResult?.IsUpdateAvailable == true && UpdateAvailableBadge != null)
                 UpdateAvailableBadge.Visibility = Visibility.Visible;
         }
@@ -1346,7 +1397,7 @@ public partial class MainWindow
         if (manual)
         {
             if (CheckUpdatesNowButton != null) CheckUpdatesNowButton.IsEnabled = false;
-            if (UpdateCheckStatusText != null) UpdateCheckStatusText.Text = "جارٍ التحقق من أحدث إصدار رسمي على GitHub…";
+            if (UpdateCheckStatusText != null) UpdateCheckStatusText.Text = StudioStrings.L("جارٍ التحقق من أحدث إصدار رسمي على GitHub…", "Checking the latest official GitHub release…");
         }
 
         try
@@ -1355,44 +1406,49 @@ public partial class MainWindow
             if (!IsLoaded || cancellation.IsCancellationRequested) return;
 
             latestUpdateResult = result;
-            ApplySelfUpdateUi();
-            if (result.IsUpdateAvailable)
-            {
-                string tag = result.LatestVersion!.Value.ToTagString();
-                UpdateAtlasBadge(tag);
-                if (UpdateAvailableBadge != null)
-                {
-                    UpdateAvailableBadge.ToolTip = $"يتوفر إصدار رسمي أحدث ({tag}) — اضغط لفتح إعدادات التحديث (تحديث تلقائي موثّق أو صفحة GitHub)";
-                    UpdateAvailableBadge.Visibility = Visibility.Visible;
-                }
-                if (UpdateCheckStatusText != null)
-                    UpdateCheckStatusText.Text = $"يتوفر إصدار رسمي أحدث: {tag} (الإصدار الحالي: {result.CurrentVersion.ToTagString()}).";
-                if (OpenUpdateReleaseButton != null)
-                    OpenUpdateReleaseButton.Visibility = Visibility.Visible;
-                if (manual)
-                    Status.Text = $"يتوفر إصدار رسمي أحدث من Locara ({tag}).";
-            }
-            else if (result.Status == ReleaseCheckStatus.UpToDate)
-            {
-                if (UpdateAvailableBadge != null) UpdateAvailableBadge.Visibility = Visibility.Collapsed;
-                if (OpenUpdateReleaseButton != null) OpenUpdateReleaseButton.Visibility = Visibility.Collapsed;
-                if (UpdateCheckStatusText != null)
-                    UpdateCheckStatusText.Text = $"أنت تستخدم أحدث إصدار رسمي ({result.CurrentVersion.ToTagString()}).";
-                if (manual)
-                    Status.Text = $"Locara محدّث إلى أحدث إصدار ({result.CurrentVersion.ToTagString()}).";
-            }
-            else if (manual)
-            {
-                if (UpdateCheckStatusText != null)
-                    UpdateCheckStatusText.Text = "تعذّر الوصول إلى GitHub Releases حالياً — تحقق من الاتصال أو حاول لاحقاً.";
-                Status.Text = "تعذّر التحقق من التحديثات حالياً.";
-            }
+            PresentUpdateResult(result, manual);
         }
         finally
         {
             checkingUpdates = false;
             if (manual && IsLoaded && CheckUpdatesNowButton != null)
                 CheckUpdatesNowButton.IsEnabled = true;
+        }
+    }
+
+    private void PresentUpdateResult(ReleaseCheckResult result, bool manual)
+    {
+        ApplySelfUpdateUi();
+        if (result.IsUpdateAvailable)
+        {
+            string tag = result.LatestVersion!.Value.ToTagString();
+            UpdateAtlasBadge(tag);
+            if (UpdateAvailableBadge != null)
+            {
+                UpdateAvailableBadge.ToolTip = (StudioStrings.English ? $"Official update {tag} available · open release" : $"يتوفر إصدار رسمي أحدث ({tag}) — اضغط لفتح إعدادات التحديث (تحديث تلقائي موثّق أو صفحة GitHub)");
+                UpdateAvailableBadge.Visibility = Visibility.Visible;
+            }
+            if (UpdateCheckStatusText != null)
+                UpdateCheckStatusText.Text = (StudioStrings.English ? $"Official update {tag} available (current {result.CurrentVersion.ToTagString()})." : $"يتوفر إصدار رسمي أحدث: {tag} (الإصدار الحالي: {result.CurrentVersion.ToTagString()}).");
+            if (OpenUpdateReleaseButton != null)
+                OpenUpdateReleaseButton.Visibility = Visibility.Visible;
+            if (manual)
+                Notify((StudioStrings.English ? $"Locara update available ({tag})." : $"يتوفر إصدار رسمي أحدث من Locara ({tag})."));
+        }
+        else if (result.Status == ReleaseCheckStatus.UpToDate)
+        {
+            if (UpdateAvailableBadge != null) UpdateAvailableBadge.Visibility = Visibility.Collapsed;
+            if (OpenUpdateReleaseButton != null) OpenUpdateReleaseButton.Visibility = Visibility.Collapsed;
+            if (UpdateCheckStatusText != null)
+                UpdateCheckStatusText.Text = (StudioStrings.English ? $"You have the latest official version ({result.CurrentVersion.ToTagString()})." : $"أنت تستخدم أحدث إصدار رسمي ({result.CurrentVersion.ToTagString()}).");
+            if (manual)
+                Notify((StudioStrings.English ? $"Locara is up to date ({result.CurrentVersion.ToTagString()})." : $"Locara محدّث إلى أحدث إصدار ({result.CurrentVersion.ToTagString()})."));
+        }
+        else if (manual)
+        {
+            if (UpdateCheckStatusText != null)
+                UpdateCheckStatusText.Text = StudioStrings.L("تعذّر الوصول إلى GitHub Releases حالياً — تحقق من الاتصال أو حاول لاحقاً.", "GitHub Releases is currently unavailable. Try again later.");
+            Notify(StudioStrings.L("تعذّر التحقق من التحديثات حالياً.", "Cannot check for updates right now."), NoticeKind.Error);
         }
     }
 
@@ -1407,7 +1463,7 @@ public partial class MainWindow
         }
         catch (Exception error)
         {
-            Status.Text = error.Message;
+            Notify(StudioStrings.Error(error), NoticeKind.Error);
         }
     }
 
@@ -1430,7 +1486,7 @@ public partial class MainWindow
         if (EditorChipBotNotes != null)
         {
             EditorChipBotNotes.Visibility = Visibility.Collapsed;
-            EditorChipBotNotes.Content = "ملاحظات المدقق";
+            EditorChipBotNotes.Content = StudioStrings.L("ملاحظات المدقق", "Reviewer notes");
         }
         if (ReviewStatus == "bot-notes" && ReviewFilter != null)
             ReviewFilter.SelectedValue = "";
@@ -1449,7 +1505,7 @@ public partial class MainWindow
         {
             bool hasNotes = botNoteUnitIds.Count > 0;
             EditorChipBotNotes.Visibility = hasNotes ? Visibility.Visible : Visibility.Collapsed;
-            EditorChipBotNotes.Content = hasNotes ? $"ملاحظات المدقق ({botNoteUnitIds.Count:N0})" : "ملاحظات المدقق";
+            EditorChipBotNotes.Content = hasNotes ? (StudioStrings.English ? $"Review notes ({botNoteUnitIds.Count:N0})" : $"ملاحظات المدقق ({botNoteUnitIds.Count:N0})") : StudioStrings.L("ملاحظات المدقق", "Reviewer notes");
         }
         UpdateBotNotesAuditBanner();
     }
@@ -1464,15 +1520,15 @@ public partial class MainWindow
             return;
         }
 
-        BotNotesAuditBannerTitle.Text = $"ملاحظات المدقق: {botNoteUnitIds.Count:N0} سطر بحاجة إلى مراجعة";
+        BotNotesAuditBannerTitle.Text = (StudioStrings.English ? $"Reviewer notes · {botNoteUnitIds.Count:N0} lines need review" : $"ملاحظات المدقق: {botNoteUnitIds.Count:N0} سطر بحاجة إلى مراجعة");
         BotNotesAuditBannerDetail.Text = botNoteValidSuggestionCount > 0
-            ? $"يوجد {botNoteValidSuggestionCount:N0} مقترح جاهز من البوت المدقق — يمكنك تطبيق السليم منها فوراً أو إعادة محاولة هذه الأسطر بالبوت."
-            : "راجع هذه الأسطر يدوياً في المحرّر أو أعد محاولتها بالبوت فقط.";
+            ? (StudioStrings.English ? $"{botNoteValidSuggestionCount:N0} suggestions available. Apply valid suggestions after quality checks." : $"يوجد {botNoteValidSuggestionCount:N0} مقترح جاهز من البوت المدقق — يمكنك تطبيق السليم منها فوراً أو إعادة محاولة هذه الأسطر بالبوت.")
+            : StudioStrings.L("راجع هذه الأسطر يدوياً في المحرّر أو أعد محاولتها بالبوت فقط.", "Review these lines manually in the editor or retry only these lines with the model.");
 
         if (EditorApplyBotNotesBtn != null)
         {
             EditorApplyBotNotesBtn.Visibility = botNoteValidSuggestionCount > 0 ? Visibility.Visible : Visibility.Collapsed;
-            EditorApplyBotNotesBtn.Content = $"تطبيق مقترحات المدقق السليمة ({botNoteValidSuggestionCount:N0})";
+            EditorApplyBotNotesBtn.Content = (StudioStrings.English ? $"Apply valid suggestions ({botNoteValidSuggestionCount:N0})" : $"تطبيق مقترحات المدقق السليمة ({botNoteValidSuggestionCount:N0})");
             EditorApplyBotNotesBtn.IsEnabled = work == null;
         }
         if (EditorRetryBotNotesBtn != null)
@@ -1486,7 +1542,7 @@ public partial class MainWindow
     private async Task ApplyValidBotNoteSuggestionsCoreAsync()
     {
         if (work != null || projectPath is not { } path || !SaveEdits()) return;
-        bool approve = AutoApproveReviewed?.IsChecked == true;
+        bool approve = AllowAutomaticApproval;
         try
         {
             var outcome = await Task.Run(() =>
@@ -1507,7 +1563,7 @@ public partial class MainWindow
             {
                 InvalidateEditorCategoryCache();
                 if (approve) SyncProjectApprovedToSharedMemoryBackground(path);
-                Status.Text = $"طُبّق {outcome.Applied:N0} مقترح سليم من ملاحظات المدقق.";
+                Notify((StudioStrings.English ? $"Applied {outcome.Applied:N0} valid suggestions." : $"طُبّق {outcome.Applied:N0} مقترح سليم من ملاحظات المدقق."));
                 UpdateOverview();
                 if (botNoteUnitIds.Count == 0 && ReviewStatus == "bot-notes")
                 {
@@ -1518,10 +1574,10 @@ public partial class MainWindow
             }
             else
             {
-                Status.Text = "لا توجد مقترحات جاهزة تجتاز فحص الرموز والمعجم والجودة تلقائياً — راجعها أو أعد المحاولة بالبوت.";
+                Notify(StudioStrings.L("لا توجد مقترحات جاهزة تجتاز فحص الرموز والمعجم والجودة تلقائياً — راجعها أو أعد المحاولة بالبوت.", "No suggestions passed placeholder, glossary and quality checks. Review or retry with the model."), NoticeKind.Warning);
             }
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
     }
 
     private async void ExitBotNotesFilterClick(object sender, RoutedEventArgs e)

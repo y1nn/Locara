@@ -27,6 +27,11 @@ public sealed partial class TranslationTeam
         set => store.Set("team-settings", Serialize(value));
     }
 
+    // Fast mode skips new reviews, but a resumed batch retains its persisted stage.
+    public bool RequiresSavedReviewer(TeamPlan plan) => store.Query(
+        "SELECT 1 FROM team_batches WHERE run_id=$id AND stage IN ('review','verify') LIMIT 1",
+        row => row.GetInt32(0), ("$id", plan.Id)).Count != 0;
+
     public TeamPlan? Latest
     {
         get
@@ -317,6 +322,7 @@ public sealed partial class TranslationTeam
         Interlocked.Add(ref telemetry.InputTokens, tokens.InputTokens);
         Interlocked.Add(ref telemetry.OutputTokens, tokens.OutputTokens);
         Interlocked.Add(ref telemetry.TotalTokens, tokens.TotalTokens);
+        Interlocked.Add(ref telemetry.CachedTokens, tokens.CachedInputTokens);
     }
 
     private static TeamProgress ReadSummary(ProjectStore store, TeamPlan plan)

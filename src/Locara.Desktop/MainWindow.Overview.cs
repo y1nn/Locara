@@ -9,10 +9,11 @@ namespace Locara.Desktop;
 
 public partial class MainWindow
 {
-    private enum NextAction { Source, Scan, Files, Templates, Issues, Drafts, Translate, ResumeTeam, ResumeBatch, Trial, Deploy }
     private NextAction nextAction;
     private SourceCapability? capability;
     private (string Path, string Scan)? capabilityKey;
+    private int capabilityRequest;
+    private Exception? capabilityFailure;
     private bool routeOnProjectOpen;
 
     private int overviewRequest;
@@ -28,6 +29,9 @@ public partial class MainWindow
             SyncNavRailSelection();
             return;
         }
+        if (SettingsPage.IsSelected && e.RemovedItems.OfType<TabItem>().FirstOrDefault() is { } previous
+            && previous != SettingsPage) lastNonSettingsStage = previous;
+        ClearNotification();
         SyncNavRailSelection();
         if (projectPath == null) return;
         if (work != null)
@@ -35,7 +39,7 @@ public partial class MainWindow
             if (EditorPage.IsSelected) _ = RefreshRows();
             return;
         }
-        if (FilesPage.IsSelected || TranslationPage.IsSelected || SettingsPage.IsSelected) UpdateOverview();
+        UpdateOverview();
         if (FilesPage.IsSelected) RefreshScannedFiles();
         if (TranslationPage.IsSelected) RefreshContentCategoriesAsync();
         if (PackagesPage.IsSelected) RefreshDirectInstallStatus();
@@ -44,6 +48,8 @@ public partial class MainWindow
     private void SetCapabilities(SourceCapability result, string version)
     {
         if (projectPath == null) return;
+        capabilityRequest++;
+        capabilityFailure = null;
         capabilityKey = (projectPath, version);
         capability = result;
         SetTrialVisibility(result.Launch != GameLaunch.None, result.Launch == GameLaunch.Steam, result.CanGenerateTemplates);
@@ -59,7 +65,7 @@ public partial class MainWindow
     private sealed record OverviewData(ProjectInfo Info, string Version, string Engine, bool Scanned, bool Errors,
         IReadOnlyDictionary<string, int> Counts, string? Output, TeamPlan? Plan, TeamProgress? Progress,
         int NotesCount, HashSet<string> BotNoteUnitIds, int BotNoteValidSuggestions,
-        string[]? Sections, bool ResumeBatch, List<ModelUsageEntry> Usage);
+        IReadOnlyList<Diagnostic> Diagnostics, string[]? Sections, bool ResumeBatch, bool InScope, List<ModelUsageEntry> Usage);
 
     private static OverviewData ReadOverview(string path, bool includeSections)
     {
@@ -89,7 +95,11 @@ public partial class MainWindow
         bool canResume = scanned && counts["pending"] > 0 && runner.LastJob is { } job && job.Package == package
             && runner.HasPending(job);
         return new(info, version, engine, scanned, errors, counts, Directory.Exists(output) ? output : null,
-            plan, progress, notesCount, botNoteIds, botNoteValidSuggestions, sections, canResume, store.ProjectUsage());
+            plan, progress, notesCount, botNoteIds, botNoteValidSuggestions,
+            scanned ? [.. projSettings.ReadScanErrors(), .. projSettings.ReadScanAdvisories()] : [],
+            sections, canResume,
+            counts["pending"] > 0 && (projSettings.SelectedContentCategories == ContentCategory.All
+                || runner.ResolveProjectPendingUnits(limit: 1).Count != 0), store.ProjectUsage());
     }
 
     private async void UpdateOverview(bool includeSections = false)
@@ -114,7 +124,7 @@ public partial class MainWindow
                 catch (Exception error)
                 {
                     if (request != overviewRequest || projectPath != path) continue;
-                    if (IsLoaded) Status.Text = error.Message;
+                    if (IsLoaded) Notify(StudioStrings.Error(error), NoticeKind.Error);
                 }
                 return;
             }
@@ -126,15 +136,27 @@ public partial class MainWindow
     {
         var key = (path, data.Version);
         bool loadCapability = capabilityKey != key;
-        if (loadCapability) { capabilityKey = key; capability = null; }
+        if (loadCapability)
+        {
+            capabilityRequest++;
+            capabilityKey = key;
+            capability = null;
+            capabilityFailure = null;
+        }
+        if (scanDetails == null && data.Diagnostics.Count > 0)
+        {
+            SetScanDetails(() => string.Join('\n', data.Diagnostics.Select(item =>
+                "• " + item.Path + " — " + StudioStrings.Diagnostic(item.Message))));
+            ScanLogExpander.IsExpanded = true;
+        }
         var counts = data.Counts;
         int total = counts["total"], approved = counts["approved"], issues = counts["issues"],
             drafts = counts["review"], pending = counts["pending"];
         DashboardName.Text = data.Info.Name;
-        PendingCount.Content = $"معلّق {pending:N0}";
-        DraftCount.Content = $"مسودات {drafts:N0}";
-        IssueCount.Content = $"تنبيهات {issues:N0}";
-        ApprovedCount.Content = $"معتمدة {approved:N0}";
+        PendingCount.Content = $"{L("معلّق", "Pending")} {pending:N0}";
+        DraftCount.Content = $"{L("مسودات", "Drafts")} {drafts:N0}";
+        IssueCount.Content = $"{(simpleMode ? L("أخطاء", "Errors") : L("تنبيهات", "Issues"))} {issues:N0}";
+        ApprovedCount.Content = $"{L("معتمدة", "Approved")} {approved:N0}";
 
         double pct = total == 0 ? 0 : approved * 100.0 / total;
         ApprovalProgress.Value = pct;
@@ -143,28 +165,32 @@ public partial class MainWindow
         if (work == null)
         {
             NavTranslation.Tag = data.Progress != null && data.Progress.Completed < data.Progress.Total
-                ? "استئناف"
+                ? StudioStrings.L("استئناف", "Resume")
                 : pending > 0 ? $"{pending:N0}" : "";
         }
         NavEditor.Tag = issues > 0 ? $"! {issues:N0}" : drafts > 0 ? $"{drafts:N0}" : total > 0 ? $"{total:N0}" : "";
 
         if (ScanFilesPrimaryBtn != null)
         {
-            ScanFilesPrimaryBtn.Content = "فحص الملفات";
-            ScanFilesPrimaryBtn.Style = (Style)FindResource(!data.Scanned ? "PrimaryButtonStyle" : typeof(Button));
+            ScanFilesPrimaryBtn.Content = data.Scanned ? L("إعادة الفحص", "Scan again") : L("فحص الملفات", "Scan files");
+            ScanFilesPrimaryBtn.SetResourceReference(StyleProperty, !data.Scanned ? "PrimaryButtonStyle" : typeof(Button));
         }
 
+        existingLineCount = drafts + approved;
+        if (workflowAnalysis != null) DisplayAnalysis(workflowAnalysis);
         editorDraftCount = drafts;
+        MonitorReview.Visibility = simpleMode && work == null && (drafts + issues + data.NotesCount > 0)
+            ? Visibility.Visible : Visibility.Collapsed;
         UpdateEditorAttention();
-        DraftsActionTitle.Text = $"لديك {drafts:N0} مسودة جاهزة للتدقيق أو الاعتماد";
+        DraftsActionTitle.Text = (StudioStrings.English ? $"{drafts:N0} drafts ready to review or approve" : $"لديك {drafts:N0} مسودة جاهزة للتدقيق أو الاعتماد");
         ApproveTeamDraftsButton.Visibility = drafts > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        ScanSummary.Text = !data.Scanned ? "بانتظار فحص المصدر" : data.Errors ? "ظهرت تنبيهات في الفحص — راجع الملفات"
-            : $"{total:N0} نص قابل للتعريب";
+        ScanSummary.Text = !data.Scanned ? StudioStrings.L("بانتظار فحص المصدر", "Waiting for source scan") : data.Errors ? StudioStrings.L("ظهرت تنبيهات في الفحص — راجع الملفات", "Scan warnings · review files")
+            : (StudioStrings.English ? $"{total:N0} translatable lines" : $"{total:N0} نص قابل للتعريب");
         packagePath = data.Output;
         OpenLatest.IsEnabled = packagePath != null;
         DashboardPreview.IsEnabled = work == null && data.Scanned && !data.Errors && (drafts > 0 || approved > 0);
-        OutputSummary.Text = packagePath == null ? "لم تُبنَ حزمة لهذا المصدر بعد." : "آخر حزمة محفوظة:  " + Path.GetFileName(packagePath);
+        OutputSummary.Text = packagePath == null ? StudioStrings.L("لم تُبنَ حزمة لهذا المصدر بعد.", "No package built for this source yet.") : StudioStrings.L("آخر حزمة محفوظة:  ", "Last saved package · ") + Path.GetFileName(packagePath);
         SectionList.ItemsSource = data.Sections ?? Array.Empty<string>();
         RefreshProviderSummary();
         OverviewTeam.Text = SavedTeamSummary.Text = data.Progress == null ? "" : FormatTeamStatus(data.Progress);
@@ -172,30 +198,38 @@ public partial class MainWindow
         ApplyBotNotesState(data.BotNoteUnitIds, data.BotNoteValidSuggestions, data.NotesCount);
         if (work == null) UpdateIdleMonitor(data.Progress, data.NotesCount, data.Plan);
 
-        nextAction = data.Info.Source.Length == 0 ? NextAction.Source : !data.Scanned ? NextAction.Scan : data.Errors ? NextAction.Files
-            : issues > 0 ? NextAction.Issues : data.Progress is { } progress && progress.Completed < progress.Total ? NextAction.ResumeTeam
-            : pending > 0 ? NextAction.Translate : drafts > 0 ? NextAction.Drafts : data.ResumeBatch ? NextAction.ResumeBatch
-            : approved > 0 ? NextAction.Deploy : NextAction.Files;
+        nextAction = new ProjectGuide(data.Info.Source.Length > 0, data.Scanned, data.Errors, issues,
+            data.Progress is { } p && p.Completed < p.Total, data.ResumeBatch, pending, data.InScope, drafts, approved,
+            data.Diagnostics.Any(item => item.Code == DiagnosticCode.RenpyTemplatesMissing)).Next;
+        var recent = RecentProjects.Items.OfType<RecentProject>().ToList();
+        int index = recent.FindIndex(item => StringComparer.OrdinalIgnoreCase.Equals(item.Path, path));
+        if (index >= 0)
+        {
+            var current = RecentProject.FromSummary(new(path, data.Info.Name, data.Info.Source, data.Engine,
+                total, approved + drafts, approved, true));
+            if (recent[index] != current)
+            {
+                recent[index] = current;
+                RecentProjects.ItemsSource = recent;
+            }
+        }
         Primary.IsEnabled = work == null;
         PresentCapability(data.Engine);
 
-        if (routeOnProjectOpen)
+        if (routeOnProjectOpen && work == null && !openingProject)
         {
             routeOnProjectOpen = false;
-            TabItem targetStage = !data.Scanned || data.Errors ? FilesPage
-                : (data.Progress != null && data.Progress.Completed < data.Progress.Total) || pending > 0 ? TranslationPage
-                : issues > 0 || drafts > 0 ? EditorPage
-                : approved > 0 ? PackagesPage
-                : FilesPage;
-            SelectStage(targetStage);
+            OpenRecommendedPage();
         }
 
         UpdateHeaderPrimaryVisibility();
-        if (loadCapability && data.Scanned) LoadCapabilities(key, ZipPassword.Password);
+        if (data.Info.Source.Length > 0 && (loadCapability || capabilityFailure != null))
+            LoadCapabilities(key, ZipPassword.Password);
     }
 
     private async void LoadCapabilities((string Path, string Version) key, string password)
     {
+        int request = ++capabilityRequest;
         try
         {
             var token = recoveryLifetime.Token;
@@ -204,86 +238,120 @@ public partial class MainWindow
                 using var store = new ProjectStore(key.Path);
                 return new ProjectService(store).Capabilities(password, token);
             }, token);
-            if (!IsLoaded || capabilityKey != key || projectPath != key.Path) return;
+            if (!IsLoaded || request != capabilityRequest || capabilityKey != key || projectPath != key.Path) return;
+            capabilityFailure = null;
             capability = report;
             PresentCapability(report.Engine);
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
-            if (IsLoaded && capabilityKey == key && projectPath == key.Path) DeploymentSummary.Text = error.Message;
+            if (!IsLoaded || request != capabilityRequest || capabilityKey != key || projectPath != key.Path
+                || error is OperationCanceledException) return;
+            capabilityFailure = error;
+            DeploymentSummary.Text = CapabilityError(error);
+            ScanSummary.ToolTip = DeploymentSummary.Text;
+            if (work == null) Notify(DeploymentSummary.Text, NoticeKind.Warning);
         }
     }
+
+    private static string CapabilityError(Exception error) =>
+        L("تعذّر فحص إمكانات المصدر. ", "Cannot check source capabilities. ") + StudioStrings.Error(error);
 
     private void PresentCapability(string engine)
     {
         bool playable = capability?.Launch is GameLaunch.Steam or GameLaunch.GodotPack or GameLaunch.RenpyCopy;
         SetTrialVisibility(playable, capability?.Launch == GameLaunch.Steam, capability?.CanGenerateTemplates == true);
         EngineSummary.Text = capability != null ? $"{capability.Engine} {capability.Version}".Trim()
-            : engine.Length == 0 ? "قيد التعرّف" : engine;
-        DeploymentSummary.Text = capability == null ? "" : capability.Deployment + (capability.Arabic.Length > 0 ? "\n" + capability.Arabic : "");
+            : engine.Length == 0 ? StudioStrings.L("قيد التعرّف", "Identifying") : engine;
+        DeploymentSummary.Text = capabilityFailure != null ? CapabilityError(capabilityFailure) : capability == null ? "" : StudioStrings.Diagnostic(capability.Deployment) + (capability.Arabic.Length > 0 ? "\n" + StudioStrings.Diagnostic(capability.Arabic) : "");
         ScanSummary.ToolTip = string.IsNullOrWhiteSpace(DeploymentSummary.Text) ? null : DeploymentSummary.Text;
-        if (nextAction == NextAction.Files && capability?.CanGenerateTemplates == true) nextAction = NextAction.Templates;
-        Primary.Content = nextAction switch
+        RefreshGuide();
+    }
+
+    private TabItem RecommendedPage() => nextAction switch
+    {
+        NextAction.Issues or NextAction.Drafts => EditorPage,
+        NextAction.ResumeBatch => SettingsPage,
+        NextAction.ResumeTeam or NextAction.Translate or NextAction.Scope => TranslationPage,
+        NextAction.Deploy => PackagesPage,
+        _ => FilesPage
+    };
+
+    private void RefreshGuide()
+    {
+        (Primary.Content, GuideHint.Text) = nextAction switch
         {
-            NextAction.Source => "اختيار المصدر ←",
-            NextAction.Scan => "فحص المصدر ←",
-            NextAction.Files => "مراجعة الملفات ←",
-            NextAction.Templates => "توليد قوالب العربية ←",
-            NextAction.Issues => "مراجعة التنبيهات ←",
-            NextAction.Drafts => "تدقيق المسودات بالبوت ←",
-            NextAction.Translate => "تشغيل البوتات ←",
-            NextAction.ResumeTeam => "استئناف البوتات ←",
-            NextAction.ResumeBatch => "استئناف الدفعة ←",
-            NextAction.Trial => "جرّب داخل اللعبة ←",
-            _ => "الخط والتثبيت داخل اللعبة ←"
+            NextAction.Source => (L("اختيار المصدر", "Choose source"), L("حدّد ملفًا أو مجلد اللعبة.", "Choose a file or game folder.")),
+            NextAction.Templates => (L("قوالب Ren’Py", "Ren’Py templates"), L("ولّد قوالب العربية ثم افحصها.", "Generate Arabic templates, then scan them.")),
+            NextAction.Scan => (L("إعداد الفحص", "Prepare scan"), L("المصدر جاهز للفحص المحلي.", "Ready for a local scan.")),
+            NextAction.Issues => (L("مراجعة التنبيهات", "Review issues"), L("راجع الرموز والتعارضات أولًا.", "Check tokens and conflicts first.")),
+            NextAction.Drafts when simpleMode => (L("فحص المسودات", "Check drafts"), L("ابدأ بالأسطر التي تحتاج مراجعة.", "Check uncertain lines first.")),
+            NextAction.Drafts => (L("مراجعة المسودات", "Review drafts"), L("تحقق من الصياغة قبل الاعتماد.", "Check wording before approving.")),
+            NextAction.ResumeTeam => (L("عرض الجلسة", "View session"), L("توجد جلسة غير مكتملة.", "A saved session is incomplete.")),
+            NextAction.ResumeBatch => (L("خيارات الاستئناف", "Resume options"), L("توجد دفعة محفوظة.", "A saved batch is available.")),
+            NextAction.Translate => (L("خيارات الترجمة", "Translation options"), L("يمكنك الترجمة يدويًا أو بمساعدة نموذج.", "Choose manual or assisted translation.")),
+            NextAction.Scope => (L("مراجعة الفئات", "Review categories"), L("النصوص المتبقية خارج الفئات المحددة.", "Pending text is outside the chosen categories.")),
+            NextAction.Deploy => (L("فحص الجاهزية", "Check readiness"), L("راجع الجودة قبل التثبيت.", "Check quality before installation.")),
+            _ => (L("مراجعة الملفات", "Check files"), L("تحقق من الملفات وسجل الفحص.", "Check inclusion and the scan log."))
         };
         UpdateHeaderPrimaryVisibility();
     }
 
     private async void PrimaryAction(object sender, RoutedEventArgs e)
     {
-        switch (nextAction)
+        if (openingProject || work != null || projectPath == null) return;
+        if (nextAction is NextAction.Drafts or NextAction.Issues)
         {
-            case NextAction.Scan:
-                SelectStage(FilesPage);
-                await ScanCurrent();
-                break;
-            case NextAction.Templates:
-                SelectStage(FilesPage);
-                await GenerateRenpyCore();
-                break;
-            case NextAction.Issues:
-                await OpenEditorFilter("issues");
-                break;
-            case NextAction.Drafts:
-                await ReviewDraftsWithAiCore();
-                break;
-            case NextAction.Translate:
-                SelectStage(TranslationPage);
-                if (!File.Exists(ProviderProfilesPath) && !File.Exists(ProviderSettingsPath) && Model.Text.Length == 0 && ApiKey.Password.Length == 0)
-                    OpenConnectionSettings();
-                else
-                {
-                    TranslationMode.SelectedValue = "all-pending";
-                    await StartUnifiedTranslationCore();
-                }
-                break;
-            case NextAction.ResumeTeam:
-                await ResumeTeamQuickCore();
-                break;
-            case NextAction.ResumeBatch:
-                await Translate(resume: true);
-                break;
-            case NextAction.Trial:
-                await TryGameCore();
-                break;
-            case NextAction.Deploy:
-                SelectStage(PackagesPage);
-                break;
-            default:
-                SelectStage(FilesPage);
-                break;
+            if (simpleMode) await OpenFocusedReview();
+            else await OpenEditorFilter(nextAction == NextAction.Drafts ? "review" : "issues");
+            return;
         }
+        OpenRecommendedPage(userRequested: true);
+    }
+
+    private void OpenRecommendedPage(bool userRequested = false)
+    {
+        var page = RecommendedPage();
+        SelectStage(page);
+        if (!page.IsSelected) return;
+        if (page == SettingsPage)
+        {
+            SettingsTabRouting.IsChecked = true;
+            ResumeSingleBatchBtn.BringIntoView();
+            if (userRequested) SettingsTabRouting.Focus();
+        }
+        else if (page == TranslationPage)
+        {
+            BotTabSetup.IsChecked = true;
+            BotRoomScroll.ScrollToTop();
+            if (!userRequested) return;
+            if (nextAction == NextAction.ResumeTeam) ResumeTeamPrimary.BringIntoView();
+            else if (nextAction == NextAction.Scope) { CategoryControls.Visibility = Visibility.Visible; CatDialogueCheck.Focus(); }
+            else if (simpleMode) StartTranslationPrimary.Focus();
+            else TranslationMode.Focus();
+        }
+        else if (page == PackagesPage)
+        {
+            ReleaseInstall.IsChecked = true;
+            ReleaseScroll.ScrollToTop();
+            RefreshDirectInstallStatus();
+        }
+        else if (!userRequested || page != FilesPage) return;
+        else if (nextAction == NextAction.Source)
+        {
+            SourceAdvancedExpander.IsExpanded = true;
+            SourceMenu.IsSubmenuOpen = true;
+        }
+        else if (nextAction == NextAction.Templates && RenpyGenerateButton.Visibility == Visibility.Visible)
+            GenerateRenpy(this, new RoutedEventArgs());
+        else if (nextAction == NextAction.Scan) ScanFilesPrimaryBtn.Focus();
+        else ScanLogExpander.IsExpanded = true;
+    }
+
+    private async void ManualTranslationClick(object sender, RoutedEventArgs e)
+    {
+        if (work == null && !openingProject && projectPath != null)
+            await OpenEditorFilter(nextAction is NextAction.Translate or NextAction.Scope ? "pending" : "");
     }
 
     private sealed record EditorView(string Search, string Filter, int Offset);
@@ -322,6 +390,7 @@ public partial class MainWindow
     private async Task<bool> OpenEditorFilter(string filter, string search = "")
     {
         if (!SaveEdits()) return false;
+        ResetEditorCategoryFilterUi();
         ApplyEditorView(new(search, filter, 0));
         SelectStage(EditorPage);
         await RefreshRows(rememberView: true);
@@ -332,6 +401,7 @@ public partial class MainWindow
     private async void OpenStatus(object sender, RoutedEventArgs e)
     {
         ProgressPill.IsChecked = false;
+        if (openingProject || projectPath == null || !Tabs.IsEnabled || !NavEditor.IsEnabled) return;
         await OpenEditorFilter((string)((Button)sender).Tag);
     }
     private void GoFiles(object sender, RoutedEventArgs e) => SelectStage(FilesPage);

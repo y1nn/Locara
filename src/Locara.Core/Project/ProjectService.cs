@@ -121,7 +121,7 @@ public sealed partial class ProjectService(ProjectStore store)
         catch { store.Execute("ROLLBACK"); throw; }
     }
 
-    private Source CurrentSource(CancellationToken cancellation)
+    private Source CurrentSource(CancellationToken cancellation, string? pinnedPackage = null)
     {
         string root = store.Info.Source;
         if (root.Length == 0) throw new InvalidOperationException("اختر مصدر المشروع أولاً.");
@@ -132,6 +132,9 @@ public sealed partial class ProjectService(ProjectStore store)
             if (!Containers.IsArchive(root) && Formats.For(root) == null) throw new NotSupportedException("صيغة الملف غير مدعومة.");
             return new(root, "", aesKey);
         }
+        // Scout must re-extract the package it analyzed, even if a new catalog has appeared.
+        if (pinnedPackage != null)
+            return new(root, pinnedPackage.Length == 0 ? "" : Identity.SafePath(pinnedPackage), aesKey);
         EnsureCatalogSelected();
         string choice = PackageChoice(root);
         if (choice == LooseFiles) return new(root, "", aesKey);

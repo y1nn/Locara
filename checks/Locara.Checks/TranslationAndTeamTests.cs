@@ -468,7 +468,8 @@ public sealed class TranslationAndTeamTests
         var error = await Assert.ThrowsAnyAsync<HttpRequestException>(() =>
             TestHelpers.CallLoopback(429, """{"error":{"message":"Quota exceeded for model"}}""", url =>
                 new ApiProvider(new("openai-compatible", "fixture", "k", url)).Translate([probeUnit], new Dictionary<string, string>(), default)));
-        Assert.Contains("Quota exceeded for model", error.Message, StringComparison.Ordinal);
+        Assert.Equal(System.Net.HttpStatusCode.TooManyRequests, error.StatusCode);
+        Assert.DoesNotContain("Quota exceeded for model", error.Message, StringComparison.Ordinal);
 
         string chatOk = JsonSerializer.Serialize(new
         {

@@ -53,6 +53,20 @@ public sealed class V14ProductivityFeaturesTests
         {
             new ProjectService(storeB).Scan();
             using var tm = new SharedTranslationMemory(tmDb);
+            using (var view = ProjectStore.OpenReadOnly(storeB.DirectoryPath))
+            {
+                int version = view.Query("PRAGMA data_version", row => row.GetInt32(0)).Single();
+                var priorStats = tm.GetStats();
+                Assert.Throws<InvalidOperationException>(() => tm.PrefillProject(storeB, null, false, matches =>
+                {
+                    Assert.Equal(2, matches.Count);
+                    throw new InvalidOperationException("Rejected route");
+                }));
+                Assert.Equal(version, view.Query("PRAGMA data_version", row => row.GetInt32(0)).Single());
+                Assert.Equal(priorStats, tm.GetStats());
+                Assert.All(view.Units(), row => Assert.Equal("pending", row.Status));
+                Assert.Throws<Microsoft.Data.Sqlite.SqliteException>(() => view.Set("probe", "blocked"));
+            }
             var result = tm.PrefillProject(storeB, autoApprove: false);
 
             Assert.Equal(2, result.MatchedUnits);

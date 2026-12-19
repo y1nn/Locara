@@ -9,38 +9,55 @@ public partial class MainWindow
     private bool updatingTargetLanguageSlot;
     private IReadOnlyList<TargetLanguageSlot> currentTargetLanguageSlots = [TargetLanguageSlot.DefaultOriginal];
 
+    private static string InstalledLanguageName(string? locale) => locale == null
+        ? L("غير مسجّلة (تثبيت سابق)", "Unknown (older installation)")
+        : PlayerLanguageWindow.NameFor(locale);
+
+    private static bool IsInstallLanguageChange(string? installedLocale, string selectedLocale) =>
+        !string.Equals(installedLocale, selectedLocale, StringComparison.OrdinalIgnoreCase);
+
     private void ResetTargetLanguageSlotUi()
     {
         currentTargetLanguageSlots = [TargetLanguageSlot.DefaultOriginal];
-        if (TargetLanguageSlotBorder != null)
-            TargetLanguageSlotBorder.Visibility = Visibility.Collapsed;
+        updatingTargetLanguageSlot = true;
+        try
+        {
+            if (TargetLanguageSlotSelector != null)
+            {
+                TargetLanguageSlotSelector.IsEnabled = false;
+                TargetLanguageSlotSelector.ItemsSource = null;
+            }
+            if (TargetLanguageSlotHint != null) TargetLanguageSlotHint.Text =
+                L("افتح مشروعًا وافحص ملفات اللعبة لعرض اللغات المتاحة.", "Open a project and scan the game files to see available languages.");
+        }
+        finally { updatingTargetLanguageSlot = false; }
     }
 
     private void PopulateTargetLanguageSlotSelector(IReadOnlyList<TargetLanguageSlot>? slots, string savedSlot)
     {
         if (TargetLanguageSlotBorder == null || TargetLanguageSlotSelector == null) return;
         currentTargetLanguageSlots = slots is { Count: > 0 } ? slots : [TargetLanguageSlot.DefaultOriginal];
+        currentTargetLanguageSlots = currentTargetLanguageSlots.Select(slot => slot with
+        {
+            DisplayLabel = PlayerLanguageWindow.NameFor(slot.LocaleCode)
+        }).ToArray();
         var resolution = ProjectService.ResolveTargetLanguageSlot(currentTargetLanguageSlots, savedSlot);
 
-        if (currentTargetLanguageSlots.Count <= 1 && !resolution.SavedSlotUnavailable)
-        {
-            TargetLanguageSlotBorder.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        TargetLanguageSlotBorder.Visibility = Visibility.Visible;
+        TargetLanguageSlotSelector.IsEnabled = currentTargetLanguageSlots.Count > 1 || resolution.SavedSlotUnavailable;
         updatingTargetLanguageSlot = true;
         try
         {
             TargetLanguageSlotSelector.ItemsSource = currentTargetLanguageSlots;
             // Leave the default entry selectable so it can clear an unavailable saved preference.
-            TargetLanguageSlotSelector.SelectedItem = resolution.SavedSlotUnavailable ? null : resolution.EffectiveSlot;
+            TargetLanguageSlotSelector.SelectedItem = resolution.SavedSlotUnavailable ? null
+                : currentTargetLanguageSlots.First(slot => slot.LocaleCode == resolution.EffectiveSlot.LocaleCode);
         }
         finally { updatingTargetLanguageSlot = false; }
 
         if (resolution.SavedSlotUnavailable && TargetLanguageSlotHint != null)
             TargetLanguageSlotHint.Text =
-                $"فتحة اللغة المحفوظة «{resolution.SavedSlot}» غير متاحة في المصدر أو الحزمة الحالية. يستخدم البناء اللغة الإنجليزية الأصلية (الوضع الافتراضي) حتى تختار فتحة متاحة أو تختار الوضع الافتراضي لإعادة الضبط.";
+                L($"اللغة المحفوظة «{resolution.SavedSlot}» غير متاحة. اختر لغة متاحة قبل التثبيت، ويمكنك اختيار اللغة الأصلية.",
+                    $"Saved language {resolution.SavedSlot} is unavailable. Before installing, choose an available language, including the original if desired.");
         else
             UpdateTargetLanguageSlotHint(resolution.EffectiveSlot);
     }
@@ -51,15 +68,18 @@ public partial class MainWindow
         if (slot == null || slot.IsDefault)
         {
             TargetLanguageSlotHint.Text =
-                "الوضع الافتراضي: يستبدل التعريب ملفات اللغة الإنجليزية الأصلية مع حفظ نسخة احتياطية كاملة للاستعادة بضغطة واحدة.";
+                L("يحلّ التعريب محل اللغة الأصلية، ويحفظ Locara ملفاتها للاستعادة.", "Arabic replaces the original language. Locara backs up its files for restoration.");
+            if (currentTargetLanguageSlots.Count == 1)
+                TargetLanguageSlotHint.Text += L("\nلم يجد Locara ملفات لغة أخرى مطابقة في المصدر المفحوص.",
+                    "\nLocara found no matching files for other languages in the scanned source.");
         }
         else
         {
-            string hint =
-                $"تبقى اللغة الإنجليزية سليمة 100% دون تعديل — يُحقن التعريب في «{slot.DisplayLabel}»؛ اختر هذه اللغة من إعدادات اللعبة لتظهر العربية.";
+            string hint = L($"اختر «{slot.DisplayLabel}» داخل اللعبة لعرض التعريب بعد التثبيت.",
+                $"After installation, select {slot.DisplayLabel} in the game to display Arabic.");
             if (slot.TotalActiveResourceCount > 0 && slot.MatchedResourceCount < slot.TotalActiveResourceCount)
             {
-                hint += $"\nيغطي {slot.MatchedResourceCount:N0} من {slot.TotalActiveResourceCount:N0} ملفات نشطة — الملفات المشتركة بدون مسار لغة مقابل ستُستثنى تلقائياً لحماية الأصل.";
+                hint += (StudioStrings.English ? $"\nCovers {slot.MatchedResourceCount:N0} of {slot.TotalActiveResourceCount:N0} active files. Shared files without a matching language path will be excluded to protect originals." : $"\nيغطي {slot.MatchedResourceCount:N0} من {slot.TotalActiveResourceCount:N0} ملفات نشطة — الملفات المشتركة بدون مسار لغة مقابل ستُستثنى تلقائياً لحماية الأصل.");
             }
             TargetLanguageSlotHint.Text = hint;
         }
@@ -74,14 +94,15 @@ public partial class MainWindow
         {
             using var project = new ProjectStore(projectPath);
             new ProjectSettings(project).TargetLanguageSlot = slot.LocaleCode;
-            PopulateTargetLanguageSlotSelector(currentTargetLanguageSlots, slot.LocaleCode);
-            Status.Text = slot.IsDefault
-                ? "سيستبدل البناء ملفات اللغة الإنجليزية الأصلية (الوضع الافتراضي)."
-                : $"سيُحقن التعريب في فتحة لغة «{slot.DisplayLabel}» مع إبقاء الإنجليزية الأصلية سليمة.";
+            UpdateTargetLanguageSlotHint(slot);
+            RefreshDirectInstallStatus();
+            Notify(L($"حُفظ اختيار «{slot.DisplayLabel}». لم تتغير ملفات اللعبة.",
+                $"Saved {slot.DisplayLabel}. Game files are unchanged."));
         }
         catch (Exception error)
         {
-            Status.Text = error.Message;
+            RefreshDirectInstallStatus();
+            Notify(StudioStrings.Error(error), NoticeKind.Error);
         }
     }
 }

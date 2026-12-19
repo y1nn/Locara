@@ -1,0 +1,35 @@
+# Changelog
+
+## 1.9.0
+
+- Reject player language choices with identical file changes. Explain missing or corrupt packages and keep verified restoration available. Label installer controls for assistive technology.
+- Stage XUnity exports before publishing and roll back old patch renames if a later file is locked. Bound provider response reads, including responses without a reliable content length.
+- Offer previous projects when both Studio profiles exist. Confirm automatic approvals in Chat Bridge and hold ambiguous shared memory matches, changed numbers or links, and overflowing labels for review.
+
+- Show available replacement languages in Studio, remember the project selection, and confirm changes to an installed translation. The standalone player installer can switch between included languages after checking the matching installation and backups.
+- Select a separate language for a diagnostic build and record the choice in the diagnostic reports.
+
+- Check local executable fingerprints, duplicate game folders and animated text indicators. Inspect font metrics and compare Arabic rendering examples without modifying game executables.
+- Create separate diagnostic builds with temporary samples and numbered font resources where supported. Apply optional per-source text rules and font overrides while keeping existing line overrides.
+- Export sequential Agent Pack instructions with an optional offline Python validator. Check placeholders and rich-text sequences during native import and warn about manual line breaks.
+
+- Select one or more replacement languages at export. Setup checks compatibility, detects existing translations, verifies installed files and shows which in-game language to select.
+
+- Keep standalone installer backups separate from Studio profiles so a new installation cannot hide earlier projects.
+
+- Share one ZIP with players on Windows x64. The offline Arabic and English installer verifies required resources and keeps a separate recovery journal for each destination.
+- Exchange approved text with other translators using the existing `.locara-patch.json` format. Review counts before import, fill gaps by default and confirm replacement of existing translations.
+- Locara Studio opens in Simple mode and offers advanced provider routing. Both modes support Arabic and English interfaces and Arabic translation.
+- Preview a sample, check the estimated budget, resume interrupted batches and review flagged drafts. Editor tools include backup, page approval and CSV review.
+- Preserve scan diagnostics, including missing Ren’Py templates, and apply Scout rules transactionally.
+- Recheck installation recovery before writing. Verify the destination and preserve backups when a receipt is missing.
+- Remove saved profile keys on opt-out. Pass Unicode paths to the Windows updater using the process environment.
+- Keep Arabic logical by default in Unreal. Choose subtitle and speaker shaping or all-text shaping, left-anchor UI labels and override selected groups at build time.
+- Review experimental call and speaker matches locally. Detection is off by default and respects manual overrides.
+- Recheck previously detected Unreal patch paths before replacement or removal. A cleanup warning is separate from the result of a completed installation.
+- Preserve source encodings, isolate font previews and map imported agent responses to their intended batches.
+- Synchronize the desktop, core, CLI and Unity plugin versions. Include full third-party notices in the Windows ZIP.
+
+## 1.8.2
+
+Added installation recovery, scoped scans, session keys and startup acknowledgement for updates.

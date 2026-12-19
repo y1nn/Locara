@@ -55,7 +55,11 @@ public sealed partial class ProjectService
         }
 
         private readonly record struct ResourceInput(ResourceEntry Entry, IFormatHandler Format, string Key,
-            Dictionary<string, string> Replacements);
+            Dictionary<string, string> Replacements, HashSet<string>? Explicit = null)
+        {
+            public UnityArabicDisplayOptions Options(UnityArabicDisplayOptions options) =>
+                Explicit == null ? options : options with { ShapeArabic = false };
+        }
 
         public void PrepareResource(ResourceEntry entry, IFormatHandler format, string key,
             IEnumerable<Unit> selected, bool hasSelectedUnits)
@@ -73,6 +77,7 @@ public sealed partial class ProjectService
             var replacements = new Dictionary<string, string>(StringComparer.Ordinal);
             var sourceByLocator = new Dictionary<string, string>(StringComparer.Ordinal);
             bool shapedLabels = false;
+            HashSet<string>? treatments = null;
             foreach (var unit in selected)
             {
                 if (ArabicTextEngine.ValidateTokens(unit.Source, unit.Target, profile.Name).Length != 0)
@@ -81,7 +86,26 @@ public sealed partial class ProjectService
                     continue;
                 }
                 sourceByLocator[unit.Locator] = unit.Source;
-                if (!displaySupported || !ArabicTextEngine.HasArabic(unit.Target))
+                var treatment = db.Groups.Text.Count == 0 || !ArabicTextEngine.HasArabic(unit.Target)
+                    || (profile.Name == "unreal" && db.UnrealDisplay.ModeFor(unit.Id) != UnrealDisplayMode.Inherit)
+                    ? UnrealDisplayMode.Inherit : db.Groups.Text.GetValueOrDefault(DisplayGroups.ClassifyText(unit, profile.Name));
+                if (treatment != UnrealDisplayMode.Inherit)
+                {
+                    (treatments ??= new(StringComparer.Ordinal)).Add(unit.Locator);
+                    string target = unit.Target;
+                    if (treatment == UnrealDisplayMode.Shape)
+                        target = profile.Name == "unreal" ? new UnrealArabicDisplayOptions(UnrealArabicDisplayOptions.ModeAll).TransformUnit(unit, target)
+                            : ArabicTextEngine.Shape(target);
+                    if (treatment == UnrealDisplayMode.AnchorLeft)
+                        target = new UnrealArabicDisplayOptions(AnchorUiLeft: true).TransformUnit(unit, target);
+                    if (Tokens.Validate(unit.Source, target, profile.Name).Length != 0)
+                        throw new InvalidDataException("غيّرت قاعدة العرض وسوم التنسيق. اختر الترتيب المنطقي.");
+                    replacements.Add(unit.Locator, target);
+                    if (displaySupported) shapedLabels = true;
+                }
+                else if (profile.Name == "unreal" && !db.UnrealDisplay.IsDefault && ArabicTextEngine.HasArabic(unit.Target))
+                    replacements.Add(unit.Locator, db.UnrealDisplay.TransformUnit(unit, unit.Target));
+                else if (!displaySupported || !ArabicTextEngine.HasArabic(unit.Target))
                     replacements.Add(unit.Locator, unit.Target);
                 else if (StarTruckerDisplay.Supports(unit))
                 {
@@ -92,7 +116,23 @@ public sealed partial class ProjectService
             }
             if (replacements.Count > 0) state.Resources.Add(new(key, replacements.Count));
 
-            var input = new ResourceInput(entry, format, key, replacements);
+            // Some writers shape an entire resource in one pass. For mixed resources
+            // prepare the remaining inherited rows once and disable the second pass.
+            if (treatments != null && !source.IsArchive)
+            {
+                foreach (var loc in replacements.Keys.Where(k => !treatments.Contains(k)).ToArray())
+                {
+                    string value = replacements[loc];
+                    if (!ArabicTextEngine.HasArabic(value)) continue;
+                    if (format is GameMakerDataWinFormat && db.GameMakerShapeArabic)
+                        replacements[loc] = ArabicTextEngine.Shape(value);
+                    if (profile.Name == "unity" && db.UnityDisplay.ShapeArabic
+                        && (format is UnityI2Format or UnityAssetsFormat || format is UnityBundleFormat && !hasI2InIndex))
+                        replacements[loc] = loc.Contains(":ini:", StringComparison.Ordinal) ?
+                            ArabicTextEngine.Shape(value) : db.UnityDisplay.TransformArabic(value);
+                }
+            }
+            var input = new ResourceInput(entry, format, key, replacements, treatments);
             string? fallbackTarget = FindUntranslatedSlotFallback(input, hasSelectedUnits);
             if (!source.IsArchive && replacements.Count == 0 && !hasSelectedUnits && fallbackTarget == null)
                 return;
@@ -112,7 +152,7 @@ public sealed partial class ProjectService
 
         private string? FindUntranslatedSlotFallback(ResourceInput input, bool hasSelectedUnits)
         {
-            if (HasTargetSlot && db.Units.Count > 0 && input.Replacements.Count == 0 && !hasSelectedUnits
+            if (db.Diagnostic == null && HasTargetSlot && db.Units.Count > 0 && input.Replacements.Count == 0 && !hasSelectedUnits
                 && db.ActiveUnitFilePaths.Contains(input.Key)
                 && input.Format is not (UnityI2Format or UnityAssetsFormat or GameMakerDataWinFormat
                     or UnrealStringTableFormat or UnrealPakFormat or StarTruckerCatalog or UnityBundleFormat))
@@ -152,7 +192,10 @@ public sealed partial class ProjectService
             if (state.ReserveStreamedRewrite != null && state.CommitStreamedRewrite != null)
             {
                 string stagedPath = state.ReserveStreamedRewrite(input.Entry);
-                UnityI2Format.ApplyToFile(ResolveDiskPath(source.Path, input.Entry.Path), stagedPath, input.Replacements, db.DisplayFont, cancellation, out bool patchedI2Tmp, db.UnityDisplay, targetLocaleCode: i2TargetLocale);
+                var matches = db.Diagnostic == null ? null : new HashSet<string>(StringComparer.Ordinal);
+                UnityI2Format.ApplyToFile(ResolveDiskPath(source.Path, input.Entry.Path), stagedPath, input.Replacements, db.DisplayFont, cancellation, out bool patchedI2Tmp, input.Options(db.UnityDisplay), targetLocaleCode: i2TargetLocale, diagnosticMatches: matches);
+                if (matches != null && !matches.SetEquals(input.Replacements.Keys))
+                    throw DiagnosticSlotUnavailable(TargetLocale);
                 if (patchedI2Tmp) state.UnityTmpPatchedInResource = true;
                 string afterI2 = PackageInstaller.FileHash(stagedPath, cancellation);
                 if (beforeI2 == afterI2) return true;
@@ -190,7 +233,7 @@ public sealed partial class ProjectService
             {
                 string stagedPath = state.ReserveStreamedRewrite(input.Entry);
                 UnityAssetsFormat.ApplyToFile(
-                    ResolveDiskPath(source.Path, input.Entry.Path), stagedPath, input.Replacements, db.DisplayFont, db.UnityDisplay,
+                    ResolveDiskPath(source.Path, input.Entry.Path), stagedPath, input.Replacements, db.DisplayFont, input.Options(db.UnityDisplay),
                     applyShaping: db.UnityDisplay.ShapeArabic, cancellation, out bool patchedAssetTmp);
                 if (patchedAssetTmp) state.UnityTmpPatchedInResource = true;
                 string afterAssets = PackageInstaller.FileHash(stagedPath, cancellation);
@@ -227,7 +270,7 @@ public sealed partial class ProjectService
                 string stagedPath = state.ReserveStreamedRewrite(input.Entry);
                 GameMakerDataWinFormat.ApplyToFile(
                     ResolveDiskPath(source.Path, input.Entry.Path), stagedPath, input.Replacements,
-                    shapeArabic: db.GameMakerShapeArabic, cancellation: cancellation);
+                    shapeArabic: input.Explicit == null && db.GameMakerShapeArabic, cancellation: cancellation);
                 string afterGm = PackageInstaller.FileHash(stagedPath, cancellation);
                 if (beforeGm == afterGm) return true;
                 state.ExpectedHashes[input.Entry.Path] = afterGm;
@@ -292,7 +335,8 @@ public sealed partial class ProjectService
                 {
                     var (_, _, _, patched, _, _) = UnrealPakFormat.BuildPatchedLocresEntries(
                         fullPak, input.Replacements, db.DisplayFont, cancellation, source.UnrealAesKey,
-                        targetLocaleCode: HasTargetSlot ? TargetLocale : null);
+                        targetLocaleCode: HasTargetSlot ? TargetLocale : null, displayGroups: db.Groups, diagnostic: db.Diagnostic);
+                    VerifyDiagnosticPakDelivery(input.Replacements, patched);
                     if (patched.Count == 0) return true;
                     string stagedPath = state.ReserveStreamedRewrite(input.Entry);
                     UnrealPakCodec.PatchExistingPak(fullPak, stagedPath, patched, cancellation, source.UnrealAesKey);
@@ -319,6 +363,34 @@ public sealed partial class ProjectService
             }
             group.Add((fullPak, input.Replacements));
             return true;
+        }
+
+        private void VerifyDiagnosticPakDelivery(IReadOnlyDictionary<string, string> replacements, List<UnrealPakPatchFile> patched)
+        {
+            if (db.Diagnostic == null || !HasTargetSlot) return;
+            foreach (var (locator, sample) in replacements)
+            {
+                if (!UnrealPakFormat.TrySplitPakLocator(locator, out string entryPath, out string innerLocator)
+                    || !patched.Any(file => IsDiagnosticLocresTarget(entryPath, file.RelativePath)
+                        && UnrealLocresFormat.Instance.Extract(file.Bytes).Any(slot => slot.Locator == innerLocator && slot.Source == sample)))
+                    throw DiagnosticSlotUnavailable(TargetLocale);
+            }
+        }
+
+        private bool IsDiagnosticLocresTarget(string sourcePath, string targetPath)
+        {
+            string[] original = sourcePath.Split('/');
+            string[] target = targetPath.Split('/');
+            if (original.Length != target.Length || !targetPath.EndsWith(".locres", StringComparison.OrdinalIgnoreCase))
+                return false;
+            int differences = 0;
+            for (int i = 0; i < original.Length; i++)
+            {
+                if (original[i].Equals(target[i], StringComparison.OrdinalIgnoreCase)) continue;
+                if (!TargetLanguageSlotService.LocalesMatch(target[i], TargetLocale)) return false;
+                differences++;
+            }
+            return differences == 1;
         }
 
         private void QueueUntranslatedSlotFallback(ResourceInput input, string fallbackTarget)
@@ -363,7 +435,7 @@ public sealed partial class ProjectService
 
             bool hasNonI2UnityArabic = profile.Name == "unity" && !source.IsArchive && input.Replacements.Values.Any(ArabicTextEngine.HasArabic);
             bool shapeBundleOrLooseUnity = profile.Name == "unity" && !source.IsArchive
-                && !hasI2InIndex && db.UnityDisplay.ShapeArabic
+                && !hasI2InIndex && db.UnityDisplay.ShapeArabic && !(input.Explicit != null && input.Format is UnityBundleFormat)
                 && input.Replacements.Values.Any(ArabicTextEngine.HasArabic);
 
             if (TryHandleUnityBundle(input, original, hasNonI2UnityArabic, shapeBundleOrLooseUnity)
@@ -430,7 +502,7 @@ public sealed partial class ProjectService
                 {
                     bool singleLineFormatOnly = input.Format is IniFormat
                         || (locTxtQuoted != null && !locTxtQuoted.Contains(loc));
-                    if (!ArabicTextEngine.HasArabic(val))
+                    if (input.Explicit?.Contains(loc) == true || !ArabicTextEngine.HasArabic(val))
                     {
                         shapedMap[loc] = val;
                     }
@@ -481,6 +553,12 @@ public sealed partial class ProjectService
                 {
                     byte[] targetOrig = existingTarget.Read(cancellation);
                     targetBefore = Identity.Hash(targetOrig);
+                    if (db.Diagnostic != null)
+                    {
+                        var targetLocators = poFmt.Extract(targetOrig).Select(slot => slot.Locator).ToHashSet(StringComparer.Ordinal);
+                        if (!effectiveReplacements.Keys.All(targetLocators.Contains))
+                            throw DiagnosticSlotUnavailable(TargetLocale);
+                    }
                     targetBytes = poFmt.Apply(targetOrig, effectiveReplacements, preserveLanguage: true);
                 }
                 else
@@ -512,8 +590,11 @@ public sealed partial class ProjectService
                 if (hasNonI2UnityArabic) state.AnyNonI2UnityArabic = true;
                 byte[] targetOrigBytes = targetBundleEntry.Read(cancellation);
                 string targetBefore = Identity.Hash(targetOrigBytes);
+                var matches = db.Diagnostic == null ? null : new HashSet<string>(StringComparer.Ordinal);
                 byte[] targetRewritten = targetBundleFmt.ApplyToSiblingLocaleBundle(
-                    original, targetOrigBytes, input.Replacements, shapeBundleOrLooseUnity ? db.UnityDisplay : null);
+                    original, targetOrigBytes, input.Replacements, shapeBundleOrLooseUnity ? db.UnityDisplay : null, diagnosticMatches: matches);
+                if (matches != null && !matches.SetEquals(input.Replacements.Keys))
+                    throw DiagnosticSlotUnavailable(TargetLocale);
                 string targetAfter = Identity.Hash(targetRewritten);
                 if (targetBefore != targetAfter
                     && !state.HasRecordedChange(targetBundleEntry.Path))
@@ -684,14 +765,21 @@ public sealed partial class ProjectService
                         {
                             var (mp, ver, seed, patched, _, _) = UnrealPakFormat.BuildPatchedLocresEntries(
                                 sourcePakPath, pakReplacements, db.DisplayFont, cancellation, source.UnrealAesKey,
-                                targetLocaleCode: HasTargetSlot ? TargetLocale : null);
+                                targetLocaleCode: HasTargetSlot ? TargetLocale : null, displayGroups: db.Groups, diagnostic: db.Diagnostic);
+                            VerifyDiagnosticPakDelivery(pakReplacements, patched);
                             if (patched.Count > 0)
                             {
                                 mountPoint = mp;
                                 targetVersion = ver;
                                 if (seed != 0) pathHashSeed = seed;
                                 foreach (var pf in patched)
+                                {
+                                    if (db.Diagnostic != null && HasTargetSlot
+                                        && pf.RelativePath.EndsWith(".locres", StringComparison.OrdinalIgnoreCase)
+                                        && allPatchedByPath.ContainsKey(pf.RelativePath))
+                                        throw DiagnosticSlotUnavailable(TargetLocale);
                                     allPatchedByPath[pf.RelativePath] = pf;
+                                }
                             }
                         }
                         if (allPatchedByPath.Count == 0) continue;
@@ -717,14 +805,18 @@ public sealed partial class ProjectService
                     string sigHint = anySigBesideSource
                         ? " (ملاحظة: إذا كانت اللعبة تتحقق من توقيع .sig فقد تحتاج نسخ ملف .sig المجاور باسم حزمة التعديل)."
                         : "";
-                    string ueNote = $"تم توليد حزمة تعديل Unreal جاهزة ({names}) مع حقن الخط العربي الثنائي ({unrealFont.DisplayName}) داخل Content/Paks/ دون تعديل ملفات اللعبة الأصلية.{sigHint}";
+                    string displaySummary = db.UnrealDisplay.DescribeArabicSummary();
+                    string displaySuffix = displaySummary.Length > 0 ? $" · العرض العربي: {displaySummary}" : "";
+                    string ueNote = $"تم توليد حزمة تعديل Unreal جاهزة ({names}) مع حقن الخط العربي الثنائي ({unrealFont.DisplayName}) داخل Content/Paks/ دون تعديل ملفات اللعبة الأصلية.{sigHint}{displaySuffix}";
                     state.AppendNotice(ueNote);
                 }
             }
             if (state.UnrealIoStorePatched)
             {
                 var unrealFont = ArabicFontCatalog.ResolveForUnreal(db.DisplayFont).Choice;
-                string ioNote = $"تم تحديث حزمة Unreal Engine 5 (IoStore .pak) بالتدفّق المباشر مع حقن الخط العربي الثنائي ({unrealFont.DisplayName}) وحفظ نسخة احتياطية كاملة للاستعادة بضغطة زر.";
+                string displaySummary = db.UnrealDisplay.DescribeArabicSummary();
+                string displaySuffix = displaySummary.Length > 0 ? $" · العرض العربي: {displaySummary}" : "";
+                string ioNote = $"تم تحديث حزمة Unreal Engine 5 (IoStore .pak) بالتدفّق المباشر مع حقن الخط العربي الثنائي ({unrealFont.DisplayName}) وحفظ نسخة احتياطية كاملة للاستعادة بضغطة زر.{displaySuffix}";
                 state.AppendNotice(ioNote);
             }
         }
@@ -843,12 +935,17 @@ public sealed partial class ProjectService
             ArabicFontChoice? looseFontChoice = null;
             if (!source.IsArchive && state.AnyNonI2UnityArabic && !state.UnityTmpPatchedInResource && !state.UnityTmpStandalonePatched && looseUnityFonts.Count > 0)
             {
-                var (bilingualChoice, patchedFontBytes) = ArabicFontCatalog.ResolveBilingual(db.DisplayFont);
-                string afterFontHash = Identity.Hash(patchedFontBytes);
-                looseFontChoice = bilingualChoice;
+                var choices = new Dictionary<string, (ArabicFontChoice Choice, byte[] Bytes)>();
                 foreach (var fontEntry in looseUnityFonts)
                 {
                     if (state.HasRecordedChange(fontEntry.Path)) continue;
+                    var face = db.Groups.Resolve(fontEntry.Path, db.DisplayFont);
+                    if (face == null) continue;
+                    if (!choices.TryGetValue(face.Id, out var font))
+                        choices[face.Id] = font = ArabicFontCatalog.ResolveBilingual(face);
+                    looseFontChoice = font.Choice;
+                    byte[] patchedFontBytes = db.Diagnostic?.Mark(fontEntry.Path) ?? font.Bytes;
+                    string afterFontHash = Identity.Hash(patchedFontBytes);
                     string beforeFontHash = fontEntry.Hash(cancellation);
                     if (beforeFontHash == afterFontHash) continue;
                     state.ExpectedHashes[fontEntry.Path] = afterFontHash;

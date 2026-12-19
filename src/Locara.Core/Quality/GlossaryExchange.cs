@@ -154,13 +154,12 @@ public static class GlossaryExchange
         if (!File.Exists(path))
             throw new FileNotFoundException("ملف القاموس غير موجود.", path);
 
-        var info = new FileInfo(path);
-        if (info.Length > MaxImportFileBytes)
-            throw new InvalidDataException("حجم ملف القاموس يتجاوز الحد المسموح به (16 ميجابايت).");
-
-        string rawText = File.ReadAllText(path, Utf8NoBom);
-        if (rawText.Length > 0 && rawText[0] == '\uFEFF')
-            rawText = rawText[1..];
+        using var stream = File.OpenRead(path);
+        string rawText = TextEncodingHelper.DecodeStreamStrict(
+            stream,
+            MaxImportFileBytes,
+            "حجم ملف القاموس يتجاوز الحد المسموح به (16 ميجابايت).",
+            out _);
 
         string format = DetectFormat(path, rawText);
         List<(string Source, string Target)> parsedRows = format == "json"

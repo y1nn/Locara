@@ -18,8 +18,8 @@ public partial class MainWindow
         await Run(async cancellation =>
             games = await Task.Run(() => SteamLibrary.Discover(cancellation), cancellation));
         if (games == null) return;
-        if (games.Count == 0) { Status.Text = "لم يعثر Locara على ألعاب مثبّتة في مكتبات Steam."; return; }
-        var picker = new SourcePickerWindow("مكتبة Steam", games, nameof(SteamGame.Display)) { Owner = this };
+        if (games.Count == 0) { Notify(StudioStrings.L("لم يعثر Locara على ألعاب مثبّتة في مكتبات Steam.", "No installed games found in Steam libraries."), NoticeKind.Warning); return; }
+        var picker = new SourcePickerWindow(StudioStrings.L("مكتبة Steam", "Steam library"), games, nameof(SteamGame.Display)) { Owner = this };
         if (picker.ShowDialog() == true && picker.Selected is SteamGame game)
             await StartSource(game.Directory);
     }
@@ -64,9 +64,10 @@ public partial class MainWindow
 
     private async Task<bool> SelectLanguage(bool showWhenUnavailable)
     {
+        if (!showWhenUnavailable && projectPath != null && File.Exists(SourcePath.Text)) return true;
         if (projectPath == null || !Directory.Exists(SourcePath.Text))
         {
-            if (showWhenUnavailable) Status.Text = "اختر مجلد اللعبة لعرض كتالوجات اللغة.";
+            if (showWhenUnavailable) Notify(StudioStrings.L("اختر مجلد اللعبة لعرض كتالوجات اللغة.", "Choose the game folder to see language catalogs."), NoticeKind.Warning);
             return false;
         }
         string path = projectPath;
@@ -79,18 +80,16 @@ public partial class MainWindow
                 var service = new ProjectService(project);
                 return (service.Languages(cancellation), service.SelectedPackage);
             }, cancellation);
-            if (languages.Count < 2 && !showWhenUnavailable) return;
-            if (languages.Count == 0) return;
+            if (languages.Count < 2 && !showWhenUnavailable) { selected = true; return; }
+            if (languages.Count == 0) { Notify(L("لا توجد لغات مصدر.", "No source languages available."), NoticeKind.Warning); return; }
             var initial = languages.FirstOrDefault(language => language.Package == current)
                 ?? languages.FirstOrDefault(language => language.Code == "en");
-            var picker = new SourcePickerWindow("لغة المصدر", languages, nameof(LanguageSource.Display), initial) { Owner = this };
-            if (picker.ShowDialog() != true || picker.Selected is not LanguageSource source) return;
+            var picker = new SourcePickerWindow(StudioStrings.L("لغة المصدر", "Source language"), languages, nameof(LanguageSource.Display), initial) { Owner = this };
+            if (picker.ShowDialog() != true || picker.Selected is not LanguageSource source) throw new DialogDeclinedException();
             using var project = new ProjectStore(path);
             new ProjectService(project).SelectPackage(source.Package);
             selected = true;
         });
-        if (showWhenUnavailable && !selected && Status.Text == "اكتملت العملية")
-            Status.Text = "لم تتغيّر لغة المصدر.";
         return selected;
     }
 
@@ -106,18 +105,18 @@ public partial class MainWindow
                 using var project = new ProjectStore(path);
                 return new ProjectService(project).Capabilities(password, cancellation);
             }, cancellation);
-            ScanLog.Text = DescribeCapability(capability);
+            SetScanDetails(() => DescribeCapability(capability));
         });
     }
 
     private static string DescribeCapability(SourceCapability capability)
     {
-        string engine = capability.Engine == "generic" ? "ملفات عامة" : capability.Engine;
+        string engine = capability.Engine == "generic" ? StudioStrings.L("ملفات عامة", "General files") : capability.Engine;
         if (capability.Version.Length > 0) engine += " " + capability.Version;
-        return $"{engine}\nالقراءة — {(capability.CanRead ? "متاحة" : "تحتاج مصدراً قابلاً للقراءة")}"
-            + $"\nإعادة البناء — {(capability.CanBuild ? "متاحة للنصوص الممسوحة" : "تحتاج فحصاً بنصوص قابلة للتصدير")}"
-            + $"\nالتجربة من Locara — {(capability.Launch != GameLaunch.None ? "متاحة" : "راجع طريقة الإرجاع أدناه")}\n{capability.Deployment}"
-            + (capability.Arabic.Length == 0 ? "" : "\n" + capability.Arabic);
+        return (StudioStrings.English ? $"{engine}\nReading · {(capability.CanRead ? StudioStrings.L("متاحة", "Available") : StudioStrings.L("تحتاج مصدراً قابلاً للقراءة", "Needs a readable source"))}" : $"{engine}\nالقراءة — {(capability.CanRead ? StudioStrings.L("متاحة", "Available") : StudioStrings.L("تحتاج مصدراً قابلاً للقراءة", "Needs a readable source"))}")
+            + (StudioStrings.English ? $"\nRebuild · {(capability.CanBuild ? StudioStrings.L("متاحة للنصوص الممسوحة", "Available for scanned lines") : StudioStrings.L("تحتاج فحصاً بنصوص قابلة للتصدير", "Scan exportable lines first"))}" : $"\nإعادة البناء — {(capability.CanBuild ? StudioStrings.L("متاحة للنصوص الممسوحة", "Available for scanned lines") : StudioStrings.L("تحتاج فحصاً بنصوص قابلة للتصدير", "Scan exportable lines first"))}")
+            + (StudioStrings.English ? $"\nTrial from Locara · {(capability.Launch != GameLaunch.None ? StudioStrings.L("متاحة", "Available") : StudioStrings.L("راجع طريقة الإرجاع أدناه", "See restore instructions below"))}\n{StudioStrings.Diagnostic(capability.Deployment)}" : $"\nالتجربة من Locara — {(capability.Launch != GameLaunch.None ? StudioStrings.L("متاحة", "Available") : StudioStrings.L("راجع طريقة الإرجاع أدناه", "See restore instructions below"))}\n{StudioStrings.Diagnostic(capability.Deployment)}")
+            + (capability.Arabic.Length == 0 ? "" : "\n" + StudioStrings.Diagnostic(capability.Arabic));
     }
 
     private async void GenerateRenpy(object sender, RoutedEventArgs e) => await GenerateRenpyCore();
@@ -134,13 +133,13 @@ public partial class MainWindow
                 using var store = new ProjectStore(path);
                 return (store.Info.Source, new ProjectService(store).Capabilities(password, cancellation));
             }, cancellation);
-            if (!capability.CanGenerateTemplates) throw new InvalidOperationException(capability.Deployment);
+            if (!capability.CanGenerateTemplates) throw new InvalidOperationException(StudioStrings.Diagnostic(capability.Deployment));
             string sdk = ChooseRenpySdk(path);
             string copy = Path.Combine(Path.GetDirectoryName(path)!, "RenpySources", Guid.NewGuid().ToString("N"));
             await Task.Run(() => GameRuntime.GenerateRenpyTemplates(source, copy, sdk, cancellation), cancellation);
             using var project = new ProjectStore(path);
             if (!StringComparer.OrdinalIgnoreCase.Equals(project.Info.Source, source))
-                throw new InvalidOperationException("تغيّر مصدر المشروع أثناء التوليد. افتح النسخة المولّدة من " + copy);
+                throw new InvalidOperationException(StudioStrings.L("تغيّر مصدر المشروع أثناء التوليد. افتح النسخة المولّدة من ", "Source changed during generation. Open the generated copy from ") + copy);
             project.ChangeSource(copy, relocated: true, workflowOrigin: source);
             switched = true;
         });
@@ -166,10 +165,10 @@ public partial class MainWindow
             try { GameRuntime.RequireRenpySdk(saved); return saved; }
             catch (FileNotFoundException) { }
         }
-        var picker = new OpenFolderDialog { Title = "اختر مجلد Ren’Py SDK المطابق للعبة" };
+        var picker = new OpenFolderDialog { Title = StudioStrings.L("اختر مجلد Ren’Py SDK المطابق للعبة", "Choose the matching Ren’Py SDK folder") };
         string lastUsed = ReadRuntimeSetting(setting);
         if (Directory.Exists(lastUsed)) picker.InitialDirectory = lastUsed;
-        if (picker.ShowDialog(this) != true) throw new OperationCanceledException();
+        if (picker.ShowDialog(this) != true) throw new DialogDeclinedException();
         GameRuntime.RequireRenpySdk(picker.FolderName);
         projSettings.RenpySdk = picker.FolderName;
         File.WriteAllText(Path.Combine(UserData, setting), picker.FolderName);
@@ -186,8 +185,8 @@ public partial class MainWindow
             catch (InvalidOperationException) { }
             catch (IOException) { }
         }
-        var picker = new OpenFileDialog { Title = $"اختر برنامج Godot المطابق للحزمة ({version})", Filter = "Godot (*.exe)|*.exe" };
-        if (picker.ShowDialog(this) != true) throw new OperationCanceledException();
+        var picker = new OpenFileDialog { Title = (StudioStrings.English ? $"Select the matching Godot executable ({version})" : $"اختر برنامج Godot المطابق للحزمة ({version})"), Filter = "Godot (*.exe)|*.exe" };
+        if (picker.ShowDialog(this) != true) throw new DialogDeclinedException();
         await GameRuntime.RequireGodot(picker.FileName, version, cancellation);
         File.WriteAllText(Path.Combine(UserData, setting), picker.FileName);
         return picker.FileName;
@@ -197,10 +196,10 @@ public partial class MainWindow
 
     private async Task TryGameCore()
     {
-        if (work != null) { Status.Text = "انتظر اكتمال العملية أو أوقفها."; return; }
-        if (projectPath == null) { Status.Text = "اختر لعبة أولاً."; return; }
+        if (work != null) { Notify(StudioStrings.L("انتظر اكتمال العملية أو أوقفها.", "Wait for the operation to finish or stop it."), NoticeKind.Warning); return; }
+        if (projectPath == null) { Notify(StudioStrings.L("اختر لعبة أولاً.", "Choose a game first."), NoticeKind.Warning); return; }
         if (!TrySyncSourceAdvancedSettings(projectPath)) return;
-        if (!await EnsureOriginalsBeforeActionAsync("تجربة اللعبة المؤقتة")) return;
+        if (!await EnsureOriginalsBeforeActionAsync(StudioStrings.L("تجربة اللعبة المؤقتة", "temporary game trial"))) return;
         string path = projectPath, password = ZipPassword.Password;
         await Run(async cancellation =>
         {
@@ -225,7 +224,7 @@ public partial class MainWindow
             string copy = output + "-game";
             string target = steamTarget ?? (capability.Launch == GameLaunch.RenpyCopy ? copy : output);
             var review = new BuildReviewWindow(plan, automaticOutput: true, trialDestination: target, launch: capability.Launch) { Owner = this };
-            if (review.ShowDialog() != true) throw new OperationCanceledException();
+            if (review.ShowDialog() != true) throw new DialogDeclinedException();
 
             string? runtime = capability.Launch switch
             {
@@ -234,7 +233,7 @@ public partial class MainWindow
                 _ => null
             };
             SelectStage(PackagesPage);
-            var progress = new Progress<string>(message => BuildLog.Text = message);
+            var progress = new Progress<string>(message => SetBuildDetails(() => StudioStrings.Diagnostic(message)));
             if (capability.Launch == GameLaunch.Steam)
             {
                 if (genericSteamGame != null)
@@ -242,16 +241,16 @@ public partial class MainWindow
                     var result = await Task.Run(() => SteamGameTrial.RunAsync(path, genericSteamGame, output, plan,
                         password, progress, cancellation), cancellation);
                     packagePath = result.Directory;
-                    BuildLog.Text = $"استُعيدت ملفات {genericSteamGame.Name} الأصلية.\nالحزمة — {result.Directory}";
+                    SetBuildDetails(() => (StudioStrings.English ? $"Restored original {genericSteamGame.Name} files.\nPackage · {result.Directory}" : $"استُعيدت ملفات {genericSteamGame.Name} الأصلية.\nالحزمة — {result.Directory}"));
                     return;
                 }
                 var stResult = await Task.Run(() => StarTruckerTrial.RunAsync(path, target, output, plan,
                     password, progress, cancellation), cancellation);
                 packagePath = stResult.Directory;
-                BuildLog.Text = $"استُعيدت ملفات Star Trucker الأصلية.\nالحزمة — {stResult.Directory}";
+                SetBuildDetails(() => (StudioStrings.English ? $"Restored original Star Trucker files.\nPackage · {stResult.Directory}" : $"استُعيدت ملفات Star Trucker الأصلية.\nالحزمة — {stResult.Directory}"));
                 return;
             }
-            BuildLog.Text = "يجري بناء نسخة التجربة.";
+            SetBuildDetails(() => StudioStrings.L("يجري بناء نسخة التجربة.", "Building the trial copy."));
             string launched = await Task.Run(async () =>
             {
                 using var store = new ProjectStore(path);
@@ -263,7 +262,7 @@ public partial class MainWindow
                 return copy;
             }, cancellation);
             packagePath = output;
-            BuildLog.Text = $"بُنيت نسخة التجربة وبدأ تشغيلها.\n{launched}\nالحزمة — {output}";
+            SetBuildDetails(() => (StudioStrings.English ? $"Trial built and launched.\n{launched}\nPackage · {output}" : $"بُنيت نسخة التجربة وبدأ تشغيلها.\n{launched}\nالحزمة — {output}"));
         });
     }
 }
