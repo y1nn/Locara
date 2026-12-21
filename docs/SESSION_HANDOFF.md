@@ -1,6 +1,30 @@
 # Locara — Maintainer & Developer Reference
 
-Concise engineering reference for maintaining and extending **Locara** (`v1.9.0`, December 2026).
+Concise engineering reference for maintaining and extending **Locara** (`v2.0.0` local development, December 2026).
+
+### Studio 2.0.0 (unreleased local)
+
+- **Project guide (`MainWindow.Guided.cs` / `ProjectGuide.cs`):** Nine-step guided workflow (`Scan`, `Scope`, `Models`, `Translate`, `Review`, `Preview`, `Build`, `Verify`, `Recovery`) with async non-blocking SQLite and verification reads off the WPF dispatcher, linked cancellation on close/project switch, `ProjectService.HasCurrentFinalOutput` freshness check (requiring a current, non-stale, read-back-verified final package without duplicating `VerifyOutput`), and unified `DeliveryGuide.NeedsRecovery` precedence for `ModifiedExternally`, `RecoveryRequired`, and `DifferentDestination` without automatic restore or overwriting external edits. `SpeedMode` (`Fast`, `Balanced`, `Professional`) exposes visible tradeoffs while preserving saved user choices and `Simple`/`Advanced` controls.
+- **Role-based routing (`TranslationTeam.*`):** Optional `UiModel`, `DialogueModel`, and `RecoveryModel` alongside `SupervisorModel` and `ReviewerModel`. Consented 503 failover resolves the effective specialist model (`TranslationModelForRow`) before cooldown comparison, emits `AgentActivity` and sanitized `team-live.log` entries, isolates shared failed routes via run-scoped `failedRoutes` tracking without aborting distinct healthy lanes or causing duplicate sends, masks `fastMode` when `ReviewDrafts` is active, and preflights `PreviewSampleAsync` against both `MaxRequests` and the lower-bound character budget across known groups before the first send while preserving `WorldMemory` consent rechecks and `SmartReview` caps.
+- **Arabic inspection & repair history (`ArabicInspection*`):** Paginated 60-row inspector with `Logical` and `PreShaped` previews (keeping directional marks out of `RawEngineOutput` and saved targets), font glyph coverage notes, explicit single-draft spacing/question-mark proposals (never auto-approved), and up to 64 measurement/fingerprint undo records validated against project, scan, source, status, revision, and target.
+- **Engine expansion (`SourceKeyValuesFormat`, `CreationStringTableFormat`, `OutputVerification.Checks.cs`):** Loose Source KeyValues 1 (`resource/*_<locale>.txt` with `gameinfo.txt`, BOM/lexical preservation, Valve tokens) and strict UTF-8 Creation string tables (`.strings`, `.dlstrings`, `.ilstrings` with `.esm/.esp/.esl` stem, padding and shared-record preservation), using saved scan format for ambiguous paths during output verification.
+- **Evidence report & v2 build snapshot (`ProjectEvidence`, `OutputVerification`):** Read-only evidence capture with `CanObserve` permitting clearly user-attributed manual appearance observations when automated ID mapping is `Review` or `Untested` on a valid, current, read-back-verified manifest while keeping failed/stale/tampered outputs blocked, and non-overwriting UTF-8 export (`ProjectEvidence.WriteReportFile` with `FileMode.CreateNew`). `OutputEvidence` v2 adds a deterministic SHA-256 `Settings` digest covering language slot, Gettext PO target, GameMaker shaping, Unity RTL plugin, display font ID, Unity/Unreal display options, scoped overrides, and canonically sorted `DisplayGroups.Digest` while preserving v1 legacy manifest compatibility.
+
+### Studio 1.10.0
+
+Open **Quality tools** in the status bar. **Scan coverage** can inspect a different package without selecting it for translation. Quick inventory reads saved decisions. Deep inspection reads supported content again. A new or changed key needs a new scan to establish selection. Report limits, inaccessible content and unknown totals are explicit.
+
+**Dialogue review** lists structural problems and advisory signals. Review the source and proposed draft before selecting a spacing repair. Rejecting a proposal affects the current review only. Undo is available in that dialog while revisions match. Review meaning manually. Automated approval skips flagged lines.
+
+In **World and character memory**, add a cue and reference, then save the list. Sharing is optional. Use a scene-specific cue for prior events to avoid revealing information early. Matching notes can reach all configured team or sample routes. Revoking permission affects subsequent requests. Previously sent requests cannot be recalled.
+
+**Local benchmark** uses a selected OpenAI-compatible loopback model, synthetic text, up to 25 calls including warm-up and the configured limits. For a full comparison allow four workers and an eight-line batch. The suggestion never changes settings. A local proxy may relay requests externally. Samples measure request handling, not semantic quality.
+
+Use **Verify output** on a new build folder. Legacy outputs lack the comparison record. The tool reads files and available receipts. Unsupported, routed or transformed formats may need manual review. Read-back alone cannot establish installation, rollback, restored files or runtime appearance.
+
+### Studio 1.9.1
+
+Check the saved session counts in Setup or Progress before starting a new session. Resume keeps the original membership and batch boundaries. It can use the current worker count and speed. A new session replaces the previous resume point while preserving saved targets. Use **Retry missing lines** for eligible terminal failures. Check provider usage before acknowledging an interrupted request. **Preview saved drafts** runs separately and can include eligible drafts elsewhere in the project. Preview validation checks output files and does not establish in-game rendering. See [state and invalidation](../ARCHITECTURE.md#state-and-invalidation) for checkpoint and count semantics.
 
 ### Studio 1.9.0
 
@@ -31,7 +55,7 @@ Run `scripts/Publish-Windows.ps1` to build both application entry points. The Wi
   dotnet restore Locara.slnx --locked-mode
   dotnet build Locara.slnx -c Release --no-restore -p:TreatWarningsAsErrors=true
   dotnet test Locara.slnx -c Release --no-build
-  # Fast local iteration (skips 7 Slow scale tests):
+  # Fast local iteration (excludes tests marked Slow)
   dotnet test Locara.slnx -c Release --no-build --filter "Category!=Slow"
   ```
 - **Continuous Integration:** [CI](../.github/workflows/ci.yml) runs the privacy guard, locked NuGet restore, Release build, xUnit suite and Windows packaging checks. Pull requests run the fast suite. Main pushes and manual runs exercise full packaging without uploading or publishing. Only version tag pushes upload the current package pair and start the release job.
@@ -42,7 +66,7 @@ Run `scripts/Publish-Windows.ps1` to build both application entry points. The Wi
   ```
   *(Pass `-Dotnet 'path\to\dotnet.exe'` if using a side-by-side .NET 10 SDK installation.)*
   The packaging script verifies the four entries against their source files and runs the privacy and checksum checks before moving the pair into its release directory. To recheck a downloaded ZIP, place the matching `.sha256` file beside it and run `./scripts/Test-WindowsPackage.ps1 -ArchivePath ./Locara-windows-x64.zip`. Pattern checks cannot rule out every private value. A matching checksum confirms integrity against that checksum file and does not authenticate its publisher.
-  The verifier scans decompressed ZIP members for local paths, account names and credential patterns, including UTF-16LE text. It does not unpack nested resources. When changing dependencies, review new CodeView path digests and native runtime source paths before allowing them in the executable.
+  The verifier scans decompressed ZIP members for local paths, account names and credential patterns, including UTF-16LE text. It inspects supported .NET single-file bundles, embedded PE and Portable PDB resources, and the standalone player embedded in Studio. When changing dependencies, review new CodeView path digests and native runtime source paths before allowing them in the executable.
 
 - **Isolated Windows update check.** Use trusted binaries only. After the Release build, supply an older standalone executable, the candidate ZIP with its matching checksum, and the pinned SDK executable.
   ```powershell

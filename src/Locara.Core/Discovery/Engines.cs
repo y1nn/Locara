@@ -50,6 +50,10 @@ public static class Engines
         new EngineProfile("unity",r=>r.Any(x=>UnityDataMarker.IsMatch(x)),(_,_)=>true,"لعبة Unity — يدعم Locara حزم Addressables (.bundle) وI2 Localization وTextAsset داخل resources/sharedassets/data.unity3d مع حقن خط TextMeshPro العربي تلقائياً وخيار تصدير XUnity.AutoTranslator."),
         new EngineProfile("unreal",r=>r.Any(x=>UnrealPakMarker.IsMatch(x)),(_,_)=>true,"لعبة Unreal Engine 4/5 — يقرأ Locara نصوص .locres وجداول StringTable (.uasset) مباشرة من حزم .pak أو المجلدات ويولّد حزمة تعديل جاهزة (*_Locara_P.pak) أو يحدّث حزم UE5 IoStore بالتدفق المباشر مع حقن الخط العربي الثنائي."),
         new EngineProfile("gamemaker",r=>r.Any(x=>GameMakerMarker.IsMatch(x)),(_,_)=>true,"لعبة GameMaker — يدعم Locara استخراج وإعادة بناء نصوص مقطع STRG مباشرةً داخل data.win / game.unx / game.ios بالإضافة إلى ملفات الترجمة الخارجية (JSON/CSV/INI/PO/TOML/Lua) مع التثبيت الموثّق ببصمة SHA-256 وتجربة Steam."),
+        new EngineProfile("source", IsSourceGame, (_, _) => true,
+            "ملفات Source الخارجية بنية KeyValues 1. اختبر تحميل الترجمة في نسخة من اللعبة."),
+        new EngineProfile("creation", IsCreationGame, (_, _) => true,
+            "جداول Creation Engine الخارجية بترميز UTF-8. اختبر تحميل الترجمة وخطوطها في نسخة من اللعبة."),
         new EngineProfile("generic",_=>true,(_,_)=>true,"Inspect the output manifest, then integrate resources using the game's documented language loading path.")
     ];
     public static IEngineProfile Resolve(string name, IReadOnlyList<string> resources, string source = "") =>
@@ -57,6 +61,26 @@ public static class Engines
             ? All.First(profile => profile.Detect(resources) || (profile.Name == "rpgmaker"
                 && RpgDataAtRoot(source) && resources.Any(path => !path.Contains('/') && (IsSystem(path) || MapFile.IsMatch(path)))))
             : All.FirstOrDefault(profile => profile.Name == name) ?? throw new ArgumentException("Unknown engine profile.");
+
+    private static bool IsSourceGame(IReadOnlyList<string> resources)
+    {
+        var paths = resources.Select(LocaleClassifier.StripContainerPrefix).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return paths.Any(path => SourceKeyValuesFormat.Instance.Supports(path)
+            && paths.Contains(path[..(path.LastIndexOf('/', path.LastIndexOf('/') - 1) + 1)] + "gameinfo.txt"));
+    }
+
+    private static bool IsCreationGame(IReadOnlyList<string> resources)
+    {
+        var paths = resources.Select(LocaleClassifier.StripContainerPrefix).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return paths.Any(path =>
+        {
+            if (CreationStringTableFormat.ForPath(path) == null) return false;
+            string stem = Path.GetFileNameWithoutExtension(path);
+            int prefix = path.LastIndexOf('/', path.LastIndexOf('/') - 1) + 1;
+            string plugin = path[..prefix] + stem[..stem.LastIndexOf('_')];
+            return paths.Contains(plugin + ".esm") || paths.Contains(plugin + ".esp") || paths.Contains(plugin + ".esl");
+        });
+    }
 
     internal static bool RpgDataAtRoot(string source) => (File.Exists(source) && !Containers.IsArchive(source))
         || (Directory.Exists(source)

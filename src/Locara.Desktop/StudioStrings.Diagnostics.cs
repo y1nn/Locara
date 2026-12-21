@@ -24,7 +24,12 @@ internal static partial class StudioStrings
 
     internal static string Diagnostic(string text)
     {
+        text = ProviderErrorSanitizer.LocalizeDiagnostic(text, English);
         if (!English || !text.Any(c => c is >= 'ء' and <= 'ي')) return text;
+        if (text == "تجاوز السطر حدّ سياق النموذج. استخدم نموذجاً بسياق أكبر أو ترجمه يدوياً دون اقتطاعه.")
+            return "This line exceeds the model context. Choose a larger context or translate it manually without truncating it.";
+        if (text == "تعذّر الحصول على رد صالح بعد إعادة المحاولة. راجع السطر أو أعد محاولة الناقص فقط.")
+            return "No valid response after retries. Review the line or retry missing lines only.";
         if (text.Contains('\n')) return string.Join('\n', text.Split('\n').Select(Diagnostic));
         if (text.StartsWith("تم حقن التعريب في فتحة لغة «", StringComparison.Ordinal))
             return "Select the replacement language in the game to display Arabic. The original English files are unchanged.";

@@ -164,7 +164,9 @@ public partial class MainWindow
 
         if (work == null)
         {
-            NavTranslation.Tag = data.Progress != null && data.Progress.Completed < data.Progress.Total
+            NavTranslation.Tag = data.Progress?.Outcome is { Retryable: > 0 } missing
+                ? L($"معلّق {missing.Retryable:N0}", $"Retry {missing.Retryable:N0}")
+                : data.Progress != null && (data.Progress.Completed < data.Progress.Total || data.Progress.Unknown > 0)
                 ? StudioStrings.L("استئناف", "Resume")
                 : pending > 0 ? $"{pending:N0}" : "";
         }
@@ -199,7 +201,7 @@ public partial class MainWindow
         if (work == null) UpdateIdleMonitor(data.Progress, data.NotesCount, data.Plan);
 
         nextAction = new ProjectGuide(data.Info.Source.Length > 0, data.Scanned, data.Errors, issues,
-            data.Progress is { } p && p.Completed < p.Total, data.ResumeBatch, pending, data.InScope, drafts, approved,
+            data.Progress is { } p && (p.Completed < p.Total || p.Unknown > 0 || p.Outcome is { Retryable: > 0 }), data.ResumeBatch, pending, data.InScope, drafts, approved,
             data.Diagnostics.Any(item => item.Code == DiagnosticCode.RenpyTemplatesMissing)).Next;
         var recent = RecentProjects.Items.OfType<RecentProject>().ToList();
         int index = recent.FindIndex(item => StringComparer.OrdinalIgnoreCase.Equals(item.Path, path));
@@ -325,7 +327,8 @@ public partial class MainWindow
             BotTabSetup.IsChecked = true;
             BotRoomScroll.ScrollToTop();
             if (!userRequested) return;
-            if (nextAction == NextAction.ResumeTeam) ResumeTeamPrimary.BringIntoView();
+            if (nextAction == NextAction.ResumeTeam)
+                (RetryMissingBtn.IsVisible ? RetryMissingBtn : ResumeTeamPrimary).BringIntoView();
             else if (nextAction == NextAction.Scope) { CategoryControls.Visibility = Visibility.Visible; CatDialogueCheck.Focus(); }
             else if (simpleMode) StartTranslationPrimary.Focus();
             else TranslationMode.Focus();

@@ -7,6 +7,22 @@ internal static class TeamBatchPlanner
     private static readonly StringComparer LocatorOrder =
         StringComparer.Create(CultureInfo.InvariantCulture, CompareOptions.NumericOrdering);
 
+    public static bool UsesCategoryModels(TeamSettings settings) =>
+        !string.IsNullOrWhiteSpace(settings.UiModel) || !string.IsNullOrWhiteSpace(settings.DialogueModel);
+
+    public static string TranslationModel(TeamSettings settings, string fallback, string engine,
+        string path, string locator, string context, string source)
+    {
+        if (!UsesCategoryModels(settings)) return fallback;
+        var model = ContentCategoryClassifier.Classify(path, locator, context, source, engine) switch
+        {
+            ContentCategory.UiAndSettings => settings.UiModel,
+            ContentCategory.DialogueAndSubtitles => settings.DialogueModel,
+            _ => null
+        };
+        return string.IsNullOrWhiteSpace(model) ? fallback : model.Trim();
+    }
+
     // Input is already filtered and de-duplicated by unit ID. Preserve section discovery order.
     public static IEnumerable<(string Section, List<Unit> Rows, int SourceChars)> Partition(
         IEnumerable<Unit> units, ProviderOptions options, TeamSettings settings)

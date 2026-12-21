@@ -112,8 +112,30 @@ public static class LocalizationProviderRegistry
         var renpy = new RenpyFormat();
         var bundle = new UnityBundleFormat();
 
+        var source = SourceKeyValuesFormat.Instance;
+        var creation = CreationStringTableFormat.NullTerminated;
+        var creationLength = CreationStringTableFormat.LengthPrefixed;
+        var creationMetadata = new FormatMetadata("creation-strings", IsDedicatedLocalization: true, IsOpenDataFormat: false,
+            IsConfigurable: false, UsesStreamedFileAccess: false,
+            DedicatedScanReason: "جدول نصوص Creation Engine خارجي بترميز UTF-8.");
+
         return
         [
+            new StandardFormatProvider(source, new("source-kv1", IsDedicatedLocalization: true, IsOpenDataFormat: false,
+                IsConfigurable: false, UsesStreamedFileAccess: false,
+                DedicatedScanReason: "ملف ترجمة Source بنية KeyValues 1 مع الحفاظ على التعليقات والترميز."),
+                customProbe: (relativePath, fullPath, _) =>
+                {
+                    if (fullPath != null && SourceKeyValuesFormat.HasCatalogRoot(fullPath))
+                        return new(true, source);
+                    return LocalizationTextFormat.Instance.Supports(relativePath)
+                        ? new(true, LocalizationTextFormat.Instance)
+                        : new(false);
+                }),
+            new StandardFormatProvider(creation, creationMetadata, customProbe: (_, fullPath, _) =>
+                new(true, fullPath != null && CreationStringTableFormat.HasBinaryHeader(fullPath) ? creation : StringsFormat.Instance)),
+            new StandardFormatProvider(creationLength, creationMetadata, customProbe: (_, fullPath, _) =>
+                fullPath != null ? new(true, creationLength) : new(false)),
             new StandardFormatProvider(json, new("json", IsDedicatedLocalization: false, IsOpenDataFormat: true, IsConfigurable: true, UsesStreamedFileAccess: false)),
             new StandardFormatProvider(csv, new("csv", IsDedicatedLocalization: false, IsOpenDataFormat: true, IsConfigurable: true, UsesStreamedFileAccess: false)),
             new StandardFormatProvider(tsv, new("tsv", IsDedicatedLocalization: false, IsOpenDataFormat: true, IsConfigurable: true, UsesStreamedFileAccess: false)),

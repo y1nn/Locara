@@ -14,8 +14,9 @@ public sealed partial class TranslationTeam
     private sealed record Work(string Stage = "translate", bool InFlight = false, string Error = "",
         Dictionary<string, string>? Drafts = null, Dictionary<string, Review>? Reviews = null,
         Dictionary<string, long>? Saved = null, TeamNote[]? Notes = null, string[]? Skipped = null, int Corrections = 0,
-        Dictionary<string, long>? DraftRevisions = null)
+        Dictionary<string, long>? DraftRevisions = null, TeamRecovery? Recovery = null)
     {
+        public bool Selected(string id) => Recovery?.OnlyIds is not { } ids || ids.Contains(id, StringComparer.Ordinal);
         public bool HasDraftOrReview(string id) => Drafts?.ContainsKey(id) == true || Reviews?.ContainsKey(id) == true;
     }
     private sealed record SupervisorState(bool InFlight = false, Dictionary<string, Assignment>? Sections = null,
@@ -72,7 +73,7 @@ public sealed partial class TranslationTeam
               SELECT u.id,u.path,u.locator,u.source,u.target,u.context,u.status,u.warning,u.revision,u.imported
               FROM json_each($ids) ids
               JOIN units u ON u.id = ids.value
-              WHERE u.active=1 AND u.status='pending' AND u.target=''
+              WHERE u.active=1 AND u.status='pending'
               """;
 
         var result = new Dictionary<string, Unit>(ids.Length, StringComparer.Ordinal);
@@ -82,7 +83,7 @@ public sealed partial class TranslationTeam
     }
 
     private TeamPlan PrepareRun(TeamPlan requested, CancellationToken cancellation,
-        TeamSettings? overrideSettings = null, string? overrideConnection = null)
+        TeamSettings? overrideSettings = null, string? overrideConnection = null, HashSet<int>? retryBatchIds = null)
     {
         store.Execute("BEGIN IMMEDIATE");
         try
@@ -90,70 +91,67 @@ public sealed partial class TranslationTeam
             RequireScope(store, requested);
             var existing = ReadPlan(store, requested.Id);
             var plan = existing ?? requested;
+            if (retryBatchIds != null && (existing == null || existing.Settings.ReviewDrafts))
+                throw new InvalidOperationException("تتطلب إعادة المحاولة خطة ترجمة محفوظة.");
+            var unique = new HashSet<string>(StringComparer.Ordinal);
+            if (plan.Batches.SelectMany(batch => batch.Rows).Any(row => !unique.Add(row.Id)))
+                throw new InvalidDataException("خطة الفريق تحتوي على معرّفات مكررة. ابدأ خطة جديدة دون تغيير المسودات المحفوظة.");
             if (existing != null)
             {
+                RequireScope(store, existing);
+                if (ReadSummary(store, existing).Unknown > 0)
+                {
+                    store.Execute("UPDATE team_runs SET pause_reason=$p WHERE id=$id",
+                        ("$p", "نتيجة طلب سابق غير معروفة. تحقّق من الاستخدام قبل السماح بإعادة الإرسال."), ("$id", plan.Id));
+                    store.Execute("COMMIT");
+                    return existing;
+                }
                 if (overrideSettings != null) plan = plan with { Settings = overrideSettings };
                 if (overrideConnection != null) plan = plan with { Connection = overrideConnection };
                 bool reviewDrafts = plan.Settings.ReviewDrafts;
                 bool includeApproved = reviewDrafts && plan.Settings.IncludeApproved;
-                var candidates = LoadResumeCandidates(
-                    store,
-                    plan.Batches.SelectMany(batch => batch.Rows).Select(row => row.Id),
-                    reviewDrafts,
-                    includeApproved);
-                var batches = new List<TeamBatch>();
-                foreach (var batch in plan.Batches)
+                var terminal = store.Query("SELECT batch_id FROM team_batches WHERE run_id=$id AND stage='complete'",
+                    row => row.GetInt32(0), ("$id", plan.Id)).ToHashSet();
+                // Ordinary resume continues the interrupted stages, never reopening already
+                // exhausted work alongside them. Explicit retry is scoped to terminal failures.
+                if (retryBatchIds == null && terminal.Count != plan.Batches.Length) terminal.Clear();
+                foreach (var page in plan.Batches.Where(batch => terminal.Contains(batch.Id)).Chunk(64))
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    var work = ReadWork(store, plan.Id, batch.Id);
-                    var notes = (work.Notes ?? []).ToDictionary(note => note.Id);
-                    var rows = new List<TeamRow>();
-                    bool refreshedRevision = false;
-                    foreach (var row in batch.Rows)
+                    var candidates = LoadResumeCandidates(store, page.SelectMany(batch => batch.Rows).Select(row => row.Id),
+                        reviewDrafts, includeApproved);
+                    foreach (var batch in page)
                     {
-                        bool eligible = candidates.TryGetValue(row.Id, out var current) && current.Source == row.Source
-                            && current.Context == row.Context && (current.Revision == row.Revision
-                                || !current.Locator.StartsWith("duplicate:", StringComparison.Ordinal));
-                        if (work.Stage == "complete" && !(eligible && notes.TryGetValue(row.Id, out var note)
-                            && (note.Draft.Length == 0 || work.Corrections == 0))) continue;
-                        bool hasPersistedWork = work.HasDraftOrReview(row.Id) || work.DraftRevisions?.ContainsKey(row.Id) == true
-                            || work.Stage is "review" or "correct" or "verify" or "apply";
-                        if (!eligible || (work.Stage != "complete" && hasPersistedWork))
-                        {
-                            rows.Add(row);
-                            continue;
-                        }
-                        refreshedRevision |= current!.Revision != row.Revision;
-                        rows.Add(row with { Revision = current.Revision, ExistingTarget = reviewDrafts ? current.Target : "" });
-                    }
-                    var updatedBatch = rows.Count > 0 ? batch with { Rows = rows.ToArray() } : batch;
-                    if (work.Stage == "complete" && rows.Count > 0)
-                    {
-                        var feedback = rows.Select(row => notes[row.Id]).ToDictionary(note => note.Id);
-                        bool needsTranslate = !reviewDrafts && (refreshedRevision || feedback.Values.Any(note => note.Draft.Length == 0));
+                        if (!batch.Rows.Any(row => candidates.ContainsKey(row.Id))) continue;
+                        var work = ReadWork(store, plan.Id, batch.Id);
+                        var notes = (work.Notes ?? []).GroupBy(note => note.Id, StringComparer.Ordinal)
+                            .Where(group => group.Count() == 1).ToDictionary(group => group.Key, group => group.Single());
+                        var retry = batch.Rows.Where(row =>
+                            work.Skipped?.Contains(row.Id) != true
+                            && candidates.TryGetValue(row.Id, out var current)
+                            && (reviewDrafts ? Unchanged(current, row, true, includeApproved) : CanRecover(row, current))
+                            && (retryBatchIds != null || (notes.TryGetValue(row.Id, out var note) && note.Source == row.Source
+                                && (note.Draft.Length == 0 || work.Corrections == 0)))).ToArray();
+                        if (retry.Length == 0) continue;
+
+                        // Keep the entire batch in rows_json. OnlyIds limits work, even after a crash.
+                        var ids = retry.Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
+                        bool correct = !reviewDrafts && retryBatchIds == null && retry.All(row => notes[row.Id].Draft.Length > 0);
                         var reset = new Work(
-                            Stage: reviewDrafts ? "review" : needsTranslate ? "translate" : "correct",
-                            Drafts: reviewDrafts ? rows.ToDictionary(row => row.Id, row => row.ExistingTarget)
-                                : needsTranslate ? null : feedback.ToDictionary(item => item.Key, item => item.Value.Draft),
-                            Reviews: reviewDrafts || needsTranslate ? null
-                                : feedback.ToDictionary(item => item.Key, item => new Review(false, item.Value.Issue, item.Value.Suggestion)),
-                            Saved: work.Saved,
-                            Notes: notes.Values.Where(note => !feedback.ContainsKey(note.Id)).ToArray());
-                        WriteWork(store, plan.Id, updatedBatch, reset, syncNotes: true);
+                            Stage: reviewDrafts ? "review" : correct ? "correct" : "translate",
+                            Drafts: reviewDrafts ? retry.ToDictionary(row => row.Id, row => row.ExistingTarget)
+                                : correct ? retry.ToDictionary(row => row.Id, row => notes[row.Id].Draft) : null,
+                            Reviews: correct ? retry.ToDictionary(row => row.Id,
+                                row => new Review(false, notes[row.Id].Issue, notes[row.Id].Suggestion)) : null,
+                            Saved: work.Saved, Skipped: work.Skipped,
+                            Notes: (work.Notes ?? []).Where(note => !ids.Contains(note.Id)).ToArray(),
+                            Recovery: new(OnlyIds: [.. ids], MissingOnly: retryBatchIds != null));
+                        WriteWork(store, plan.Id, batch, reset, syncNotes: true);
+                        retryBatchIds?.Add(batch.Id);
                     }
-                    else
-                    {
-                        if (work.InFlight)
-                            store.Execute("UPDATE team_batches SET in_flight=0 WHERE run_id=$run AND batch_id=$bid",
-                                ("$run", plan.Id), ("$bid", batch.Id));
-                        if (rows.Count > 0)
-                            store.Execute("UPDATE team_batches SET rows_json=$r WHERE run_id=$run AND batch_id=$bid",
-                                ("$r", Serialize(updatedBatch.Rows)), ("$run", plan.Id), ("$bid", batch.Id));
-                    }
-                    batches.Add(updatedBatch);
                 }
-                plan = plan with { Batches = batches.ToArray(), Glossary = store.Glossary() };
-                store.Execute("UPDATE team_runs SET supervisor_inflight=0, pause_reason='', active=1, connection=$conn, settings_json=$set, glossary_json=$gl WHERE id=$id",
+                plan = plan with { Glossary = store.Glossary() };
+                store.Execute("UPDATE team_runs SET pause_reason='', active=1, connection=$conn, settings_json=$set, glossary_json=$gl WHERE id=$id",
                     ("$conn", plan.Connection), ("$set", Serialize(plan.Settings)), ("$gl", Serialize(plan.Glossary)), ("$id", plan.Id));
             }
             else
@@ -192,6 +190,7 @@ public sealed partial class TranslationTeam
         SceneSessionState laneSession, LiveTranslationMemory liveTm)
     {
         bool reviewDrafts = plan.Settings.ReviewDrafts;
+        if (work.Recovery?.MissingOnly == true) approveReviewed = false;
         var completedContext = new List<ContextLine>();
         var memoryUpdates = new List<(Unit Unit, string Target)>();
         int newlySaved = 0;
@@ -204,6 +203,7 @@ public sealed partial class TranslationTeam
             for (int idx = 0; idx < batch.Rows.Length; idx++)
             {
                 var row = batch.Rows[idx];
+                if (!work.Selected(row.Id)) continue;
                 bool skipped = work.Skipped?.Contains(row.Id) == true;
                 if (skipped && !work.HasDraftOrReview(row.Id))
                 {
@@ -240,7 +240,7 @@ public sealed partial class TranslationTeam
             }
             var tailToPersist = completedContext.Count <= 6 ? completedContext : completedContext[^6..];
             WriteWork(worker, plan.Id, batch,
-                new Work("complete", Saved: saved, Notes: notes.ToArray(), Corrections: Math.Max(1, work.Corrections)),
+                new Work("complete", Saved: saved, Notes: notes.ToArray(), Skipped: work.Skipped, Corrections: Math.Max(1, work.Corrections)),
                 syncNotes: true);
             if (tailToPersist.Count > 0)
             {
@@ -263,24 +263,47 @@ public sealed partial class TranslationTeam
         current != null
         && (reviewDrafts
             ? (current.Status is "translated" or "imported" || (includeApproved && current.Status == "approved"))
-            : current.Status == "pending")
-        && current.Revision == row.Revision && current.Source == row.Source;
+            : current.Status == "pending" && string.IsNullOrWhiteSpace(current.Target))
+        && current.Revision == row.Revision && current.Source == row.Source && current.Context == row.Context
+        && (string.IsNullOrEmpty(row.Path) || row.Path == current.Path)
+        && (string.IsNullOrEmpty(row.Locator) || row.Locator == current.Locator);
+
+    internal static bool CanRecover(TeamRow row, Unit unit) =>
+        !string.IsNullOrWhiteSpace(row.Source) && Unchanged(unit, row, reviewDrafts: false);
 
     private static bool ReserveSupervisor(ProjectStore worker, TeamPlan plan, ProviderOptions options, TeamRequest request, RunTelemetry telemetry) =>
         Reserve(worker, plan, options, request, telemetry, () => worker.Execute(
-            "UPDATE team_runs SET supervisor_inflight=1, supervisor_error='' WHERE id=$id", ("$id", plan.Id)));
+            "UPDATE team_runs SET supervisor_inflight=1, supervisor_error='' WHERE id=$id", ("$id", plan.Id))) == true;
 
-    private static bool ReserveBatch(ProjectStore worker, TeamPlan plan, ProviderOptions options, TeamRequest request,
-        TeamBatch batch, Work reserved, RunTelemetry telemetry) =>
-        Reserve(worker, plan, options, request, telemetry, () => WriteWork(worker, plan.Id, batch, reserved, syncNotes: false));
+    private static bool? ReserveBatch(ProjectStore worker, TeamPlan plan, ProviderOptions options, TeamRequest request,
+        TeamBatch batch, TeamRow[] rows, Work reserved, RunTelemetry telemetry, WorldMemory references) =>
+        Reserve(worker, plan, options, request, telemetry,
+            () => WriteWork(worker, plan.Id, batch, reserved, syncNotes: false),
+            () =>
+            {
+                // Revocation or replacement while queued invalidates the payload before reserving any budget.
+                if (references.IncludeInRequests)
+                {
+                    var latest = WorldMemory.Load(worker, plan.Scope);
+                    if (!latest.IncludeInRequests || !latest.Facts.SequenceEqual(references.Facts)) return false;
+                }
+                var current = worker.UnitsByExactIds(rows.Select(row => row.Id).ToArray()).ToDictionary(unit => unit.Id);
+                return rows.All(row => Unchanged(current.GetValueOrDefault(row.Id), row,
+                    plan.Settings.ReviewDrafts, plan.Settings.IncludeApproved));
+            });
 
-    private static bool Reserve(ProjectStore worker, TeamPlan plan, ProviderOptions options, TeamRequest request,
-        RunTelemetry telemetry, Action markReserved)
+    private static bool? Reserve(ProjectStore worker, TeamPlan plan, ProviderOptions options, TeamRequest request,
+        RunTelemetry telemetry, Action markReserved, Func<bool>? stillEligible = null)
     {
         worker.Execute("BEGIN IMMEDIATE");
         try
         {
             RequireScope(worker, plan);
+            if (stillEligible != null && !stillEligible())
+            {
+                worker.Execute("ROLLBACK");
+                return null;
+            }
             var usage = ReadUsage(worker, plan.Id);
             bool fits = usage.Requests < options.MaxRequests && request.InputCharacters <= options.MaxCharacters - usage.Characters;
             if (fits)
@@ -360,7 +383,6 @@ public sealed partial class TranslationTeam
         long requests = usage.Requests, characters = usage.Characters;
         long average = usage.Requests == 0 ? 0 : usage.Characters / usage.Requests;
         long glossarySize = JsonSerializer.Serialize(plan.Glossary, Json).Length;
-        int requestsPerBatch = plan.Settings.FastMode ? 2 : 4;
         foreach (var batch in plan.Batches)
         {
             var rows = batch.Rows.Where(row => candidates.TryGetValue(row.Id, out var unit)
@@ -368,6 +390,10 @@ public sealed partial class TranslationTeam
             if (rows.Length == 0) continue;
             long entrySize = rows.Sum(row => 120L + row.Id.Length + row.Source.Length * 2L + row.Context.Length);
             long promptSize = Math.Max(plan.Prompts["translator"].Length, plan.Prompts["reviewer"].Length);
+            int models = TeamBatchPlanner.UsesCategoryModels(plan.Settings) && !reviewDrafts
+                ? rows.Select(row => TeamBatchPlanner.TranslationModel(plan.Settings, "", plan.Engine,
+                    row.Path, row.Locator, row.Context, row.Source)).Distinct(StringComparer.Ordinal).Count() : 1;
+            int requestsPerBatch = (plan.Settings.FastMode ? 2 : 4) + models - 1;
             requests += requestsPerBatch;
             characters += requestsPerBatch * Math.Max(average, promptSize + glossarySize + entrySize + batch.Section.Length);
         }
@@ -427,12 +453,18 @@ public sealed partial class TranslationTeam
         return edits.Count;
     }
 
-    public void Acknowledge(TeamPlan plan)
+    public void Acknowledge(TeamPlan plan) => Acknowledge(plan, null);
+
+    public void Acknowledge(TeamPlan plan, TeamProgress? expected)
     {
         using var requestLock = new TranslationRunner(store).LockRequests();
         store.Execute("BEGIN IMMEDIATE");
         try
         {
+            RequireScope(store, plan);
+            var current = ReadSummary(store, plan);
+            if (expected != null && (current.Unknown != expected.Unknown || current.Usage != expected.Usage))
+                throw new InvalidOperationException("تغيّرت حالة الجلسة. راجع الطلبات المنقطعة مجددًا.");
             store.Execute("UPDATE team_runs SET supervisor_inflight=0, supervisor_error='' WHERE id=$id AND supervisor_inflight=1",
                 ("$id", plan.Id));
             store.Execute("UPDATE team_batches SET in_flight=0, error='' WHERE run_id=$id AND in_flight=1",
@@ -585,7 +617,10 @@ public sealed partial class TranslationTeam
         var work = worker.Query("""
             SELECT stage, in_flight, error, drafts_json, reviews_json, saved_json, skipped_json, corrections, rows_json
             FROM team_batches WHERE run_id=$run AND batch_id=$bid
-            """, row => new Work(
+            """, row =>
+            {
+                var snapshot = Deserialize<TeamRow[]>(row.GetString(8)) ?? [];
+                return new Work(
                 Stage: row.GetString(0),
                 InFlight: row.GetBoolean(1),
                 Error: row.GetString(2),
@@ -594,8 +629,8 @@ public sealed partial class TranslationTeam
                 Saved: row.GetString(5) is { Length: > 0 } sv ? Deserialize<Dictionary<string, long>>(sv) : null,
                 Skipped: row.GetString(6) is { Length: > 0 } sk ? Deserialize<string[]>(sk) : null,
                 Corrections: row.GetInt32(7),
-                DraftRevisions: ReadDraftRevisions(row.GetString(8))
-            ), ("$run", runId), ("$bid", batchId)).FirstOrDefault() ?? new();
+                DraftRevisions: ReadDraftRevisions(snapshot), Recovery: snapshot.FirstOrDefault()?.Recovery);
+            }, ("$run", runId), ("$bid", batchId)).FirstOrDefault() ?? new();
         var notes = worker.Query("""
             SELECT unit_id, source, draft, suggestion, issue FROM team_notes
             WHERE run_id=$run AND batch_id=$bid ORDER BY id
@@ -604,9 +639,9 @@ public sealed partial class TranslationTeam
         return notes.Length == 0 ? work : work with { Notes = notes };
     }
 
-    private static Dictionary<string, long>? ReadDraftRevisions(string json)
+    private static Dictionary<string, long>? ReadDraftRevisions(TeamRow[] rows)
     {
-        var revisions = (Deserialize<TeamRow[]>(json) ?? []).Where(row => row.DraftRevision.HasValue)
+        var revisions = rows.Where(row => row.DraftRevision.HasValue)
             .ToDictionary(row => row.Id, row => row.DraftRevision.GetValueOrDefault());
         return revisions.Count > 0 ? revisions : null;
     }
@@ -625,8 +660,9 @@ public sealed partial class TranslationTeam
     }
 
     // Keep draft origins in optional row fields alongside their batch snapshot in schema v6.
-    private static string SerializeBatchRows(TeamBatch batch, Work work) => Serialize(batch.Rows.Select(row => row with
+    private static string SerializeBatchRows(TeamBatch batch, Work work) => Serialize(batch.Rows.Select((row, index) => row with
     {
+        Recovery = index == 0 ? work.Recovery : null,
         DraftRevision = work.DraftRevisions?.TryGetValue(row.Id, out long revision) == true ? revision : null
     }));
 

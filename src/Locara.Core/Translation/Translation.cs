@@ -13,7 +13,13 @@ public static class Tokens
     private static readonly Regex PairedMarkup = new(
         @"<(?<closing>/)?(?<name>a|b|i|u|s|color|size|font|link|em|strong|pc|mrk|nobr|mark|style|align|alpha|cspace|sup|sub)(?=[\s=>/])[^>]*>",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static Regex Pattern(string engine) => engine == "rpgmaker" ? RpgMaker : Standard;
+    private static readonly Regex Source = new(@"%[sdifuxXgeEc][1-9]\d*|%[A-Za-z_][A-Za-z_0-9]*%|" + Common, RegexOptions.Compiled);
+    private static Regex Pattern(string engine) => engine switch
+    {
+        "rpgmaker" => RpgMaker,
+        "source" => Source,
+        _ => Standard
+    };
     public static List<string> Find(string text, string engine = "") =>
         Pattern(engine).Matches(text).Select(m => m.Value).Order(StringComparer.Ordinal).ToList();
 
@@ -158,6 +164,7 @@ public record ProviderOptions(string Provider, string Model, string ApiKey,
 
     internal HttpMessageHandler? Transport { get; init; }
     internal TimeSpan? TimeoutOverride { get; init; }
+    public int? ContextWindowTokens { get; init; }
 
     internal void ValidateCredential(Uri address)
     {
@@ -355,136 +362,126 @@ public sealed partial class ApiProvider : ITranslationProvider
     }
 
     internal static Dictionary<string, string> ReadTranslationsAndTermsPartial(string content, IEnumerable<string> ids,
-        out List<string> missingIds, out Dictionary<string, string> newTerms, IReadOnlySet<string>? allowBlankIds = null)
+        out List<string> missingIds, out Dictionary<string, string> newTerms, IReadOnlySet<string>? allowBlankIds = null) =>
+        ReadTranslationsCore(content, ids, allowBlankIds, allowPartial: true, out missingIds,
+            newTerms = new(StringComparer.OrdinalIgnoreCase));
+
+    private static readonly HashSet<string> TranslationKeys = new(StringComparer.OrdinalIgnoreCase)
     {
-        var idList = ids as IReadOnlyCollection<string> ?? ids.ToList();
-        var expectedSet = idList.ToHashSet(StringComparer.Ordinal);
-        newTerms = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        string effectiveContent = content;
-        try
+        "translation", "target", "value", "ar", "arabic", "text"
+    };
+
+    private static readonly HashSet<string> TermsKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "newTerms", "glossary", "terms"
+    };
+
+    private static string? ReadWireId(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString(),
+        JsonValueKind.Number => value.GetRawText(),
+        _ => null
+    };
+
+    private static JsonProperty[] IdFields(JsonElement value) => value.ValueKind == JsonValueKind.Object
+        ? value.EnumerateObject().Where(field => field.Name.Equals("id", StringComparison.OrdinalIgnoreCase)).ToArray()
+        : [];
+
+    private static void ReadTerms(JsonElement value, Dictionary<string, string> terms)
+    {
+        if (value.ValueKind != JsonValueKind.Object) return;
+        foreach (var group in value.EnumerateObject().GroupBy(term => term.Name.Trim(), StringComparer.OrdinalIgnoreCase))
         {
-            using var doc = JsonDocument.Parse(CleanJsonPayload(content), LenientJson);
-            var root = doc.RootElement;
-            // Unwrap outer single-key wrapper (e.g. {"data": {"translations": {...}, "newTerms": {...}}}) when not an expected ID
-            for (int depth = 0; depth < 2 && root.ValueKind == JsonValueKind.Object; depth++)
-            {
-                var props = root.EnumerateObject().ToArray();
-                if (props.Length == 1 && !expectedSet.Contains(props[0].Name) && WrapperKeys.Contains(props[0].Name)
-                    && props[0].Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
-                {
-                    root = props[0].Value;
-                    continue;
-                }
-                break;
-            }
-
-            if (root.ValueKind == JsonValueKind.Object)
-            {
-                bool rootHasDirectExpectedIds = root.EnumerateObject().Any(p => expectedSet.Contains(p.Name));
-                JsonElement? transNode = null;
-                foreach (var prop in root.EnumerateObject())
-                {
-                    if (expectedSet.Contains(prop.Name)) continue;
-
-                    if (!rootHasDirectExpectedIds && WrapperKeys.Contains(prop.Name)
-                        && prop.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
-                    {
-                        transNode ??= prop.Value;
-                    }
-                    else if ((prop.Name.Equals("newTerms", StringComparison.OrdinalIgnoreCase)
-                              || prop.Name.Equals("glossary", StringComparison.OrdinalIgnoreCase)
-                              || prop.Name.Equals("terms", StringComparison.OrdinalIgnoreCase))
-                             && prop.Value.ValueKind == JsonValueKind.Object)
-                    {
-                        foreach (var termProp in prop.Value.EnumerateObject())
-                        {
-                            if (termProp.Value.ValueKind != JsonValueKind.String) continue;
-                            string k = termProp.Name.Trim();
-                            string v = (termProp.Value.GetString() ?? "").Trim();
-                            if (k.Length >= 2 && k.Length <= 80 && v.Length >= 1 && v.Length <= 100
-                                && !k.Contains("__LOCARA_", StringComparison.Ordinal)
-                                && !v.Contains("__LOCARA_", StringComparison.Ordinal))
-                            {
-                                newTerms[k] = v;
-                            }
-                        }
-                    }
-                }
-                if (transNode.HasValue)
-                    effectiveContent = transNode.Value.GetRawText();
-                else if (rootHasDirectExpectedIds)
-                    effectiveContent = root.GetRawText();
-            }
+            if (group.Count() != 1 || group.First().Value.ValueKind != JsonValueKind.String) continue;
+            string key = group.Key;
+            string text = (group.First().Value.GetString() ?? "").Trim();
+            if (key.Length is >= 2 and <= 80 && text.Length is >= 1 and <= 100
+                && !key.Contains("__LOCARA_", StringComparison.Ordinal) && !text.Contains("__LOCARA_", StringComparison.Ordinal))
+                terms.TryAdd(key, text);
         }
-        catch (JsonException)
-        {
-            // Fall through to ReadTranslationsCore which emits the standard Arabic error
-        }
-
-        return ReadTranslationsCore(effectiveContent, idList, allowBlankIds, allowPartial: true, out missingIds);
     }
 
     private static Dictionary<string, string> ReadTranslationsCore(string content, IEnumerable<string> ids,
-        IReadOnlySet<string>? allowBlankIds, bool allowPartial, out List<string> missingIds)
+        IReadOnlySet<string>? allowBlankIds, bool allowPartial, out List<string> missingIds,
+        Dictionary<string, string>? terms = null)
     {
         const string invalid = "أعاد النموذج دفعة بصيغة غير صالحة. يلزم نص ترجمة واحد لكل معرّف مطلوب. لم تُحفظ نتائج هذه الدفعة.";
-        var remaining = ids.ToHashSet(StringComparer.Ordinal);
+        var expected = ids.ToHashSet(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var quarantined = new HashSet<string>(StringComparer.Ordinal);
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        static string? ExtractTextFromValue(JsonElement value)
+        void Quarantine(string? id)
+        {
+            if (!allowPartial) throw new InvalidDataException(invalid);
+            if (id == null || !expected.Contains(id)) return;
+            quarantined.Add(id);
+            result.Remove(id);
+        }
+
+        string? ReadTarget(JsonElement value, string? id)
         {
             if (value.ValueKind == JsonValueKind.String) return value.GetString();
             if (value.ValueKind != JsonValueKind.Object) return null;
-            foreach (string key in new[] { "translation", "target", "value", "ar", "arabic", "text" })
+            var identifiers = IdFields(value);
+            if (identifiers.Length > 0 && (identifiers.Length != 1 || ReadWireId(identifiers[0].Value) != id))
             {
-                foreach (var prop in value.EnumerateObject())
-                {
-                    if (prop.Name.Equals(key, StringComparison.OrdinalIgnoreCase) && prop.Value.ValueKind == JsonValueKind.String)
-                        return prop.Value.GetString();
-                }
+                Quarantine(id);
+                foreach (var identifier in identifiers) Quarantine(ReadWireId(identifier.Value));
+                return null;
             }
-            return null;
+            var targets = value.EnumerateObject().Where(field => TranslationKeys.Contains(field.Name)).ToArray();
+            if (targets.Length != 1) return null;
+            return targets[0].Value.ValueKind == JsonValueKind.String ? targets[0].Value.GetString() : null;
         }
-
-        static string? ReadIdElement(JsonElement el) => el.ValueKind switch
-        {
-            JsonValueKind.String => el.GetString(),
-            JsonValueKind.Number => el.GetRawText(),
-            _ => null
-        };
 
         void Add(string? id, JsonElement value)
         {
-            if (id == null)
+            // Validate nested identifiers even for a foreign key, since they may conflict with a requested row.
+            string? text = ReadTarget(value, id);
+            if (id == null || !expected.Contains(id))
             {
                 if (!allowPartial) throw new InvalidDataException(invalid);
                 return;
             }
-            if (!remaining.Contains(id))
+            if (!seen.Add(id) || text == null || (string.IsNullOrWhiteSpace(text) && allowBlankIds?.Contains(id) != true))
             {
-                if (result.ContainsKey(id) || !allowPartial)
-                    throw new InvalidDataException(invalid);
-                return; // Ignore extra commentary/unexpected key in partial salvage mode
-            }
-            string? text = ExtractTextFromValue(value);
-            if (text == null)
-            {
-                if (!allowPartial) throw new InvalidDataException(invalid);
+                Quarantine(id);
                 return;
             }
-            if (string.IsNullOrWhiteSpace(text) && allowBlankIds?.Contains(id) != true)
-            {
-                if (!allowPartial) throw new InvalidDataException(invalid);
-                return;
-            }
-            remaining.Remove(id);
-            result.Add(id, text);
+            if (!quarantined.Contains(id)) result.Add(id, text);
         }
 
         try
         {
-            using var document = JsonDocument.Parse(CleanJsonPayload(content), LenientJson);
-            var payload = UnwrapSingleContainer(document.RootElement);
+            using var document = JsonDocument.Parse(CleanJsonPayload(content, requireSingleResponse: true), LenientJson);
+            var payload = document.RootElement;
+            for (int depth = 0; depth < 3 && payload.ValueKind == JsonValueKind.Object; depth++)
+            {
+                var fields = payload.EnumerateObject().ToArray();
+                var wrappers = fields.Where(field => !expected.Contains(field.Name) && WrapperKeys.Contains(field.Name)
+                    && field.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array).ToArray();
+                bool hasDirectIds = fields.Any(field => expected.Contains(field.Name));
+                if (hasDirectIds)
+                {
+                    // A plain metadata object called "data" does not compete with the translation map.
+                    if (wrappers.Any(field => !field.Name.Equals("data", StringComparison.OrdinalIgnoreCase)
+                        || field.Value.ValueKind == JsonValueKind.Array
+                        || field.Value.EnumerateObject().Any(item => expected.Contains(item.Name) || WrapperKeys.Contains(item.Name))))
+                        throw new InvalidDataException(invalid);
+                }
+                else if (wrappers.Length > 1)
+                    throw new InvalidDataException(invalid);
+
+                if (terms != null)
+                {
+                    var glossaries = fields.Where(field => !expected.Contains(field.Name) && TermsKeys.Contains(field.Name)).ToArray();
+                    if (glossaries.Length == 1) ReadTerms(glossaries[0].Value, terms);
+                }
+                if (hasDirectIds || wrappers.Length == 0) break;
+                if (!allowPartial && fields.Length != 1) throw new InvalidDataException(invalid);
+                payload = wrappers[0].Value;
+            }
 
             if (payload.ValueKind == JsonValueKind.Object)
             {
@@ -499,38 +496,31 @@ public sealed partial class ApiProvider : ITranslationProvider
                         if (!allowPartial) throw new InvalidDataException(invalid);
                         continue;
                     }
-                    var fields = entry.EnumerateObject().ToArray();
-                    var identifiers = fields.Where(field => field.Name.Equals("id", StringComparison.OrdinalIgnoreCase)).ToArray();
+                    var identifiers = IdFields(entry);
                     if (identifiers.Length != 1)
                     {
                         if (!allowPartial) throw new InvalidDataException(invalid);
+                        foreach (var identifier in identifiers) Quarantine(ReadWireId(identifier.Value));
                         continue;
                     }
-                    string? entryId = ReadIdElement(identifiers[0].Value);
-                    JsonProperty? targetProp = fields.Cast<JsonProperty?>().FirstOrDefault(f =>
-                        f!.Value.Name.Equals("translation", StringComparison.OrdinalIgnoreCase)
-                        || f.Value.Name.Equals("target", StringComparison.OrdinalIgnoreCase)
-                        || f.Value.Name.Equals("value", StringComparison.OrdinalIgnoreCase)
-                        || f.Value.Name.Equals("ar", StringComparison.OrdinalIgnoreCase)
-                        || f.Value.Name.Equals("arabic", StringComparison.OrdinalIgnoreCase));
-                    targetProp ??= fields.Cast<JsonProperty?>().FirstOrDefault(f =>
-                        f!.Value.Name.Equals("text", StringComparison.OrdinalIgnoreCase));
-                    if (entryId == null || targetProp == null)
+                    string? entryId = ReadWireId(identifiers[0].Value);
+                    var targets = entry.EnumerateObject().Where(field => TranslationKeys.Contains(field.Name)).ToArray();
+                    if (targets.Length != 1)
                     {
-                        if (!allowPartial) throw new InvalidDataException(invalid);
+                        Quarantine(entryId);
                         continue;
                     }
-                    Add(entryId, targetProp.Value.Value);
+                    Add(entryId, targets[0].Value);
                 }
             }
             else throw new InvalidDataException(invalid);
         }
         catch (JsonException) { throw new InvalidDataException(invalid); }
 
-        missingIds = remaining.ToList();
-        if (!allowPartial && remaining.Count > 0)
-            throw new InvalidDataException($"{invalid} (المفقود: {remaining.Count})");
-        if (allowPartial && result.Count == 0 && remaining.Count > 0)
+        missingIds = expected.Where(id => !result.ContainsKey(id)).ToList();
+        if (!allowPartial && missingIds.Count > 0)
+            throw new InvalidDataException($"{invalid} (المفقود: {missingIds.Count})");
+        if (allowPartial && result.Count == 0 && missingIds.Count > 0)
             throw new InvalidDataException(invalid);
         return result;
     }
@@ -723,15 +713,31 @@ public sealed partial class ApiProvider : ITranslationProvider
         return new();
     }
 
-    internal static string CleanJsonPayload(string text)
+    internal static string CleanJsonPayload(string text, bool requireSingleResponse = false)
     {
         if (string.IsNullOrWhiteSpace(text)) return "";
+        // A valid object may contain literal fences or reasoning tags in a translation.
+        if (requireSingleResponse && TryNormalizeJsonCandidate(text.Trim(), out string complete))
+            return complete;
+
         // Strip <think>...</think> reasoning blocks emitted by reasoning models (DeepSeek-R1, Qwen, local OpenAI servers)
-        string stripped = Regex.Replace(text, @"<think\b[^>]*>[\s\S]*?</think>", "", RegexOptions.IgnoreCase).Trim();
+        string reasoning = requireSingleResponse
+            ? @"\A(?:\s*<think\b[^>]*>[\s\S]*?</think>)+"
+            : @"<think\b[^>]*>[\s\S]*?</think>";
+        string stripped = Regex.Replace(text, reasoning, "", RegexOptions.IgnoreCase).Trim();
         if (stripped.Length == 0) stripped = text.Trim();
 
         // Check fenced ```json ... ``` blocks anywhere inside prose (prefer last valid block)
         var fenceMatches = Regex.Matches(stripped, @"```(?:json)?\s*([\s\S]*?)\s*```", RegexOptions.IgnoreCase);
+        if (requireSingleResponse && fenceMatches.Count > 0)
+        {
+            if (fenceMatches.Count != 1) return stripped;
+            var fence = fenceMatches[0];
+            // Accept prose around one fenced response. Other JSON outside the fence is ambiguous.
+            if (HasJsonDelimiters(stripped.AsSpan(0, fence.Index)) ||
+                HasJsonDelimiters(stripped.AsSpan(fence.Index + fence.Length)))
+                return stripped;
+        }
         for (int i = fenceMatches.Count - 1; i >= 0; i--)
         {
             string fenced = fenceMatches[i].Groups[1].Value.Trim();
@@ -760,11 +766,16 @@ public sealed partial class ApiProvider : ITranslationProvider
         if (end > start)
         {
             string candidate = trimmed[start..(end + 1)];
+            if (requireSingleResponse && (HasJsonDelimiters(trimmed.AsSpan(0, start)) ||
+                HasJsonDelimiters(trimmed.AsSpan(end + 1))))
+                return trimmed;
             if (TryNormalizeJsonCandidate(candidate, out string normalized))
                 return normalized;
             if (TryMergeConcatenatedObjects(candidate, out string merged))
                 return merged;
         }
+
+        if (requireSingleResponse) return trimmed;
 
         int depth = 0;
         bool inString = false;
@@ -790,6 +801,8 @@ public sealed partial class ApiProvider : ITranslationProvider
         }
         return trimmed;
     }
+
+    private static bool HasJsonDelimiters(ReadOnlySpan<char> text) => text.ContainsAny("{}[]");
 
     private static bool TryNormalizeJsonCandidate(string candidate, out string normalized)
     {
@@ -1062,7 +1075,7 @@ public sealed partial class ApiProvider : ITranslationProvider
             "anthropic" => ExtractAnthropicText(response),
             _ => ExtractOpenAiText(response)
         };
-        return CleanJsonPayload(text ?? throw new InvalidDataException("استجابة المزوّد فارغة."));
+        return CleanJsonPayload(text ?? throw new InvalidDataException("استجابة المزوّد فارغة."), requireSingleResponse: true);
     }
 
     internal static TimeSpan? ParseRetryAfter(System.Net.Http.Headers.RetryConditionHeaderValue? header, DateTimeOffset now)
@@ -1350,15 +1363,12 @@ public sealed class TranslationRunner(ProjectStore store)
             }
             Dictionary<string,string> translated;
             try { translated = await provider.Translate(batch, store.Glossary(), cancellation); }
-            catch (Exception error) when (!cancellation.IsCancellationRequested && CanRetry(error) && failures < 2)
+            catch (Exception error) when (!cancellation.IsCancellationRequested && failures < ProviderRetry.MaxRetries(error))
             {
                 failures++;
                 RecoverAttempts();
                 progress?.Report(new(done, total, "إعادة محاولة الدفعة", sessionTokens));
-                var delay = TimeSpan.FromSeconds(failures);
-                if (error is ProviderHttpException { RetryAfter: { } retryAfter } && retryAfter > delay)
-                    delay = retryAfter;
-                await Task.Delay(delay, cancellation);
+                await Task.Delay(ProviderRetry.Delay(error, failures), cancellation);
                 continue;
             }
             TokenUsage batchTokens = new();

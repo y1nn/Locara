@@ -13,7 +13,7 @@ namespace Locara.UnityRtlFix
     {
         public const string PluginGuid = "com.locara.unity.rtlfix";
         public const string PluginName = "Locara Unity Classic RTL Fix";
-        public const string PluginVersion = "1.9.0";
+        public const string PluginVersion = "2.0.0";
 
         private const int MaxCacheEntries = 2048;
         private static readonly object CacheLock = new object();

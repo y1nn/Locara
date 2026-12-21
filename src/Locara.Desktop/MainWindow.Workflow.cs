@@ -76,8 +76,8 @@ public partial class MainWindow
         // Never conceal a previously narrowed scope or a nonstandard strategy.
         CategoryControls.Visibility = simpleMode && ReadSelectedContentCategories() == ContentCategory.All
             ? Visibility.Collapsed : Visibility.Visible;
-        MethodControls.Visibility = simpleMode && TranslationMode.SelectedIndex == 0 && SpeedMode.SelectedIndex == 0
-            ? Visibility.Collapsed : Visibility.Visible;
+        MethodControls.Visibility = Visibility.Visible;
+        SpeedMode.IsEnabled = TranslationMode.SelectedValue as string != "review-drafts";
     }
 
     private (string Path, string Provider, string Model, string? Url, TeamSettings Settings, double Seconds)? sampleTiming;
@@ -246,6 +246,8 @@ public partial class MainWindow
         Add(ReviewReason.DifferentSources, "ترجمة واحدة لنصوص مختلفة", "Same translation for different sources");
         Add(ReviewReason.Context, "ترجمات مختلفة للأصل نفسه، راجع السياق", "Different translations for the same source. Check context");
         Add(ReviewReason.AddedDetails, "قد توجد تفاصيل مضافة", "Possible added details");
+        Add(ReviewReason.DialogueStructure, "خلل في بنية الحوار", "Dialogue structure");
+        Add(ReviewReason.DialogueMeaning, "تحقّق من الحوار في سياقه", "Check dialogue in context");
         ReviewReasonText.Text = L("آخر فحص · ", "Last check · ") + string.Join(" · ", labels);
         ReviewReasonText.Visibility = Visibility.Visible;
     }
@@ -255,7 +257,7 @@ public partial class MainWindow
     private void UpdateDeliveryGuide()
     {
         if (DirectInstallButton == null || DeliveryHint == null) return;
-        bool recovery = deliveryHealth is InPlaceInstallHealth.RecoveryRequired or InPlaceInstallHealth.DifferentDestination;
+        bool recovery = DeliveryGuide.NeedsRecovery(deliveryHealth);
         RetryInspection.Content = L("إعادة فحص التثبيت", "Recheck installation");
         RetryInspection.Visibility = recovery ? Visibility.Visible : Visibility.Collapsed;
         PreviewDelivery.Visibility = recovery ? Visibility.Collapsed : Visibility.Visible;

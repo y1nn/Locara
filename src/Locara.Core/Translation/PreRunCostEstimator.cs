@@ -184,7 +184,8 @@ public static class PreRunCostEstimator
         }
 
         var batches = TeamBatchPlanner.Partition(remainingUnits, primaryOptions, teamSettings)
-            .Select(chunk => new BatchStat(chunk.Section, chunk.Rows.Count, chunk.SourceChars)).ToList();
+            .Select(chunk => new BatchStat(chunk.Section, chunk.Rows.Count, chunk.SourceChars,
+                TeamBatchPlanner.UsesCategoryModels(teamSettings) ? chunk.Rows : null)).ToList();
         int batchCount = batches.Count;
         int sectionCount = batches.Select(b => b.Section).Distinct(StringComparer.Ordinal).Count();
         int effectiveWorkers = TeamBatchPlanner.ResolveWorkers(teamSettings.Workers,
@@ -243,7 +244,8 @@ public static class PreRunCostEstimator
             bool trAllLocal = true;
             bool trAllPriced = true;
 
-            var byRoute = GroupBatchesByWorkerRoute(batches, trRoutes);
+            var byRoute = GroupBatchesByWorkerRoute(batches, trRoutes, teamSettings, engine);
+            int translationCalls = byRoute.Sum(group => group.Batches.Count);
             foreach (var group in byRoute)
             {
                 int calls = group.Batches.Count;
@@ -276,7 +278,7 @@ public static class PreRunCostEstimator
                 if (!part.HasPrice) TrackUnknown(group.Route.Model);
             }
 
-            var primaryTr = trRoutes[0];
+            var primaryTr = byRoute[0].Route;
             string trModelDisplay = byRoute.Count > 1 ? $"{primaryTr.Model} (+{byRoute.Count - 1})" : primaryTr.Model;
             roles.Add(new PreRunRoleEstimate(
                 Role: "translator",
@@ -285,8 +287,8 @@ public static class PreRunCostEstimator
                 Model: trModelDisplay,
                 IsLocalFree: trAllLocal && trAnyLocal,
                 HasPrice: trAllPriced,
-                MinCalls: batchCount,
-                MaxCalls: batchCount,
+                MinCalls: translationCalls,
+                MaxCalls: translationCalls,
                 MinInputTokens: trInTotal,
                 MaxInputTokens: trInTotal,
                 MinOutputTokens: trOutTotal,
@@ -437,7 +439,7 @@ public static class PreRunCostEstimator
     internal static long EstimateArabicTokens(int chars) =>
         chars <= 0 ? 0 : (long)Math.Ceiling(chars / 2.5);
 
-    private sealed record BatchStat(string Section, int RowCount, int SourceChars);
+    private sealed record BatchStat(string Section, int RowCount, int SourceChars, List<Unit>? Rows = null);
 
     private static (double LowRatio, double HighRatio) ComputeSmartReviewRatios(List<Unit> units, string engine)
     {
@@ -475,33 +477,31 @@ public static class PreRunCostEstimator
     private static List<((string Provider, string Model, ProviderOptions Options) Route, int WorkerCount, List<BatchStat> Batches)>
         GroupBatchesByWorkerRoute(
             List<BatchStat> batches,
-            List<(string Provider, string Model, ProviderOptions Options)> workerRoutes)
+            List<(string Provider, string Model, ProviderOptions Options)> workerRoutes,
+            TeamSettings? translationSettings = null, string engine = "")
     {
-        int workers = Math.Max(1, workerRoutes.Count);
-        var workerBuckets = new List<BatchStat>[workers];
-        for (int i = 0; i < workers; i++)
-            workerBuckets[i] = [];
-
+        // A mixed batch uses one translator call per distinct model but still one review.
+        var calls = new List<(int Worker, (string Provider, string Model, ProviderOptions Options) Route, BatchStat Batch)>();
         for (int i = 0; i < batches.Count; i++)
-            workerBuckets[i % workers].Add(batches[i]);
-
-        var grouped = new Dictionary<string, ((string Provider, string Model, ProviderOptions Options) Route, int WorkerCount, List<BatchStat> Batches)>(StringComparer.Ordinal);
-        for (int i = 0; i < workers; i++)
         {
-            var route = workerRoutes[i];
-            string key = $"{route.Provider.ToLowerInvariant()}\n{route.Options.BaseUrl ?? ""}\n{route.Model}";
-            if (!grouped.TryGetValue(key, out var existing))
+            int worker = i % workerRoutes.Count;
+            var route = workerRoutes[worker];
+            var batch = batches[i];
+            if (translationSettings == null || batch.Rows == null)
             {
-                grouped[key] = (route, 1, [.. workerBuckets[i]]);
+                calls.Add((worker, route, batch));
+                continue;
             }
-            else
-            {
-                existing.Batches.AddRange(workerBuckets[i]);
-                grouped[key] = (existing.Route, existing.WorkerCount + 1, existing.Batches);
-            }
+
+            foreach (var group in batch.Rows.GroupBy(row => TeamBatchPlanner.TranslationModel(translationSettings,
+                route.Model, engine, row.Path, row.Locator, row.Context, row.Source), StringComparer.Ordinal))
+                calls.Add((worker, (route.Provider, group.Key, route.Options),
+                    new BatchStat(batch.Section, group.Count(), group.Sum(row => row.Source.Length))));
         }
 
-        return grouped.Values.ToList();
+        return calls.GroupBy(call => (call.Route.Provider, call.Route.Options.BaseUrl, call.Route.Model))
+            .Select(group => (group.First().Route, group.Select(call => call.Worker).Distinct().Count(),
+                group.Select(call => call.Batch).ToList())).ToList();
     }
 
     private static PreRunRoleEstimate BuildRoleEstimate(

@@ -6,7 +6,8 @@ namespace Locara.Core;
 public enum ReviewReason
 {
     None = 0, Format = 1, Untranslated = 2, Glossary = 4, Length = 8, Reviewer = 16,
-    DifferentSources = 32, Context = 64, AddedDetails = 128
+    DifferentSources = 32, Context = 64, AddedDetails = 128,
+    DialogueStructure = 256, DialogueMeaning = 512
 }
 
 /// <summary>Advisory triage. The existing QA gate remains authoritative for build eligibility.</summary>
@@ -81,6 +82,11 @@ public sealed partial record WorkflowReview(PreBuildQaReport Quality, IReadOnlyD
             var sourceGroup = reasons.GetValueOrDefault(bySource[row.Source.Trim()].Id);
             if ((targetGroup & ReviewReason.DifferentSources) != 0) Flag(row.Id, ReviewReason.DifferentSources);
             if ((sourceGroup & ReviewReason.Context) != 0) Flag(row.Id, ReviewReason.Context);
+        }
+        foreach (var item in DialogueQuality.Examine(units, project.Glossary(), settings.ScannedEngine, cancellation))
+        {
+            if (item.HasStructuralIssue) Flag(item.Unit.Id, ReviewReason.DialogueStructure);
+            if (item.Issues.Any(issue => !issue.BlocksReview)) Flag(item.Unit.Id, ReviewReason.DialogueMeaning);
         }
         return new(qa, reasons);
     }

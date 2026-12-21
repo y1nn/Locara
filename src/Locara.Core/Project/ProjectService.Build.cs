@@ -2,11 +2,28 @@ using System.Text.Json;
 
 namespace Locara.Core;
 
+public enum DraftPreviewStage { Preparing, Building, Validating }
+
 public sealed partial class ProjectService
 {
     public BuildResult Build(string destination, bool final = false, string? password = null, CancellationToken cancellation = default,
         PackagePreview? reviewed = null, bool? overlayOnly = null) =>
         BuildSnapshot(destination, final, password, cancellation, reviewed, overlayOnly);
+
+    // Explicit, repeatable output operation. A failed preview cannot roll back a translation.
+    public BuildResult? BuildDraftPreview(string? password, CancellationToken cancellation,
+        IProgress<DraftPreviewStage>? progress = null)
+    {
+        progress?.Report(DraftPreviewStage.Preparing);
+        var preview = Preview(password: password, cancellation: cancellation);
+        if (preview.ChangedFiles.Count == 0) return null;
+        cancellation.ThrowIfCancellationRequested();
+        progress?.Report(DraftPreviewStage.Building);
+        string destination = Path.Combine(store.DirectoryPath, "outputs", "team-" + Guid.NewGuid().ToString("N"));
+        var result = BuildSnapshot(destination, false, password, cancellation, preview, overlayOnly: true, progress: progress);
+        store.LastOutput = result.Directory;
+        return result;
+    }
 
     public PackagePreview Preview(bool final = false, string? password = null, CancellationToken cancellation = default)
     {
@@ -62,7 +79,7 @@ public sealed partial class ProjectService
             var activeUnitFilePaths = store.Query(
                 "SELECT DISTINCT path FROM units WHERE active=1",
                 row => row.GetString(0)).ToHashSet(StringComparer.Ordinal);
-            const string eligible = "target<>'' AND warning='' AND (status='approved' OR ($preview=1 AND status='translated'))";
+            const string eligible = BuildEligibility;
             var units = store.Query($"""
                 SELECT id,path,locator,source,target,context,status,warning,revision,imported FROM units
                 WHERE active=1 AND {eligible}
@@ -263,7 +280,8 @@ public sealed partial class ProjectService
     }
 
     private BuildResult BuildSnapshot(string destination, bool final, string? password, CancellationToken cancellation,
-        PackagePreview? reviewed, bool? overlayOnly = null, string? playerLocale = null, DiagnosticSelection? test = null)
+        PackagePreview? reviewed, bool? overlayOnly = null, string? playerLocale = null, DiagnosticSelection? test = null,
+        IProgress<DraftPreviewStage>? progress = null)
     {
         destination = Path.GetFullPath(destination);
         var (source, db) = CaptureBuildState(final, cancellation);
@@ -353,6 +371,7 @@ public sealed partial class ProjectService
             string target = Path.Combine(staging, payload, source.IsArchive ? source.OutputPath : "");
             Directory.CreateDirectory(source.IsArchive ? Path.GetDirectoryName(target)! : target);
             source.Adapter.WriteIndexed(target, output, password, cancellation, index);
+            progress?.Report(DraftPreviewStage.Validating);
             List<object> manifestFiles = [];
             using (var readBack = source.Adapter.Index(target, password, cancellation))
             {
@@ -403,6 +422,7 @@ public sealed partial class ProjectService
                 mode = test != null ? "diagnostic" : final ? "final" : "preview",
                 container = plan.Preview.Package,
                 translations = translated,
+                verification = test == null ? CreateOutputEvidence(db, plan, final, staging, cancellation) : null,
                 files = manifestFiles,
                 display = UnrealManifestDisplay(unrealDisplay, new
                 {

@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.0.0 (unreleased)
+
+- Add a nine-step guided workflow (`Project guide`) with live project counts, core final-output freshness checks (`HasCurrentFinalOutput`), recovery precedence (`ModifiedExternally`, `RecoveryRequired`, `DifferentDestination`) without auto-restore, and visible `Fast` / `Balanced` / `Professional` speed presets (`SpeedMode`).
+- Add optional per-role model routing (`UiModel`, `DialogueModel`, `RecoveryModel`, alongside discovery and review) with effective specialist model resolution on consented 503 failover, sanitized transfer logging, shared failed-route lane isolation, and upfront request and lower-bound character preflight in sample previews.
+- Add paginated Arabic inspection and repair history with logical/pre-shaped display diagnostics, glyph coverage checks, explicit single-draft spacing/question-mark proposals (never auto-approved), and fingerprint-guarded selective undo.
+- Add loose Source KeyValues 1 (`resource/*_<locale>.txt` with `gameinfo.txt`) and Creation Engine UTF-8 string table (`.strings`, `.dlstrings`, `.ilstrings` with `.esm/.esp/.esl`) support with independent output verification checks.
+- Add read-only project evidence capture and non-overwriting UTF-8 text report export (`FileMode.CreateNew`), user-attributed manual appearance observations for valid current outputs when ID mapping is unavailable, and versioned (`OutputEvidence` v2) deterministic build-settings digest tracking with legacy v1 compatibility.
+
+## 1.10.0
+
+- Inspect package candidates and drill down to resources, languages, tables and keys. Compare a quick inventory with a deeper read without changing the saved selection.
+- Review dialogue structure and possible meaning changes side by side. Preview and selectively save spacing repairs as drafts, dismiss them or undo a save in the open review.
+- Add source-specific speaker, relationship, style, place, terminology and event notes. Sharing matching notes with team and sample providers is opt-in.
+- Measure a local model using synthetic requests. Compare latency, throughput, failures and stability before choosing workers and batch size.
+- Verify new output against a saved build and current translations. Check installation, recovery and restoration independently of file read-back and runtime appearance.
+
+## 1.9.1 (unreleased)
+
+- Show saved, unresolved, skipped, unavailable, flagged and approved lines for the saved session. Compare its categories with the current selection before resuming.
+- Retry only eligible missing lines after an incomplete run. Keep saved work and manual edits, split difficult batches within the request budget and ask before resending interrupted requests with unknown delivery.
+- Distinguish model capacity, context limits, rate limits and connection failures. Show worker adjustments and localized recovery guidance.
+- Build a draft preview on demand. A failed preview can be retried without running translation again.
+
 ## 1.9.0
 
 - Reject player language choices with identical file changes. Explain missing or corrupt packages and keep verified restoration available. Label installer controls for assistive technology.

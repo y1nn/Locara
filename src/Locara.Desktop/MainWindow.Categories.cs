@@ -105,7 +105,7 @@ public partial class MainWindow
             CategoryScopeSummaryText.Text = summary;
         UpdateScopeDisclosure();
         if (ScopeSummary != null)
-            ScopeSummary.Text = summary;
+            ScopeSummary.Text = L("نطاق جلسة جديدة · ", "New session scope · ") + summary;
     }
 
     private void TranslationModeChanged(object sender, SelectionChangedEventArgs e)

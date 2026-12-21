@@ -36,7 +36,12 @@ public sealed record DisplayGroups
     }
 
     internal string? Digest => Fonts.Count + Slots.Count + Text.Count == 0 ? null
-        : Identity.Hash(JsonSerializer.SerializeToUtf8Bytes(this));
+        : Identity.Hash(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            fonts = Fonts.OrderBy(kv => (int)kv.Key).Select(kv => new { key = kv.Key, value = kv.Value }),
+            text = Text.OrderBy(kv => (int)kv.Key).Select(kv => new { key = kv.Key, value = kv.Value }),
+            slots = Slots.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => new { key = kv.Key, value = kv.Value })
+        }));
 
     public static DisplayGroup ClassifyFont(string path)
     {
