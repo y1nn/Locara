@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.10.0 (unreleased)
+
+- Inspect package candidates and drill down to resources, languages, tables and keys. Compare a quick inventory with a deeper read without changing the saved selection.
+- Review dialogue structure and possible meaning changes side by side. Preview and selectively save spacing repairs as drafts, dismiss them or undo a save in the open review.
+- Add source-specific speaker, relationship, style, place, terminology and event notes. Sharing matching notes with team and sample providers is opt-in.
+- Measure a local model using synthetic requests. Compare latency, throughput, failures and stability before choosing workers and batch size.
+- Verify new output against a saved build and current translations. Check installation, recovery and restoration independently of file read-back and runtime appearance.
+
 ## 1.9.1 (unreleased)
 
 - Show saved, unresolved, skipped, unavailable, flagged and approved lines for the saved session. Compare its categories with the current selection before resuming.

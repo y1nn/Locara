@@ -590,12 +590,10 @@ public sealed partial class TranslationTeam(ProjectStore store)
                     Model: supRoute.Model, Profile: supRoute.ProfileName)));
         }
 
-        var coreTerms = plan.Glossary.Concat(lore).DistinctBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
-            .Take(120).ToDictionary(p => p.Key, p => p.Value);
+        // Keep the shared world brief stable. Select terms and reference notes per request.
         string promptSuffix = "\n" + ProjectSettings.DescribePlayerAddressRule(project.PlayerAddress)
             + "\nتجنّب الصياغات المترجمة حرفياً مثل «تم + المصدر» و«يقوم بـ + المصدر»، واكتب أزرار القوائم بصيغة المصدر مثل «حفظ / خروج»، والتزم بعلامات الترقيم العربية «، ؟ ؛».";
         if (worldBrief.Length > 0) promptSuffix += "\nبطاقة عالم اللعبة والشخصيات\n" + worldBrief;
-        if (coreTerms.Count > 0) promptSuffix += "\nمعجم المشروع\n" + JsonSerializer.Serialize(coreTerms, PayloadJson);
 
         // Build contiguous scene lanes so each Translator Bot processes consecutive batches of a scene in order.
         var preferredWorkers = assignments.Count > 0

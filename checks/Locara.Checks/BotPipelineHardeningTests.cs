@@ -322,8 +322,9 @@ public sealed class BotPipelineHardeningTests
         await team.Run(plan, Options, null, send: (req, token) =>
         {
             prompts.Add(req.Instructions);
-            Assert.Contains("Crimson Citadel", req.Instructions);
-            Assert.Contains("Iron Warden", req.Instructions);
+            // Unrelated manual and scout terms belong in neither the static prefix nor the matched payload.
+            Assert.DoesNotContain("Crimson Citadel", req.Instructions + req.Data);
+            Assert.DoesNotContain("Iron Warden", req.Instructions + req.Data);
             Assert.DoesNotContain("Aether Core", req.Instructions);
             using var json = JsonDocument.Parse(req.Data);
             var root = json.RootElement;

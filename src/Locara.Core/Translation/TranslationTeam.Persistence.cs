@@ -276,11 +276,17 @@ public sealed partial class TranslationTeam
             "UPDATE team_runs SET supervisor_inflight=1, supervisor_error='' WHERE id=$id", ("$id", plan.Id))) == true;
 
     private static bool? ReserveBatch(ProjectStore worker, TeamPlan plan, ProviderOptions options, TeamRequest request,
-        TeamBatch batch, TeamRow[] rows, Work reserved, RunTelemetry telemetry) =>
+        TeamBatch batch, TeamRow[] rows, Work reserved, RunTelemetry telemetry, WorldMemory references) =>
         Reserve(worker, plan, options, request, telemetry,
             () => WriteWork(worker, plan.Id, batch, reserved, syncNotes: false),
             () =>
             {
+                // Revocation or replacement while queued invalidates the payload before reserving any budget.
+                if (references.IncludeInRequests)
+                {
+                    var latest = WorldMemory.Load(worker, plan.Scope);
+                    if (!latest.IncludeInRequests || !latest.Facts.SequenceEqual(references.Facts)) return false;
+                }
                 var current = worker.UnitsByExactIds(rows.Select(row => row.Id).ToArray()).ToDictionary(unit => unit.Id);
                 return rows.All(row => Unchanged(current.GetValueOrDefault(row.Id), row,
                     plan.Settings.ReviewDrafts, plan.Settings.IncludeApproved));

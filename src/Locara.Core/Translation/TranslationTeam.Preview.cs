@@ -116,7 +116,7 @@ public sealed partial class TranslationTeam
 
         if (textRows.Length > 0)
         {
-            var translation = BuildBatchRequest(plan, batch, new Work(), textRows, 1, translate: true,
+            var translation = BuildBatchRequest(WorldMemory.Load(store, plan.Scope), plan, batch, new Work(), textRows, 1, translate: true,
                 "", promptSuffix, session, null, glossary, send != null, options, profileMap);
             var response = await SendPreviewRequestAsync(plan, translation.Route, translation.Request, send, 0.2, cancellation);
             tokens += response.Tokens;
@@ -137,7 +137,7 @@ public sealed partial class TranslationTeam
         var verdicts = new Dictionary<string, Review>();
         if (reviewRows.Length > 0)
         {
-            var review = BuildBatchRequest(plan, batch, work, reviewRows, 1, translate: false,
+            var review = BuildBatchRequest(WorldMemory.Load(store, plan.Scope), plan, batch, work, reviewRows, 1, translate: false,
                 "", promptSuffix, session, null, glossary, send != null, options, profileMap);
             var response = await SendPreviewRequestAsync(plan, review.Route, review.Request, send, 0.1, cancellation);
             tokens += response.Tokens;

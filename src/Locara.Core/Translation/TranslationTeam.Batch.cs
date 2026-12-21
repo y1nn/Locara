@@ -77,8 +77,11 @@ public sealed partial class TranslationTeam
             if (telemetry.BudgetStopped || (drainAfterCurrentBatch.IsCancellationRequested && recovery.Requests > 0)) return false;
             if (recovery.Width > 0 && rows.Length > recovery.Width) rows = rows[..recovery.Width];
 
-            var pending = BuildBatchRequest(plan, batch, work, rows, routeWorker, translate, guidance, promptSuffix,
-                laneSession, upcomingLines, liveGlossary, customSender, options, profiles);
+            var references = WorldMemory.Load(worker, plan.Scope);
+            int remaining = references.IncludeInRequests
+                ? options.MaxCharacters - ReadUsage(worker, plan.Id).Characters : options.MaxCharacters;
+            var pending = BuildBatchRequest(references, plan, batch, work, rows, routeWorker, translate, guidance, promptSuffix,
+                laneSession, upcomingLines, liveGlossary, customSender, options, profiles, remaining);
             var request = pending.Request;
             var route = pending.Route;
             lastRoute = route;
@@ -104,7 +107,7 @@ public sealed partial class TranslationTeam
             await cooldowns.WaitIfNeededAsync(routeKey, cancellation);
             if (telemetry.BudgetStopped) return false;
             var reserved = work with { InFlight = true, Error = "", Recovery = recovery with { Requests = recovery.Requests + 1 } };
-            var accepted = ReserveBatch(worker, plan, options, request, batch, rows, reserved, telemetry);
+            var accepted = ReserveBatch(worker, plan, options, request, batch, rows, reserved, telemetry, references);
             if (accepted == null) continue; // An edit raced the cooldown. Rebuild before sending.
             if (!accepted.Value) return false;
             work = reserved;
@@ -337,10 +340,10 @@ public sealed partial class TranslationTeam
                 SampleSource: sampleSrc, SampleTarget: sampleTgt)));
     }
 
-    private static BatchRequest BuildBatchRequest(TeamPlan plan, TeamBatch batch, Work work, TeamRow[] rows,
+    private static BatchRequest BuildBatchRequest(WorldMemory references, TeamPlan plan, TeamBatch batch, Work work, TeamRow[] rows,
         int workerId, bool translate, string guidance, string promptSuffix, SceneSessionState laneSession,
         IReadOnlyList<string>? upcomingLines, LiveGlossary liveGlossary, bool customSender, ProviderOptions options,
-        IReadOnlyDictionary<string, ProviderOptions>? profiles)
+        IReadOnlyDictionary<string, ProviderOptions>? profiles, int? remainingCharacters = null)
     {
         var masked = rows.ToDictionary(row => row.Id, row => Tokens.Mask(row.Source, plan.Engine));
         bool compactIds = batch.Rows.Any(row => row.Id.Length > 16);
@@ -373,9 +376,14 @@ public sealed partial class TranslationTeam
         var matchedGlossary = liveGlossary.MatchForTexts(
             rows.Select(r => r.Source).Concat(priorContext.Select(p => p.Source)));
 
-        var data = new
+        string roleKey = translate ? "translator" : "reviewer";
+        var route = ResolveRoute(plan.Settings, options, profiles, workerId, roleKey);
+        int noteBudget = route.Options.ContextWindowTokens is > 0 and int tokens ? Math.Min(tokens / 3, 2048) : 2048;
+        var facts = references.Relevant(rows, noteBudget, PayloadJson);
+        object Data(WorldFact[]? references) => new
         {
             batch.Section,
+            worldMemory = references,
             guidance = guidance.Length > 0 ? guidance : null,
             glossary = matchedGlossary.Count > 0 ? matchedGlossary : null,
             previousLines = priorContext.Count > 0
@@ -401,12 +409,13 @@ public sealed partial class TranslationTeam
                     ? work.Stage == "correct" ? RemaskDraft(sg, masked[row.Id].Map) : sg : null
             })
         };
-        string roleKey = translate ? "translator" : "reviewer";
-        var route = ResolveRoute(plan.Settings, options, profiles, workerId, roleKey);
         // Existing custom transport callbacks can inspect prior turns. Providers receive previousLines once.
         var history = work.Stage == "translate" && customSender && laneSession.GetHistorySnapshot() is { Count: > 0 } prior
             ? prior : BuildRequestHistory(work, rows, masked, realToWire);
-        var request = Request(plan, route, workerId, roleKey, data, promptSuffix, history);
+        var request = Request(plan, route, workerId, roleKey, Data(facts), promptSuffix, history);
+        if (facts != null && (request.InputCharacters > (remainingCharacters ?? options.MaxCharacters)
+            || TeamCapacity.ExceedsContext(request, route.Options, rows.Select(row => row.Source))))
+            request = Request(plan, route, workerId, roleKey, Data(null), promptSuffix, history);
         return new(request, route, rows, masked, wireToReal, realToWire);
     }
 

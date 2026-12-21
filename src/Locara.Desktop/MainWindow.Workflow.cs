@@ -246,6 +246,8 @@ public partial class MainWindow
         Add(ReviewReason.DifferentSources, "ترجمة واحدة لنصوص مختلفة", "Same translation for different sources");
         Add(ReviewReason.Context, "ترجمات مختلفة للأصل نفسه، راجع السياق", "Different translations for the same source. Check context");
         Add(ReviewReason.AddedDetails, "قد توجد تفاصيل مضافة", "Possible added details");
+        Add(ReviewReason.DialogueStructure, "خلل في بنية الحوار", "Dialogue structure");
+        Add(ReviewReason.DialogueMeaning, "تحقّق من الحوار في سياقه", "Check dialogue in context");
         ReviewReasonText.Text = L("آخر فحص · ", "Last check · ") + string.Join(" · ", labels);
         ReviewReasonText.Visibility = Visibility.Visible;
     }

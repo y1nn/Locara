@@ -79,7 +79,7 @@ public sealed partial class ProjectService
             var activeUnitFilePaths = store.Query(
                 "SELECT DISTINCT path FROM units WHERE active=1",
                 row => row.GetString(0)).ToHashSet(StringComparer.Ordinal);
-            const string eligible = "target<>'' AND warning='' AND (status='approved' OR ($preview=1 AND status='translated'))";
+            const string eligible = BuildEligibility;
             var units = store.Query($"""
                 SELECT id,path,locator,source,target,context,status,warning,revision,imported FROM units
                 WHERE active=1 AND {eligible}
@@ -422,6 +422,7 @@ public sealed partial class ProjectService
                 mode = test != null ? "diagnostic" : final ? "final" : "preview",
                 container = plan.Preview.Package,
                 translations = translated,
+                verification = test == null ? CreateOutputEvidence(db, plan, final, staging, cancellation) : null,
                 files = manifestFiles,
                 display = UnrealManifestDisplay(unrealDisplay, new
                 {

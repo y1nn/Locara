@@ -484,6 +484,7 @@
         <Button x:Name="ScanFilesPrimaryBtn" Content="{DynamicResource UiScanFiles}" Click="Scan" Style="{StaticResource PrimaryButtonStyle}" Grid.Column="1"/>
         <Menu Grid.Column="2" VerticalAlignment="Center">
          <MenuItem x:Name="SourceMenu" Header="{DynamicResource UiSource}">
+          <MenuItem Click="QualityToolClick" Tag="coverage" Header="{DynamicResource UiScanCoverage}"/>
           <MenuItem Click="ChooseFolder" Header="{DynamicResource UiChangeFolder}"/>
           <MenuItem Click="ChooseFile" Header="{DynamicResource UiFileOrArchive57}"/>
           <MenuItem x:Name="LanguageButton" Click="ChooseLanguage" Header="{DynamicResource UiSourceLanguage}"/>
@@ -1010,6 +1011,8 @@
           <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
            <Menu VerticalAlignment="Center">
             <MenuItem Header="{DynamicResource UiSessionTools}">
+             <MenuItem Click="QualityToolClick" Tag="memory" Header="{DynamicResource UiWorldMemory}"/>
+             <MenuItem Click="QualityToolClick" Tag="benchmark" Header="{DynamicResource UiLocalBenchmark}"/>
              <MenuItem x:Name="BotGlossaryAuditBtn" Click="RunGlossaryAuditClick" ToolTip="{DynamicResource UiIdentifyTranslationsThatConflictWithGlossary}" Header="{DynamicResource UiCheckGlossaryConsistency}"/>
              <MenuItem x:Name="TeamNotesButton" Click="ShowTeamNotes" Header="{DynamicResource UiReviewerNotes}"/>
              <MenuItem Click="OpenLiveLog" Header="{DynamicResource UiSessionLog}"/>
@@ -1462,6 +1465,7 @@
           <MenuItem x:Name="EditorClearFiltersBtn" Click="ClearEditorFiltersClick" Visibility="Collapsed" ToolTip="{DynamicResource UiClearSearchStatusAndCategory}" Header="{DynamicResource UiClearFilters}"/>
           <MenuItem x:Name="EditorUnrealGroups" Header="{DynamicResource UiUnrealTextGroups}" Click="OpenUnrealTextGroups" Visibility="Collapsed"/>
           <MenuItem x:Name="EditorGlossaryAuditBtn" Click="RunGlossaryAuditClick" ToolTip="{DynamicResource UiCompareTranslationsWithTheManualGlossary}" Header="{DynamicResource UiCheckGlossary}"/>
+          <MenuItem Click="QualityToolClick" Tag="dialogue" Header="{DynamicResource UiDialogueReview}"/>
           <MenuItem x:Name="EditorTrial" Click="TryGame" Visibility="Collapsed" Header="{DynamicResource UiTryInGame}"/>
           <MenuItem Header="{DynamicResource UiTranslateSelectedRows}" Click="TranslateSelected"/>
           <MenuItem Header="{DynamicResource UiApproveThisPage}" Click="ApprovePage"/>
@@ -2054,6 +2058,7 @@
             <WrapPanel>
              <Button Content="{DynamicResource UiBuildApprovedPackage}" Click="BuildFinal" Margin="0,0,6,6"/>
              <Button Content="{DynamicResource UiBuildPreviewWithDrafts}" Click="BuildPreview" Margin="0,0,6,6"/>
+             <Button Content="{DynamicResource UiVerifyOutput}" Click="QualityToolClick" Tag="output" Margin="0,0,6,6"/>
              <Button Content="{DynamicResource UiOpenLatestOutput}" Click="OpenOutput" Style="{StaticResource GhostButtonStyle}" Margin="0,0,0,6"/>
             </WrapPanel>
             <WrapPanel Margin="0,4">
@@ -2538,6 +2543,7 @@
      <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
       <TextBlock x:Name="TrialRecoveryStatus" FontSize="11.5" Foreground="{DynamicResource WarningFg}" Margin="0,0,12,0"/>
       <TextBlock x:Name="TeamStatus" FontSize="11.5" Foreground="{DynamicResource AccentIndicator}"/>
+      <Button x:Name="QualityToolsButton" Click="QualityToolsClick" Style="{StaticResource GhostButtonStyle}" Margin="8,0,0,0" Padding="6,1" MinHeight="0" Height="23" FontSize="12" Content="{DynamicResource UiQualityTools}"/>
      </StackPanel>
     </Grid>
    </Grid>
