@@ -383,7 +383,6 @@ public sealed partial class TranslationTeam
         long requests = usage.Requests, characters = usage.Characters;
         long average = usage.Requests == 0 ? 0 : usage.Characters / usage.Requests;
         long glossarySize = JsonSerializer.Serialize(plan.Glossary, Json).Length;
-        int requestsPerBatch = plan.Settings.FastMode ? 2 : 4;
         foreach (var batch in plan.Batches)
         {
             var rows = batch.Rows.Where(row => candidates.TryGetValue(row.Id, out var unit)
@@ -391,6 +390,10 @@ public sealed partial class TranslationTeam
             if (rows.Length == 0) continue;
             long entrySize = rows.Sum(row => 120L + row.Id.Length + row.Source.Length * 2L + row.Context.Length);
             long promptSize = Math.Max(plan.Prompts["translator"].Length, plan.Prompts["reviewer"].Length);
+            int models = TeamBatchPlanner.UsesCategoryModels(plan.Settings) && !reviewDrafts
+                ? rows.Select(row => TeamBatchPlanner.TranslationModel(plan.Settings, "", plan.Engine,
+                    row.Path, row.Locator, row.Context, row.Source)).Distinct(StringComparer.Ordinal).Count() : 1;
+            int requestsPerBatch = (plan.Settings.FastMode ? 2 : 4) + models - 1;
             requests += requestsPerBatch;
             characters += requestsPerBatch * Math.Max(average, promptSize + glossarySize + entrySize + batch.Section.Length);
         }

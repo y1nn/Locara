@@ -200,11 +200,22 @@ public sealed partial class ProjectService
                             }
                         }
                     }
+                    bool resolveLooseCatalog = format is SourceKeyValuesFormat or CreationStringTableFormat;
                     // Bound both detection and extraction where the real reader consults the disk.
-                    if (!Reserve(size * (streaming ? 2 : 1)))
+                    if (!Reserve(size * (streaming || resolveLooseCatalog && !input.IsArchive ? 2 : 1)))
                     {
                         Add(entry.Path, null, format.Name, language, ScanCoverageReason.Budget, false, []);
                         return;
+                    }
+
+                    if (resolveLooseCatalog)
+                    {
+                        if (input.FormatFor(entry.Path) is not { } resolved)
+                        {
+                            Add(entry.Path, null, null, language, ScanCoverageReason.UnknownFormat, false, []);
+                            return;
+                        }
+                        format = resolved;
                     }
 
                     IReadOnlyList<TextSlot> slots;

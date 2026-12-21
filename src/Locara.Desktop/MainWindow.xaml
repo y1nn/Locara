@@ -249,7 +249,10 @@
      <Button Tag="approved" Click="OpenStatus" Content="{Binding Content, ElementName=ApprovedCount}" Style="{StaticResource StatusPillButtonStyle}"/>
     </StackPanel>
     <TextBlock x:Name="GuideHint" Grid.Column="1" VerticalAlignment="Center" Margin="14,0" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondary}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-    <Button x:Name="Primary" Grid.Column="2" Click="PrimaryAction" Style="{StaticResource OutlineAccentButtonStyle}" Padding="14,6" Margin="0" IsEnabled="False"/>
+    <StackPanel Grid.Column="2" Orientation="Horizontal">
+     <Button x:Name="GuidedWorkflow" Content="{DynamicResource UiProjectGuide}" Tag="guide" Click="QualityToolClick" Style="{StaticResource GhostButtonStyle}" Padding="9,6" Margin="0,0,6,0"/>
+     <Button x:Name="Primary" Click="PrimaryAction" Style="{StaticResource OutlineAccentButtonStyle}" Padding="14,6" Margin="0" IsEnabled="False"/>
+    </StackPanel>
    </Grid>
   </Border>
   <local:StudioPages x:Name="Tabs" Grid.Row="2" SelectedIndex="0" SelectionChanged="NavigateWorkspace" Background="Transparent" BorderThickness="0" Padding="0">
@@ -526,6 +529,8 @@
          <ComboBoxItem Content="unity"/>
          <ComboBoxItem Content="unreal"/>
          <ComboBoxItem Content="gamemaker"/>
+         <ComboBoxItem Content="source"/>
+         <ComboBoxItem Content="creation"/>
         </ComboBox>
         <TextBlock Text="{DynamicResource UiZipPassword}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" Margin="0,0,6,0"/>
         <PasswordBox x:Name="ZipPassword" Width="145" Margin="0,0,14,0"/>
@@ -821,6 +826,24 @@
              </ComboBox>
             </StackPanel>
            </Grid>
+           <TextBlock x:Name="PresetHint" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,8" FontSize="12">
+            <TextBlock.Style>
+             <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+              <Setter Property="Text" Value="{DynamicResource UiBalancedHint}"/>
+              <Style.Triggers>
+               <DataTrigger Binding="{Binding SelectedValue, ElementName=SpeedMode}" Value="fast">
+                <Setter Property="Text" Value="{DynamicResource UiFastHint}"/>
+               </DataTrigger>
+               <DataTrigger Binding="{Binding SelectedValue, ElementName=SpeedMode}" Value="team">
+                <Setter Property="Text" Value="{DynamicResource UiProfessionalHint}"/>
+               </DataTrigger>
+               <DataTrigger Binding="{Binding SelectedValue, ElementName=TranslationMode}" Value="review-drafts">
+                <Setter Property="Text" Value="{DynamicResource UiReviewOnlyHint}"/>
+               </DataTrigger>
+              </Style.Triggers>
+             </Style>
+            </TextBlock.Style>
+           </TextBlock>
            <Border x:Name="CategoryControls" Style="{StaticResource SubtleCardBorderStyle}" Padding="10,7" Margin="0,0,0,8">
             <StackPanel>
              <Grid Margin="0,0,0,4">
@@ -1465,6 +1488,7 @@
           <MenuItem x:Name="EditorClearFiltersBtn" Click="ClearEditorFiltersClick" Visibility="Collapsed" ToolTip="{DynamicResource UiClearSearchStatusAndCategory}" Header="{DynamicResource UiClearFilters}"/>
           <MenuItem x:Name="EditorUnrealGroups" Header="{DynamicResource UiUnrealTextGroups}" Click="OpenUnrealTextGroups" Visibility="Collapsed"/>
           <MenuItem x:Name="EditorGlossaryAuditBtn" Click="RunGlossaryAuditClick" ToolTip="{DynamicResource UiCompareTranslationsWithTheManualGlossary}" Header="{DynamicResource UiCheckGlossary}"/>
+          <MenuItem Click="QualityToolClick" Tag="preview" Header="{DynamicResource UiArabicInspection}"/>
           <MenuItem Click="QualityToolClick" Tag="dialogue" Header="{DynamicResource UiDialogueReview}"/>
           <MenuItem x:Name="EditorTrial" Click="TryGame" Visibility="Collapsed" Header="{DynamicResource UiTryInGame}"/>
           <MenuItem Header="{DynamicResource UiTranslateSelectedRows}" Click="TranslateSelected"/>
@@ -2051,12 +2075,12 @@
         </Border>
         <Border Style="{StaticResource CardBorderStyle}" Margin="0">
          <StackPanel>
-          <Expander Header="{DynamicResource UiAdvancedExportAndRecovery}" IsExpanded="False">
+          <Expander x:Name="ExportRecovery" Header="{DynamicResource UiAdvancedExportAndRecovery}" IsExpanded="False">
            <StackPanel>
             <TextBlock Text="{DynamicResource UiBuildASeparatePackage}" FontSize="16" FontWeight="Bold" Margin="0,8,0,0"/>
             <TextBlock Text="{DynamicResource UiCreateATranslationFolderForSharing}" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,8"/>
             <WrapPanel>
-             <Button Content="{DynamicResource UiBuildApprovedPackage}" Click="BuildFinal" Margin="0,0,6,6"/>
+             <Button x:Name="GuidedBuildFinal" Content="{DynamicResource UiBuildApprovedPackage}" Click="BuildFinal" Margin="0,0,6,6"/>
              <Button Content="{DynamicResource UiBuildPreviewWithDrafts}" Click="BuildPreview" Margin="0,0,6,6"/>
              <Button Content="{DynamicResource UiVerifyOutput}" Click="QualityToolClick" Tag="output" Margin="0,0,6,6"/>
              <Button Content="{DynamicResource UiOpenLatestOutput}" Click="OpenOutput" Style="{StaticResource GhostButtonStyle}" Margin="0,0,0,6"/>
@@ -2068,7 +2092,7 @@
             </WrapPanel>
             <WrapPanel Margin="0,4">
              <Button Content="{DynamicResource UiInstallOnAnotherCopy}" Click="Install" Margin="0,0,6,4"/>
-             <Button Content="{DynamicResource UiRestoreCopyFromReceipt}" Click="RestoreCopy" Margin="0,0,6,4"/>
+             <Button x:Name="GuidedRestoreCopy" Content="{DynamicResource UiRestoreCopyFromReceipt}" Click="RestoreCopy" Margin="0,0,6,4"/>
              <Button x:Name="SteamRecoveryButton" Content="{DynamicResource UiRecoverSteamTrial}" Click="RetryTrialRecovery" Visibility="Collapsed" Margin="0,0,0,4"/>
             </WrapPanel>
            </StackPanel>

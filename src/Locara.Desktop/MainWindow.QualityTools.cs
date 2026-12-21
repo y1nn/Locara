@@ -33,13 +33,14 @@ public partial class MainWindow
         return button;
     }
 
-    private void QualityToolsClick(object sender, RoutedEventArgs e)
+    private async void QualityToolsClick(object sender, RoutedEventArgs e)
     {
         var panel = new StackPanel();
-        var dialog = ToolWindow((string)FindResource("UiQualityTools"), "QualityTools", panel, 490, 430);
+        var dialog = ToolWindow((string)FindResource("UiQualityTools"), "QualityTools", panel, 490, 550);
         string? selected = null;
         if (projectPath == null) panel.Children.Add(ToolText(L("افتح مشروعًا لاستخدام أدواته.", "Open a project to use its tools.")));
-        foreach (var (tag, key) in new[] { ("coverage", "UiScanCoverage"), ("dialogue", "UiDialogueReview"),
+        foreach (var (tag, key) in new[] { ("guide", "UiProjectGuide"), ("coverage", "UiScanCoverage"), ("roles", "UiRoleModels"),
+            ("dialogue", "UiDialogueReview"), ("preview", "UiArabicInspection"), ("evidence", "UiEvidence"),
             ("memory", "UiWorldMemory"), ("benchmark", "UiLocalBenchmark"), ("output", "UiVerifyOutput") })
         {
             var button = ToolButton((string)FindResource(key), key, (_, _) => { selected = tag; dialog.Close(); });
@@ -47,15 +48,15 @@ public partial class MainWindow
             panel.Children.Add(button);
         }
         dialog.ShowDialog();
-        if (selected != null) OpenQualityTool(selected);
+        if (selected != null) await OpenQualityTool(selected);
     }
 
-    private void QualityToolClick(object sender, RoutedEventArgs e)
+    private async void QualityToolClick(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement { Tag: string tag }) OpenQualityTool(tag);
+        if (sender is FrameworkElement { Tag: string tag }) await OpenQualityTool(tag);
     }
 
-    private void OpenQualityTool(string tag)
+    private async Task OpenQualityTool(string tag)
     {
         if (work != null || openingProject || preparingTeam)
         {
@@ -68,13 +69,18 @@ public partial class MainWindow
             if (projectPath == null || !SaveEdits()) return;
             switch (tag)
             {
+                case "guide": await ShowGuidedWorkflow(projectPath); break;
+                case "roles": ShowRoleModels(); break;
+                case "preview": OpenArabicPreview(); break;
+                case "evidence": ShowEvidenceReport(projectPath); break;
                 case "memory": ShowWorldMemory(projectPath); break;
                 case "coverage": ShowScanCoverage(); break;
                 case "dialogue": ShowDialogueReview(); break;
                 case "output": ShowOutputVerification(); break;
             }
         }
-        catch (Exception ex) { Notify(StudioStrings.Error(ex), NoticeKind.Error); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Notify(StudioStrings.Error(ex), NoticeKind.Error); }
     }
 
     private void ShowWorldMemory(string path)

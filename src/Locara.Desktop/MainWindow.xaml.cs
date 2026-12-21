@@ -161,6 +161,7 @@ public partial class MainWindow:Window
     private async Task<bool> SetProject(string path, bool route = true)
     {
         if (openingProject || work != null || !SaveEdits()) return false;
+        CancelGuidedWorkflow();
         inspectorDebounceTimer?.Stop();
         openingProject = true;
         Tabs.IsEnabled = false;
@@ -915,7 +916,7 @@ public partial class MainWindow:Window
         var dialog = new OpenFolderDialog();
         if (dialog.ShowDialog(this) == true && await ChangeSource(dialog.FolderName)) await LoadPackages();
     }
-    private async void ChooseFile(object sender,RoutedEventArgs e){var d=new OpenFileDialog{Filter="Resources|*.json;*.csv;*.tsv;*.ini;*.cfg;*.xml;*.yaml;*.yml;*.toml;*.strings;*.lua;*.po;*.pot;*.xlsx;*.xlf;*.xliff;*.rpy;*.rpym;*.bundle;*.locres;*.uasset;*.pak;*.translation;*.zip;*.pck;*.txt|All files|*.*"};if(d.ShowDialog()==true)await ChangeSource(d.FileName);}
+    private async void ChooseFile(object sender,RoutedEventArgs e){var d=new OpenFileDialog{Filter="Resources|*.json;*.csv;*.tsv;*.ini;*.cfg;*.xml;*.yaml;*.yml;*.toml;*.strings;*.dlstrings;*.ilstrings;*.lua;*.po;*.pot;*.xlsx;*.xlf;*.xliff;*.rpy;*.rpym;*.bundle;*.locres;*.uasset;*.pak;*.translation;*.zip;*.pck;*.txt|All files|*.*"};if(d.ShowDialog()==true)await ChangeSource(d.FileName);}
     private async Task<bool> ChangeSource(string source)
     {
         if (projectPath is not { } path) { Notify(StudioStrings.L("أنشئ مشروعاً أولاً.", "Create a project first.")); return false; }
@@ -930,6 +931,7 @@ public partial class MainWindow:Window
             relocated = choice == MessageBoxResult.Yes;
         }
         bool changed = false;
+        CancelGuidedWorkflow();
         await Run(async cancellation =>
         {
             var keyState = await Task.Run(() =>

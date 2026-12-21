@@ -3,7 +3,7 @@ namespace Locara.Core;
 // Optional checkpoint on the first row of a schema-v6 batch. A restart must not
 // expand a retry to previously saved rows, or reset the automatic split budget.
 internal sealed record TeamRecovery(string[]? OnlyIds = null, int Width = 0, int Requests = 0,
-    int Failures = 0, string[]? Processed = null, bool MissingOnly = false);
+    int Failures = 0, string[]? Processed = null, bool MissingOnly = false, string[]? RetryIds = null);
 
 public sealed partial class TranslationTeam
 {
@@ -52,6 +52,8 @@ public sealed partial class TranslationTeam
     private static Work ShrinkOrStop(Work work, TeamRow[] rows, string issue, bool oversized)
     {
         var state = work.Recovery ?? new();
+        if (work.Stage == "translate")
+            state = MarkRetry(state, rows);
         if (rows.Length > 1)
         {
             state = state with { Width = (rows.Length + 1) / 2, Failures = 0 };
@@ -64,6 +66,9 @@ public sealed partial class TranslationTeam
         else state = state with { Failures = state.Failures + 1 };
         return work with { InFlight = false, Error = issue, Recovery = state };
     }
+
+    private static TeamRecovery MarkRetry(TeamRecovery state, IEnumerable<TeamRow> rows) =>
+        state with { RetryIds = (state.RetryIds ?? []).Concat(rows.Select(row => row.Id)).Distinct().ToArray() };
 
     private static Work CheckpointReply(Work work, BatchRequest pending, List<string> missing)
     {
@@ -81,6 +86,7 @@ public sealed partial class TranslationTeam
                 work = Unavailable(work, missingRows, InvalidReply);
             else
             {
+                if (work.Stage == "translate") state = MarkRetry(state, missingRows);
                 state = state with { Failures = state.Failures + 1,
                     Width = state.Failures == 0 ? state.Width : (pending.Rows.Length + 1) / 2 };
                 return work with { Recovery = state, InFlight = false,

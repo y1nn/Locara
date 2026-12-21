@@ -4,10 +4,14 @@ internal enum DeliveryStep { Recovery, Installed, Files, Review, Preview }
 
 internal static class DeliveryGuide
 {
+    internal static bool NeedsRecovery(Locara.Core.InPlaceInstallHealth? health) => health is
+        Locara.Core.InPlaceInstallHealth.ModifiedExternally or
+        Locara.Core.InPlaceInstallHealth.RecoveryRequired or
+        Locara.Core.InPlaceInstallHealth.DifferentDestination;
+
     internal static DeliveryStep Next(Locara.Core.InPlaceInstallHealth health, int approved, bool scanBlocked) => health switch
     {
-        Locara.Core.InPlaceInstallHealth.ModifiedExternally or Locara.Core.InPlaceInstallHealth.RecoveryRequired
-            or Locara.Core.InPlaceInstallHealth.DifferentDestination => DeliveryStep.Recovery,
+        _ when NeedsRecovery(health) => DeliveryStep.Recovery,
         Locara.Core.InPlaceInstallHealth.Installed => DeliveryStep.Installed,
         _ when scanBlocked => DeliveryStep.Files,
         _ when approved == 0 => DeliveryStep.Review,
@@ -36,4 +40,21 @@ internal readonly record struct ProjectGuide(
         { Approved: > 0 } => NextAction.Deploy,
         _ => NextAction.Files
     };
+}
+
+internal enum GuidedStep { Scan, Scope, Models, Translate, Review, Preview, Build, Verify, Recovery }
+
+internal static class GuidedPath
+{
+    internal static GuidedStep Next(NextAction action, bool needsModel, bool recovery, bool previewOpened, bool hasOutput)
+        => recovery ? GuidedStep.Recovery : action switch
+        {
+            NextAction.Scope => GuidedStep.Scope,
+            NextAction.Translate or NextAction.ResumeTeam or NextAction.ResumeBatch
+                => needsModel ? GuidedStep.Models : GuidedStep.Translate,
+            NextAction.Issues or NextAction.Drafts => GuidedStep.Review,
+            NextAction.Deploy when hasOutput => GuidedStep.Verify,
+            NextAction.Deploy => previewOpened ? GuidedStep.Build : GuidedStep.Preview,
+            _ => GuidedStep.Scan
+        };
 }

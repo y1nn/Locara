@@ -38,6 +38,7 @@ public sealed partial class TranslationTeam
             sample = string.Join(" | ", batch.Rows.Take(3).Select(row => row.Source[..Math.Min(row.Source.Length, 120)]))
         }).ToArray();
         var minedTerms = GameTermMiner.ExtractRecurringTerms(plan.Batches, plan.Glossary, maxTerms: 40);
+        ValidateRoleModels(settings, CollectSecrets(options, profiles));
         var route = ResolveRoute(settings, options, NormalizeProfiles(profiles), 0, "supervisor");
         var request = Request(plan, route, 0, "supervisor", new
         {
@@ -49,6 +50,7 @@ public sealed partial class TranslationTeam
                 term = term.Term, hits = term.Count, speaker = term.IsSpeaker ? (bool?)true : null, sample = term.Sample
             })
         });
+        CheckPreviewBudget(options, request, 0, 0);
         var response = await SendPreviewRequestAsync(plan, route, request, send, 0.2, cancellation);
         var (_, worldBrief, discoveredTerms) = ParseSupervisorResponse(response.Content,
             sections.Select(section => (section.id, section.name)).ToArray(), plan.Workers);
@@ -114,16 +116,33 @@ public sealed partial class TranslationTeam
         TokenUsage tokens = new();
         int requests = 0;
 
-        if (textRows.Length > 0)
+        ValidateRoleModels(settings, CollectSecrets(options, profileMap));
+        int characters = 0;
+        var groups = TranslationGroups(plan, new Work(), textRows, 1, options, profileMap).ToArray();
+        // Full review always needs a further call. Smart review depends on the translated text.
+        int requiredCalls = groups.Length + (groups.Length > 0 && !settings.FastMode && !settings.SmartReview ? 1 : 0);
+        var emptyMemory = new WorldMemory(plan.Scope, false, []);
+        long minTotalChars = 0;
+        foreach (var group in groups)
         {
-            var translation = BuildBatchRequest(WorldMemory.Load(store, plan.Scope), plan, batch, new Work(), textRows, 1, translate: true,
-                "", promptSuffix, session, null, glossary, send != null, options, profileMap);
+            var minRequest = BuildBatchRequest(emptyMemory, plan, batch, new Work(), group.ToArray(), 1, translate: true,
+                "", promptSuffix, session, null, glossary, send != null, options, profileMap, options.MaxCharacters, group.Key);
+            minTotalChars += minRequest.Request.InputCharacters;
+        }
+        if (requiredCalls > options.MaxRequests || minTotalChars > options.MaxCharacters)
+            throw new InvalidOperationException("تجاوزت المعاينة حد الطلبات أو الأحرف المحدد.");
+        foreach (var group in groups)
+        {
+            var translation = BuildBatchRequest(WorldMemory.Load(store, plan.Scope), plan, batch, new Work(), group.ToArray(), 1, translate: true,
+                "", promptSuffix, session, null, glossary, send != null, options, profileMap, options.MaxCharacters - characters, group.Key);
+            CheckPreviewBudget(options, translation.Request, requests, characters);
+            characters += translation.Request.InputCharacters;
             var response = await SendPreviewRequestAsync(plan, translation.Route, translation.Request, send, 0.2, cancellation);
             tokens += response.Tokens;
             requests++;
             var translated = ApiProvider.ReadTranslationsAndTermsPartial(response.Content, translation.WireToReal.Keys,
                 out _, out var newTerms);
-            foreach (var row in textRows)
+            foreach (var row in translation.Rows)
             {
                 if (translated.TryGetValue(translation.RealToWire[row.Id], out string? target))
                     drafts[row.Id] = Tokens.Restore(target, translation.Masked[row.Id].Map);
@@ -138,7 +157,8 @@ public sealed partial class TranslationTeam
         if (reviewRows.Length > 0)
         {
             var review = BuildBatchRequest(WorldMemory.Load(store, plan.Scope), plan, batch, work, reviewRows, 1, translate: false,
-                "", promptSuffix, session, null, glossary, send != null, options, profileMap);
+                "", promptSuffix, session, null, glossary, send != null, options, profileMap, options.MaxCharacters - characters);
+            CheckPreviewBudget(options, review.Request, requests, characters);
             var response = await SendPreviewRequestAsync(plan, review.Route, review.Request, send, 0.1, cancellation);
             tokens += response.Tokens;
             requests++;
@@ -279,6 +299,12 @@ public sealed partial class TranslationTeam
         return new(unit.Id, unit.Revision, unit.Source, unit.Context,
             MaxTargetChars: length.Severity != UiLengthSeverity.NotApplicable ? Math.Max(0, length.RecommendedMaxLength) : 0)
             { Path = unit.Path, Locator = unit.Locator };
+    }
+
+    private static void CheckPreviewBudget(ProviderOptions options, TeamRequest request, int requests, int characters)
+    {
+        if (requests >= options.MaxRequests || request.InputCharacters > options.MaxCharacters - characters)
+            throw new InvalidOperationException("تجاوزت المعاينة حد الطلبات أو الأحرف المحدد.");
     }
 
     private async Task<StructuredResponse> SendPreviewRequestAsync(TeamPlan plan, ResolvedRoute route, TeamRequest request,

@@ -26,6 +26,7 @@ public sealed class OutputVerification
     public int Files { get; internal set; }
     public bool? Final { get; internal set; }
     public bool Stale { get; internal set; }
+    public string? ManifestSha256 { get; internal set; }
     public string? FirstMismatchId { get; internal set; }
 }
 
@@ -33,18 +34,55 @@ public sealed partial class ProjectService
 {
     private const string BuildEligibility = "target<>'' AND warning='' AND (status='approved' OR ($preview=1 AND status='translated'))";
     private sealed record OutputEvidence(int Version, bool Final, string Scan, string Units, int Expected, int Approved,
-        string Install, int Written, bool Routed, bool Transformed);
+        string Install, int Written, bool Routed, bool Transformed, string? Settings = null);
+
+    internal static string ComputeBuildSettingsDigest(
+        string? targetLanguageSlot,
+        string? gettextPoTarget,
+        bool gameMakerShapeArabic,
+        bool includeClassicUnityRtlPlugin,
+        string? displayFontId,
+        UnityArabicDisplayOptions unityDisplay,
+        UnrealArabicDisplayOptions unrealDisplay,
+        DisplayGroups groups) =>
+        Identity.Hash(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            targetLanguageSlot = (targetLanguageSlot ?? "").Trim(),
+            gettextPoTarget = (gettextPoTarget ?? "").Trim(),
+            gameMakerShapeArabic,
+            includeClassicUnityRtlPlugin,
+            displayFontId = (displayFontId ?? "").Trim(),
+            unityWrap = unityDisplay.WrapMode,
+            unityFontScale = unityDisplay.FontScale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture),
+            unityShapeArabic = unityDisplay.ShapeArabic,
+            unityContrastBoost = unityDisplay.ContrastBoost,
+            unrealMode = unrealDisplay.Mode,
+            unrealAnchorUiLeft = unrealDisplay.AnchorUiLeft,
+            unrealAutoDetect = unrealDisplay.AutoDetect,
+            unrealOverrides = unrealDisplay.Overrides?.Digest ?? "",
+            displayGroups = groups.Digest ?? ""
+        }));
 
     // Keep out source paths, row text and credentials. This is a consistency check, not a signature.
     private static OutputEvidence CreateOutputEvidence(BuildDbSnapshot db, BuildPlan plan, bool final, string staging,
         CancellationToken cancellation)
     {
         var rows = OutputDigest(db.Units.SelectMany(g => g), cancellation);
-        return new(1, final, Identity.UnitId(db.ScannedSource, db.ScannedPackage + "\n" + db.ScanVersion),
+        string settingsDigest = ComputeBuildSettingsDigest(
+            db.TargetLanguageSlot,
+            db.GettextPoTarget,
+            db.GameMakerShapeArabic,
+            db.IncludeClassicUnityRtlPlugin,
+            db.DisplayFont.Id,
+            db.UnityDisplay,
+            db.UnrealDisplay,
+            db.Groups);
+        return new(2, final, Identity.UnitId(db.ScannedSource, db.ScannedPackage + "\n" + db.ScanVersion),
             rows.Hash, rows.Expected, rows.Approved, PackageInstaller.FileHash(Path.Combine(staging, "install.json"), cancellation),
             plan.Preview.Resources.Sum(resource => resource.Translations),
             !string.IsNullOrEmpty(plan.Preview.PlayerLocale) || plan.Preview.SkippedUnroutableFiles.Count > 0,
-            db.Groups.Text.Count > 0 || !db.UnrealDisplay.IsDefault || plan.ArabicDisplay);
+            db.Groups.Text.Count > 0 || !db.UnrealDisplay.IsDefault || plan.ArabicDisplay,
+            settingsDigest);
     }
 
     private static (string Hash, int Expected, int Approved) OutputDigest(IEnumerable<Unit> rows, CancellationToken cancellation)
@@ -81,6 +119,25 @@ public sealed partial class ProjectService
         return bytes;
     }
 
+    public bool HasCurrentFinalOutput(string? directory = null, string? password = null, CancellationToken cancellation = default)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        string target = directory ?? store.LastOutput;
+        if (string.IsNullOrWhiteSpace(target)) return false;
+        var result = VerifyOutput(target, password, cancellation);
+        return result is
+        {
+            Final: true,
+            Stale: false,
+            Build: OutputCheck.Passed,
+            Paths: OutputCheck.Passed,
+            ReadBack: OutputCheck.Passed,
+            ApprovedIds: not OutputCheck.Failed,
+            Encoding: not OutputCheck.Failed,
+            Expected: > 0
+        };
+    }
+
     public OutputVerification VerifyOutput(string directory, string? password = null, CancellationToken cancellation = default)
     {
         cancellation.ThrowIfCancellationRequested();
@@ -89,17 +146,20 @@ public sealed partial class ProjectService
         {
             if (!Path.IsPathFullyQualified(directory) || directory.Replace('/', '\\').StartsWith(@"\\", StringComparison.Ordinal))
                 throw new InvalidDataException();
-            using var document = JsonDocument.Parse(ReadMetadata(directory, "manifest.json"),
+            var metadata = ReadMetadata(directory, "manifest.json");
+            result.ManifestSha256 = Convert.ToHexString(SHA256.HashData(metadata));
+            using var document = JsonDocument.Parse(metadata,
                 new JsonDocumentOptions { AllowDuplicateProperties = false });
             var manifest = document.RootElement;
             if (!manifest.TryGetProperty("verification", out var element) || element.ValueKind == JsonValueKind.Null)
                 return result; // Legacy and diagnostic builds lack a comparable snapshot.
             var evidence = element.Deserialize<OutputEvidence>() ?? throw new InvalidDataException();
-            if (evidence.Version != 1) return result;
+            if (evidence.Version is not (1 or 2)) return result;
             var raw = ReadMetadata(directory, "install.json");
             if (evidence.Install != Identity.Hash(raw) || manifest.GetProperty("mode").GetString() != (evidence.Final ? "final" : "preview")
                 || evidence.Written < 0 || manifest.GetProperty("translations").GetInt32() != evidence.Written
                 || !IsDocumentHash(evidence.Scan) || !IsDocumentHash(evidence.Units)
+                || (evidence.Version == 2 && !IsDocumentHash(evidence.Settings))
                 || evidence.Expected < 0 || evidence.Approved < 0 || evidence.Approved > evidence.Expected
                 || (evidence.Final && evidence.Expected != evidence.Approved))
                 throw new InvalidDataException();
@@ -155,8 +215,20 @@ public sealed partial class ProjectService
             }
             if (hashes.Count != 0) return result;
             result.ReadBack = OutputCheck.Passed;
+            string? currentSettingsDigest = evidence.Version == 2
+                ? ComputeBuildSettingsDigest(
+                    settings.TargetLanguageSlot,
+                    settings.GettextPoTarget,
+                    settings.GameMakerShapeArabic,
+                    settings.IncludeClassicUnityRtlPlugin,
+                    settings.ResolveDisplayFont().Id,
+                    settings.ResolveUnityDisplayOptions(),
+                    settings.ResolveUnrealDisplayOptions(),
+                    DisplayGroups.Read(store))
+                : null;
             result.Stale = settings.Source != settings.ScannedSource
-                || evidence.Scan != Identity.UnitId(settings.ScannedSource, settings.ScannedPackage + "\n" + settings.ScanVersion);
+                || evidence.Scan != Identity.UnitId(settings.ScannedSource, settings.ScannedPackage + "\n" + settings.ScanVersion)
+                || (evidence.Version == 2 && !string.Equals(evidence.Settings, currentSettingsDigest, StringComparison.OrdinalIgnoreCase));
             if (!result.Stale)
             {
                 var rows = store.Query($"""

@@ -13,7 +13,13 @@ public static class Tokens
     private static readonly Regex PairedMarkup = new(
         @"<(?<closing>/)?(?<name>a|b|i|u|s|color|size|font|link|em|strong|pc|mrk|nobr|mark|style|align|alpha|cspace|sup|sub)(?=[\s=>/])[^>]*>",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static Regex Pattern(string engine) => engine == "rpgmaker" ? RpgMaker : Standard;
+    private static readonly Regex Source = new(@"%[sdifuxXgeEc][1-9]\d*|%[A-Za-z_][A-Za-z_0-9]*%|" + Common, RegexOptions.Compiled);
+    private static Regex Pattern(string engine) => engine switch
+    {
+        "rpgmaker" => RpgMaker,
+        "source" => Source,
+        _ => Standard
+    };
     public static List<string> Find(string text, string engine = "") =>
         Pattern(engine).Matches(text).Select(m => m.Value).Order(StringComparer.Ordinal).ToList();
 

@@ -372,6 +372,10 @@ public partial class MainWindow
         string trM = TranslatorModelInput?.Text?.Trim() ?? "";
         if (trP.Length > 0 || trM.Length > 0) overrides.Add((StudioStrings.English ? $"Translator · {FormatModelBadge(trP, trM)}" : $"مترجم: {FormatModelBadge(trP, trM)}"));
 
+        if (uiRoleModel.Length > 0) overrides.Add(L("الواجهة", "UI") + " · " + uiRoleModel);
+        if (dialogueRoleModel.Length > 0) overrides.Add(L("الحوار", "Dialogue") + " · " + dialogueRoleModel);
+        if (recoveryRoleModel.Length > 0) overrides.Add(L("الاستدراك", "Recovery") + " · " + recoveryRoleModel);
+
         string rvP = ReviewerProfileInput?.SelectedValue as string ?? "";
         string rvM = ReviewerModelInput?.Text?.Trim() ?? "";
         if (rvP.Length > 0 || rvM.Length > 0) overrides.Add((StudioStrings.English ? $"Reviewer · {FormatModelBadge(rvP, rvM)}" : $"مراجع: {FormatModelBadge(rvP, rvM)}"));
@@ -398,6 +402,7 @@ public partial class MainWindow
         loadingRouting = true;
         try
         {
+            SetSpecialistModels(settings);
             TeamStyleInput.Text = settings.Style;
             SupervisorPromptInput.Text = settings.Supervisor;
             TranslatorPromptInput.Text = settings.Translator;
@@ -489,7 +494,10 @@ public partial class MainWindow
         TranslatorProfile: (TranslatorProfileInput.SelectedValue as string ?? "").Trim(),
         ReviewerProfile: (ReviewerProfileInput.SelectedValue as string ?? "").Trim(),
         WorkerTargets: ReadWorkerTargets(),
-        SmartReview: SelectedSmartMode() && !SelectedFastMode() && !reviewDrafts);
+        SmartReview: SelectedSmartMode() && !SelectedFastMode() && !reviewDrafts)
+    {
+        UiModel = uiRoleModel, DialogueModel = dialogueRoleModel, RecoveryModel = recoveryRoleModel
+    };
 
     private void ToggleConnectionPanel(object sender, RoutedEventArgs e) => OpenConnectionSettings();
 
@@ -508,9 +516,10 @@ public partial class MainWindow
                 L("اختر ملف اتصال موجودًا لكل دور.", "Select an existing profile for each role.")));
             return;
         }
-        if (!SaveBudgetSettings()) return;
         try
         {
+            ValidateModelInputs(settings);
+            if (!SaveBudgetSettings()) return;
             using var project = new ProjectStore(projectPath);
             new TranslationTeam(project).Settings = settings;
             RefreshProviderSummary();
@@ -526,6 +535,7 @@ public partial class MainWindow
         try
         {
             var roleChoices = BuildRoleProfileChoices(StudioStrings.L("الافتراضي (الاتصال النشط)", "Default (active connection)"));
+            SetSpecialistModels(new TeamSettings());
             SetRoleRoutingUi(TranslatorProfileInput, TranslatorModelInput, "", "", roleChoices);
             SetRoleRoutingUi(ReviewerProfileInput, ReviewerModelInput, "", "", roleChoices);
             SetRoleRoutingUi(SupervisorProfileInput, SupervisorModelInput, "", "", roleChoices);

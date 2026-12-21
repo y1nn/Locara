@@ -11,7 +11,13 @@ public sealed record TeamSettings(string Style = "", string Supervisor = "", str
     string SupervisorModel = "", string TranslatorModel = "", string ReviewerModel = "", int Workers = 0,
     int BatchSize = 0, bool FastMode = false, bool ReviewDrafts = false,
     string SupervisorProfile = "", string TranslatorProfile = "", string ReviewerProfile = "",
-    Dictionary<int, AgentTarget>? WorkerTargets = null, bool SmartReview = false, bool IncludeApproved = false, bool ShortenLength = false);
+    Dictionary<int, AgentTarget>? WorkerTargets = null, bool SmartReview = false, bool IncludeApproved = false, bool ShortenLength = false)
+{
+    // Model IDs only. The worker's resolved translation profile still owns the endpoint and credentials.
+    public string UiModel { get; init; } = "";
+    public string DialogueModel { get; init; } = "";
+    public string RecoveryModel { get; init; } = "";
+}
 public sealed record TeamRow(string Id, long Revision, string Source, string Context, string ExistingTarget = "", int MaxTargetChars = 0)
 {
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -390,7 +396,28 @@ public sealed partial class TranslationTeam(ProjectStore store)
             : (workerChangedProfile || chosenProfile.Length > 0) && !string.IsNullOrWhiteSpace(targetOptions.Model)
                 ? targetOptions.Model
                 : primary.Model;
-        return new ResolvedRoute(chosenProfile, targetOptions, effectiveModel);
+        string? specialist = role switch
+        {
+            "ui" => settings.UiModel,
+            "dialogue" => settings.DialogueModel,
+            "recovery" => settings.RecoveryModel,
+            _ => null
+        };
+        return new ResolvedRoute(chosenProfile, targetOptions,
+            string.IsNullOrWhiteSpace(specialist) ? effectiveModel : specialist.Trim());
+    }
+
+    public static void ValidateRoleModels(TeamSettings settings, IEnumerable<string> knownSecrets)
+    {
+        foreach (var model in new[] { settings.SupervisorModel, settings.TranslatorModel, settings.ReviewerModel,
+                     settings.UiModel, settings.DialogueModel, settings.RecoveryModel })
+        {
+            if (string.IsNullOrWhiteSpace(model)) continue;
+            if (model.Any(char.IsControl) || model.Contains("://", StringComparison.Ordinal)
+                || ProviderErrorSanitizer.SanitizeText(model, maxLength: 0) != model.Trim()
+                || knownSecrets.Any(key => ProviderCredentialScope.ContainsKey(model, key)))
+                throw new ArgumentException("أدخل اسم النموذج فقط دون عنوان خادم أو بيانات اعتماد.");
+        }
     }
 
     // Pure preflight for clients that must validate before saving settings or filling drafts.
@@ -414,9 +441,18 @@ public sealed partial class TranslationTeam(ProjectStore store)
             ApiProvider.ResolveEndpoint(route.Options with { Model = route.Model });
         }
 
+        ValidateRoleModels(settings, CollectSecrets(options, profiles));
         ApiProvider.ResolveEndpoint(options);
-        foreach (string role in new[] { "supervisor", "translator", "reviewer" })
-            ValidateRoute(ResolveRoute(settings, options, profiles, 0, role));
+        ValidateRoute(ResolveRoute(settings, options, profiles, 0, "supervisor"));
+        void ValidateWorker(int workerId)
+        {
+            ValidateRoute(ResolveRoute(settings, options, profiles, workerId, "translator"));
+            ValidateRoute(ResolveRoute(settings, options, profiles, workerId, "reviewer"));
+            if (!string.IsNullOrWhiteSpace(settings.UiModel)) ValidateRoute(ResolveRoute(settings, options, profiles, workerId, "ui"));
+            if (!string.IsNullOrWhiteSpace(settings.DialogueModel)) ValidateRoute(ResolveRoute(settings, options, profiles, workerId, "dialogue"));
+            if (!string.IsNullOrWhiteSpace(settings.RecoveryModel)) ValidateRoute(ResolveRoute(settings, options, profiles, workerId, "recovery"));
+        }
+        ValidateWorker(0);
 
         if (settings.WorkerTargets != null)
         {
@@ -424,8 +460,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
             {
                 if (entry.Key is < 1 or > MaxWorkers || entry.Value == null) continue;
                 if (string.IsNullOrWhiteSpace(entry.Value.Profile) && string.IsNullOrWhiteSpace(entry.Value.Model)) continue;
-                ValidateRoute(ResolveRoute(settings, options, profiles, entry.Key, "translator"));
-                ValidateRoute(ResolveRoute(settings, options, profiles, entry.Key, "reviewer"));
+                ValidateWorker(entry.Key);
             }
         }
     }
@@ -468,6 +503,9 @@ public sealed partial class TranslationTeam(ProjectStore store)
                 SupervisorModel = (overrideSettings.SupervisorModel ?? "").Trim(),
                 TranslatorModel = (overrideSettings.TranslatorModel ?? "").Trim(),
                 ReviewerModel = (overrideSettings.ReviewerModel ?? "").Trim(),
+                UiModel = (overrideSettings.UiModel ?? "").Trim(),
+                DialogueModel = (overrideSettings.DialogueModel ?? "").Trim(),
+                RecoveryModel = (overrideSettings.RecoveryModel ?? "").Trim(),
                 WorkerTargets = overrideSettings.WorkerTargets,
                 Workers = overrideSettings.Workers > 0 ? overrideSettings.Workers : plan.Settings.Workers,
                 FastMode = !plan.Settings.ReviewDrafts && overrideSettings.FastMode,
@@ -495,7 +533,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
         if (selective) approveReviewed = false;
         if (approveReviewed) ApproveReady(plan);
 
-        bool fastMode = overrideFastMode ?? plan.Settings.FastMode;
+        bool fastMode = !plan.Settings.ReviewDrafts && (overrideFastMode ?? plan.Settings.FastMode);
         bool smartReview = !fastMode && !plan.Settings.ReviewDrafts && plan.Settings.SmartReview;
         int concurrency = Math.Clamp(overrideWorkers ?? plan.Workers, 1, Math.Max(1, Math.Min(MaxWorkers, plan.Batches.Length)));
 
@@ -627,6 +665,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
         }
 
         var batchById = plan.Batches.ToDictionary(b => b.Id);
+        var failedRoutes = new ConcurrentDictionary<(string CooldownKey, string ApiKey), Exception>();
         using var runCts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         Exception? fatalError = null;
         var workerTasks = workers.Select(workerId => Task.Run(async () =>
@@ -677,7 +716,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
                         bool completed = await ProcessBatch(worker, workerId, plan, batch, guidance, promptSuffix,
                             laneSession, upcomingLines, liveGlossary, liveTm, send != null, smartReview, options, profileMap,
                             sendStructured, cooldowns, approveReviewed, fastMode, telemetry, progress, logPath, knownSecrets,
-                            AllowWorkerFailover ? concurrency : 0, runCts.Token, drainAfterCurrentBatch, capacity);
+                            AllowWorkerFailover ? concurrency : 0, runCts.Token, drainAfterCurrentBatch, capacity, failedRoutes);
                         if (!completed)
                         {
                             telemetry.BudgetStopped = true;
@@ -695,6 +734,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
                 throw;
             }
             catch (BatchRouteException failure) when (workers.Any(id => id != workerId &&
+                (!failure.Specialist || !SameRoute(failure.Route, WorkerRoute(id, "translator") with { Model = failure.Route.Model })) &&
                 (plan.Settings.ReviewDrafts || !SameRoute(failure.Route, WorkerRoute(id, "translator"))) &&
                 (fastMode || !SameRoute(failure.Route, WorkerRoute(id, "reviewer")))))
             {
@@ -754,11 +794,15 @@ public sealed partial class TranslationTeam(ProjectStore store)
     private static string FormatRoute(ResolvedRoute route) =>
         route.ProfileName.Length > 0 ? $"{route.ProfileName}/{route.Model}" : route.Model;
 
+    private static (string CooldownKey, string ApiKey) RouteFailureKey(ResolvedRoute route) =>
+        (route.CooldownKey, route.Options.ApiKey ?? "");
+
     private static bool SameRoute(ResolvedRoute a, ResolvedRoute b) =>
         a.CooldownKey == b.CooldownKey && a.Options.ApiKey == b.Options.ApiKey;
 
-    private sealed class BatchRouteException(ResolvedRoute route, Exception cause) : Exception(cause.Message, cause)
+    private sealed class BatchRouteException(ResolvedRoute route, bool specialist, Exception cause) : Exception(cause.Message, cause)
     {
+        public bool Specialist { get; } = specialist;
         public ResolvedRoute Route { get; } = route;
     }
 

@@ -26,10 +26,24 @@ public sealed partial class ProjectService
             if (!group.Key.StartsWith(prefix, StringComparison.Ordinal) || evidence.Routed) continue;
             string path = group.Key[prefix.Length..];
             var format = Formats.For(path);
+            // These extensions also occur in ordinary text catalogs. Respect the reader
+            // that actually extracted this file, including for archived text catalogs.
+            if (format is SourceKeyValuesFormat or CreationStringTableFormat)
+            {
+                var scanned = store.Query("SELECT format FROM files WHERE active=1 AND path=$path",
+                    r => r.GetString(0), ("$path", group.Key)).SingleOrDefault();
+                format = scanned switch
+                {
+                    "strings" => StringsFormat.Instance,
+                    "loc-txt" => LocalizationTextFormat.Instance,
+                    _ when scanned == format.Name => format,
+                    _ => null
+                };
+            }
             // Binary engines, secondary slots and multi-file rewrites need their own locator mappings.
             if (format is not (JsonFormat or DelimitedFormat or XmlFormat or YamlFormat or IniFormat or TomlFormat
                 or StringsFormat or LuaFormat or LocalizationTextFormat or PoFormat or RenpyFormat
-                or UnrealLocresFormat or GodotTranslationFormat)) continue;
+                or UnrealLocresFormat or GodotTranslationFormat or SourceKeyValuesFormat or CreationStringTableFormat)) continue;
             if (!files.TryGetValue(path, out var file) || file.Size > 128 * 1024 * 1024) continue;
             Dictionary<string, TextSlot> slots;
             try

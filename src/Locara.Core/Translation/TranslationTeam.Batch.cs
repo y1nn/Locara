@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Text.Encodings.Web;
@@ -30,7 +31,8 @@ public sealed partial class TranslationTeam
         Func<TeamRequest, CancellationToken, Task<StructuredResponse>> send, RouteCooldownGate cooldowns,
         bool approveReviewed, bool fastMode, RunTelemetry telemetry, IProgress<TeamProgress>? progress,
         string logPath, string[] knownSecrets, int fallbackWorkers, CancellationToken cancellation,
-        CancellationToken drainAfterCurrentBatch, TeamCapacity capacity)
+        CancellationToken drainAfterCurrentBatch, TeamCapacity capacity,
+        ConcurrentDictionary<(string CooldownKey, string ApiKey), Exception> failedRoutes)
     {
         int routeWorker = workerId;
         bool transferred = false;
@@ -75,13 +77,21 @@ public sealed partial class TranslationTeam
                 continue;
             }
             if (telemetry.BudgetStopped || (drainAfterCurrentBatch.IsCancellationRequested && recovery.Requests > 0)) return false;
+            // Keep the persisted batch and compact wire IDs stable. Only partition the next send.
+            string? translationModel = null;
+            if (translate && (TeamBatchPlanner.UsesCategoryModels(plan.Settings) || !string.IsNullOrWhiteSpace(plan.Settings.RecoveryModel)))
+            {
+                var group = TranslationGroups(plan, work, rows, routeWorker, options, profiles).First();
+                rows = group.ToArray();
+                translationModel = group.Key;
+            }
             if (recovery.Width > 0 && rows.Length > recovery.Width) rows = rows[..recovery.Width];
 
             var references = WorldMemory.Load(worker, plan.Scope);
             int remaining = references.IncludeInRequests
                 ? options.MaxCharacters - ReadUsage(worker, plan.Id).Characters : options.MaxCharacters;
             var pending = BuildBatchRequest(references, plan, batch, work, rows, routeWorker, translate, guidance, promptSuffix,
-                laneSession, upcomingLines, liveGlossary, customSender, options, profiles, remaining);
+                laneSession, upcomingLines, liveGlossary, customSender, options, profiles, remaining, translationModel);
             var request = pending.Request;
             var route = pending.Route;
             lastRoute = route;
@@ -102,10 +112,18 @@ public sealed partial class TranslationTeam
                 continue;
             }
 
+            bool IsSpecialistRequest() => translate && translationModel != null &&
+                rows.Any(row => TranslationModelForRow(plan, work, row, "").Length > 0);
+            var routeFailureKey = RouteFailureKey(route);
+            if (failedRoutes.TryGetValue(routeFailureKey, out var priorCause))
+                throw new BatchRouteException(route, IsSpecialistRequest(), priorCause);
+
             await cooldowns.WaitIfNeededAsync(routeKey, cancellation);
             using var lease = await capacity.EnterAsync(TeamCapacity.RouteKey(route.Options, routeKey), cancellation);
             await cooldowns.WaitIfNeededAsync(routeKey, cancellation);
             if (telemetry.BudgetStopped) return false;
+            if (failedRoutes.TryGetValue(routeFailureKey, out priorCause))
+                throw new BatchRouteException(route, IsSpecialistRequest(), priorCause);
             var reserved = work with { InFlight = true, Error = "", Recovery = recovery with { Requests = recovery.Requests + 1 } };
             var accepted = ReserveBatch(worker, plan, options, request, batch, rows, reserved, telemetry, references);
             if (accepted == null) continue; // An edit raced the cooldown. Rebuild before sending.
@@ -163,7 +181,12 @@ public sealed partial class TranslationTeam
                     continue;
                 }
                 work = WriteWork(worker, plan.Id, batch, work, syncNotes: false);
-                if (ambiguous || failures > ProviderRetry.MaxRetries(error)) throw new BatchRouteException(route, error);
+                if (ambiguous || failures > ProviderRetry.MaxRetries(error))
+                {
+                    bool specialist = IsSpecialistRequest();
+                    failedRoutes.TryAdd(routeFailureKey, error);
+                    throw new BatchRouteException(route, specialist, error);
+                }
                 var delay = RetryDelay(error, TimeSpan.FromSeconds(failures), cooldowns, routeKey);
                 // Only an explicit unavailable response can change providers. Timeouts have an
                 // unknown outcome. Re-enter the normal reservation and cooldown path for every send.
@@ -176,15 +199,22 @@ public sealed partial class TranslationTeam
                         if (id == workerId || !targets.TryGetValue(id, out var target)
                             || string.IsNullOrWhiteSpace(target?.Profile)) continue;
                         var alternate = ResolveRoute(plan.Settings, options, profiles, id, roleKey);
+                        // The next send starts with this row. Resolve its model on the candidate
+                        // connection before comparing cooldowns or announcing a transfer.
+                        if (translationModel != null)
+                            alternate = alternate with { Model = TranslationModelForRow(plan, work, rows[0], alternate.Model) };
                         if (alternate.CooldownKey == route.CooldownKey ||
-                            (!LocalLlmPresets.IsLocalEndpoint(alternate.Options) && string.IsNullOrWhiteSpace(alternate.Options.ApiKey)))
+                            (!LocalLlmPresets.IsLocalEndpoint(alternate.Options) && string.IsNullOrWhiteSpace(alternate.Options.ApiKey)) ||
+                            failedRoutes.ContainsKey(RouteFailureKey(alternate)))
                             continue;
                         routeWorker = id;
                         transferred = true;
+                        WriteLog(logPath, $"W{workerId} batch=#{batch.Id} FAILOVER role={roleKey} from={FormatRoute(route)} to={FormatRoute(alternate)}");
                         progress?.Report(telemetry.Snapshot(plan.Batches.Length, batch.Section,
                             new AgentActivity(workerId, roleLabel, "تحويل احتياطي", batch.Section, batch.Id, rows.Length,
                                 "الخدمة غير متاحة. إعادة المحاولة عبر " + alternate.ProfileName,
-                                Model: alternate.Model, Profile: alternate.ProfileName)));
+                                Model: alternate.Model, Profile: alternate.ProfileName)
+                            { LocalRoute = LocalLlmPresets.IsLocalEndpoint(alternate.Options) }));
                         break;
                     }
                     if (transferred) continue;
@@ -340,10 +370,25 @@ public sealed partial class TranslationTeam
                 SampleSource: sampleSrc, SampleTarget: sampleTgt)));
     }
 
+    private static IEnumerable<IGrouping<string, TeamRow>> TranslationGroups(TeamPlan plan, Work work,
+        TeamRow[] rows, int workerId, ProviderOptions options, IReadOnlyDictionary<string, ProviderOptions>? profiles)
+    {
+        string fallback = ResolveRoute(plan.Settings, options, profiles, workerId, "translator").Model;
+        return rows.GroupBy(row => TranslationModelForRow(plan, work, row, fallback), StringComparer.Ordinal);
+    }
+
+    private static string TranslationModelForRow(TeamPlan plan, Work work, TeamRow row, string fallback)
+    {
+        if (plan.Settings.RecoveryModel?.Trim() is { Length: > 0 } recovery &&
+            (work.Stage == "correct" || work.Recovery?.OnlyIds != null || work.Recovery?.RetryIds?.Contains(row.Id) == true))
+            return recovery;
+        return TeamBatchPlanner.TranslationModel(plan.Settings, fallback, plan.Engine, row.Path, row.Locator, row.Context, row.Source);
+    }
+
     private static BatchRequest BuildBatchRequest(WorldMemory references, TeamPlan plan, TeamBatch batch, Work work, TeamRow[] rows,
         int workerId, bool translate, string guidance, string promptSuffix, SceneSessionState laneSession,
         IReadOnlyList<string>? upcomingLines, LiveGlossary liveGlossary, bool customSender, ProviderOptions options,
-        IReadOnlyDictionary<string, ProviderOptions>? profiles, int? remainingCharacters = null)
+        IReadOnlyDictionary<string, ProviderOptions>? profiles, int? remainingCharacters = null, string? translationModel = null)
     {
         var masked = rows.ToDictionary(row => row.Id, row => Tokens.Mask(row.Source, plan.Engine));
         bool compactIds = batch.Rows.Any(row => row.Id.Length > 16);
@@ -378,6 +423,7 @@ public sealed partial class TranslationTeam
 
         string roleKey = translate ? "translator" : "reviewer";
         var route = ResolveRoute(plan.Settings, options, profiles, workerId, roleKey);
+        if (translationModel != null) route = route with { Model = translationModel };
         int noteBudget = route.Options.ContextWindowTokens is > 0 and int tokens ? Math.Min(tokens / 3, 2048) : 2048;
         var facts = references.Relevant(rows, noteBudget, PayloadJson);
         object Data(WorldFact[]? references) => new
