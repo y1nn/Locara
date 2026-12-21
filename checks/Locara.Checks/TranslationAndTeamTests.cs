@@ -153,6 +153,8 @@ public sealed class TranslationAndTeamTests
             var entries = json.RootElement.GetProperty("entries").EnumerateArray().ToArray();
             string stage = json.RootElement.GetProperty("stage").GetString()!;
             Assert.DoesNotContain(entries, item => item.GetProperty("source").GetString() == "Back");
+            if (stage != "translate")
+                Assert.DoesNotContain(entries, item => item.GetProperty("source").GetString()!.StartsWith("Enter", StringComparison.Ordinal));
             if (stage == "translate")
             {
                 if (Interlocked.Increment(ref translators) == 2) overlap.TrySetResult();
@@ -188,7 +190,7 @@ public sealed class TranslationAndTeamTests
         Assert.Equal(2, outcome.Completed);
         Assert.Equal(2, outcome.Saved);
         Assert.Equal(0, outcome.Unknown);
-        Assert.Equal(7, outcome.Usage.Requests);
+        Assert.Equal(6, outcome.Usage.Requests); // The concurrent manual edit no longer needs a review request.
         Assert.Equal(1, corrections);
         Assert.Equal(2, translators);
         Assert.Equal("رجوع", store.Units().Single(row => row.Source == "Back").Target);
@@ -257,8 +259,9 @@ public sealed class TranslationAndTeamTests
                 send: (_, _) => throw new InvalidOperationException("Request sent beyond the team budget."));
             Assert.Equal(3, blocked.Usage.Requests);
             Assert.Equal(1, blocked.Completed);
-            Assert.Equal(0, blocked.Unknown);
+            Assert.Equal(1, blocked.Unknown);
             Assert.NotEmpty(blocked.PauseReason);
+            team.Acknowledge(plan);
 
             bool malformed = true;
             Task<string> Finish(TeamRequest request, CancellationToken cancellation)
@@ -369,7 +372,7 @@ public sealed class TranslationAndTeamTests
         Assert.Equal("خروج", exit.Target);
         Assert.DoesNotContain("Back", sentSources);
         Assert.Contains("Exit", sentSources);
-        Assert.All(sentIds, id => Assert.Equal("1", id));
+        Assert.All(sentIds, id => Assert.Equal("2", id)); // The first row used local memory and retains its own ID.
     }
 
     [Fact]

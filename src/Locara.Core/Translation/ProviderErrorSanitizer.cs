@@ -17,7 +17,12 @@ public enum ProviderErrorKind
     ContextLengthExceeded,
     RedirectBlocked,
     ServerError,
-    Overloaded
+    Overloaded,
+    CapacityExhausted,
+    Timeout,
+    NetworkError,
+    SecureConnection,
+    InvalidResponse
 }
 
 public static partial class ProviderErrorSanitizer
@@ -47,6 +52,12 @@ public static partial class ProviderErrorSanitizer
     [GeneratedRegex(@"\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{12,}|AIza[0-9A-Za-z\-_]{20,}|gh[pousr]_[A-Za-z0-9]{16,}|nfp_[A-Za-z0-9]{16,}|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{6,})\b", RegexOptions.Compiled)]
     private static partial Regex KnownSecretTokenRegex();
 
+    [GeneratedRegex(@"\A(?:context size has been exceeded|cannot truncate prompt with n_keep \([0-9]{1,9}\) >= n_ctx \([0-9]{1,9}\)|the number of tokens to keep from the initial prompt is greater than the context length|the input length \([0-9]{1,9}\) exceeds the context length \([0-9]{1,9}\))(?:[.!]|\s*\z)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ContextErrorRegex();
+
+    [GeneratedRegex(@"\A(?:failed to find free space in the kv cache|failed to find a free kv cache slot|no available kv cache slots|could not allocate a kv cache slot)(?:[.!]|\s*\z)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CapacityErrorRegex();
+
     public static string NormalizeProviderId(string? provider) => (provider ?? "").Trim().ToLowerInvariant() switch
     {
         "gemini" => "gemini",
@@ -60,7 +71,9 @@ public static partial class ProviderErrorSanitizer
     internal static async Task<ProviderErrorKind> ClassifyHttpErrorAsync(HttpResponseMessage response, CancellationToken cancellation)
     {
         var fallback = ClassifyStatusCode(response.StatusCode);
-        if (fallback == ProviderErrorKind.RedirectBlocked || response.Content == null) return fallback;
+        if (fallback is ProviderErrorKind.RedirectBlocked or ProviderErrorKind.Authentication
+            or ProviderErrorKind.PermissionDenied || response.Content == null)
+            return fallback;
 
         ReadOnlyMemory<byte>? bytes;
         try
@@ -86,6 +99,8 @@ public static partial class ProviderErrorSanitizer
             402 => ProviderErrorKind.QuotaOrBilling,
             403 => ProviderErrorKind.PermissionDenied,
             404 => ProviderErrorKind.ModelOrEndpointNotFound,
+            408 => ProviderErrorKind.Timeout,
+            413 => ProviderErrorKind.ContextLengthExceeded,
             429 => ProviderErrorKind.RateLimited,
             400 or 422 => ProviderErrorKind.InvalidRequest,
             503 or 529 => ProviderErrorKind.Overloaded,
@@ -158,6 +173,14 @@ public static partial class ProviderErrorSanitizer
                 return ProviderErrorKind.QuotaOrBilling;
             }
 
+            if (mapped is null or ProviderErrorKind.InvalidRequest or ProviderErrorKind.Overloaded
+                && (int)statusCode is 400 or 422 or 500 or 503
+                && ReadErrorMessage(errorObj) is { } message)
+            {
+                if (ContextErrorRegex().IsMatch(message)) return ProviderErrorKind.ContextLengthExceeded;
+                if (CapacityErrorRegex().IsMatch(message)) return ProviderErrorKind.CapacityExhausted;
+            }
+
             if (mapped is { } resolved)
             {
                 // Do not let a generic invalid_request_error downgrade a more specific HTTP status classification.
@@ -170,6 +193,14 @@ public static partial class ProviderErrorSanitizer
         catch (JsonException) { }
 
         return fallback;
+    }
+
+    private static string? ReadErrorMessage(JsonElement obj)
+    {
+        if (obj.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String)
+            return message.GetString()?.Trim();
+        return obj.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String
+            ? error.GetString()?.Trim() : null;
     }
 
     private static string? ReadCodeToken(JsonElement obj, string property)
@@ -193,7 +224,8 @@ public static partial class ProviderErrorSanitizer
             or "402000" or "403001" or "429001" => ProviderErrorKind.QuotaOrBilling,
         "rate_limit_exceeded" or "rate_limit_error" or "resource_exhausted"
             or "429000" or "429002" => ProviderErrorKind.RateLimited,
-        "context_length_exceeded" or "string_above_max_length" or "max_tokens_exceeded" => ProviderErrorKind.ContextLengthExceeded,
+        "context_length_exceeded" or "prompt_too_long" or "max_tokens_exceeded" => ProviderErrorKind.ContextLengthExceeded,
+        "kv_cache_full" or "kv_cache_exhausted" or "no_available_kv_cache_slot" => ProviderErrorKind.CapacityExhausted,
         "model_not_found" or "not_found_error" or "not_found" or "deployment_not_found" => ProviderErrorKind.ModelOrEndpointNotFound,
         "overloaded_error" or "unavailable" or "service_unavailable" => ProviderErrorKind.Overloaded,
         "invalid_request_error" or "invalid_argument" or "bad_request" => ProviderErrorKind.InvalidRequest,
@@ -210,45 +242,56 @@ public static partial class ProviderErrorSanitizer
     }
 
     internal static string FormatHttpErrorMessage(HttpMethod method, HttpStatusCode statusCode, ProviderErrorKind kind,
-        string provider, TimeSpan? retryAfter)
+        string provider, TimeSpan? retryAfter, bool? english = null)
     {
         int code = (int)statusCode;
         string safeProvider = NormalizeProviderId(provider);
+        bool useEnglish = english ?? method != HttpMethod.Get;
         string retrySuffix = retryAfter is { } delay && delay > TimeSpan.Zero
-            ? $" (Retry-After: {(int)Math.Ceiling(delay.TotalSeconds)}s)"
+            ? useEnglish ? $" (Retry-After: {Math.Ceiling(delay.TotalSeconds):0}s)"
+                : $" (مهلة إعادة المحاولة {Math.Ceiling(delay.TotalSeconds):0} ث)"
             : "";
-
-        if (method == HttpMethod.Get)
-        {
-            string hint = kind switch
-            {
-                ProviderErrorKind.Authentication => "تحقق من صحة مفتاح API.",
-                ProviderErrorKind.PermissionDenied => "تحقق من صلاحيات الحساب لهذا العنوان.",
-                ProviderErrorKind.QuotaOrBilling => "تحقق من الرصيد أو حدود الفوترة في حساب المزوّد.",
-                ProviderErrorKind.RateLimited => $"تم بلوغ حدّ الطلبات{retrySuffix}. أعد المحاولة لاحقاً.",
-                ProviderErrorKind.RedirectBlocked => "رفض التطبيق إعادة التوجيه حمايةً لبيانات الاعتماد. تحقق من عنوان API.",
-                ProviderErrorKind.Overloaded or ProviderErrorKind.ServerError => $"خدمة المزوّد غير متاحة مؤقتاً{retrySuffix}.",
-                _ => "اكتب اسم النموذج يدوياً إذا كانت خدمة القائمة غير متاحة."
-            };
-            return $"تعذّر جلب النماذج (HTTP {code} · {safeProvider}). {hint}";
-        }
-
-        string detail = kind switch
-        {
-            ProviderErrorKind.Authentication => "Authentication failed. Verify credentials for this endpoint.",
-            ProviderErrorKind.PermissionDenied => "Access denied. Verify account permissions and endpoint.",
-            ProviderErrorKind.QuotaOrBilling => $"Quota or billing limit reached{retrySuffix}. Check account credit or billing settings.",
-            ProviderErrorKind.RateLimited => $"Rate limit reached{retrySuffix}. Retry this batch after cooldown.",
-            ProviderErrorKind.ModelOrEndpointNotFound => "Model or endpoint not found. Verify the model name and API URL.",
-            ProviderErrorKind.ContextLengthExceeded => "Request exceeded model context length. Reduce batch size and retry.",
-            ProviderErrorKind.InvalidRequest => "Request rejected by provider. Check model and request settings.",
-            ProviderErrorKind.RedirectBlocked => "Endpoint redirected the request; redirects are blocked for credential safety.",
-            ProviderErrorKind.Overloaded => $"Provider service is temporarily overloaded{retrySuffix}. Retry this batch.",
-            ProviderErrorKind.ServerError => $"Provider server error{retrySuffix}. Retry this batch.",
-            _ => $"Inspect quota, credentials and model{retrySuffix}. Retry this batch explicitly."
-        };
-        return $"Provider ({safeProvider}) returned HTTP {code}. {detail}";
+        string prefix = method == HttpMethod.Get
+            ? useEnglish ? "Could not list models" : "تعذّر جلب النماذج"
+            : useEnglish ? "Provider request failed" : "تعذّر تنفيذ طلب المزوّد";
+        return $"{prefix} (HTTP {code} · {safeProvider}){retrySuffix}. {Describe(kind, useEnglish)}";
     }
+
+    public static string Describe(ProviderErrorKind kind, bool english) => kind switch
+    {
+        ProviderErrorKind.Authentication => english ? "Authentication failed. Verify the API key for this connection."
+            : "فشلت المصادقة. تحقّق من مفتاح API لهذا الاتصال.",
+        ProviderErrorKind.PermissionDenied => english ? "Access denied. Verify account permissions for this connection."
+            : "رُفض الوصول. تحقّق من صلاحيات الحساب لهذا الاتصال.",
+        ProviderErrorKind.QuotaOrBilling => english ? "Check account credit, quota or billing settings."
+            : "تحقّق من رصيد الحساب أو حصته أو إعدادات الفوترة.",
+        ProviderErrorKind.RateLimited => english ? "The provider limited request frequency. Retry after the wait."
+            : "بلغت الطلبات الحدّ المسموح به. أعد المحاولة بعد انتهاء المهلة.",
+        ProviderErrorKind.ModelOrEndpointNotFound => english ? "Verify the model name and API address."
+            : "تحقّق من اسم النموذج وعنوان API.",
+        ProviderErrorKind.ContextLengthExceeded => english ? "The request exceeds a size or context limit. Reduce the batch size or choose a model with a larger context."
+            : "تجاوز الطلب حدّ الحجم أو السياق. قلّل حجم الدفعة أو اختر نموذجًا بسياق أوسع.",
+        ProviderErrorKind.InvalidRequest => english ? "The provider rejected the request. Check model and request settings."
+            : "رفض المزوّد الطلب. تحقّق من إعدادات النموذج والطلب.",
+        ProviderErrorKind.RedirectBlocked => english ? "The endpoint redirected the request. Verify the API address."
+            : "أعاد الخادم توجيه الطلب. تحقّق من عنوان API.",
+        ProviderErrorKind.CapacityExhausted => english ? "The model reported insufficient inference capacity. Reduce concurrent workers or batch size."
+            : "أبلغ النموذج عن عدم توفّر سعة كافية للاستدلال. قلّل عدد العاملين المتزامنين أو حجم الدفعة.",
+        ProviderErrorKind.Overloaded => english ? "The provider reported temporary unavailability. Try again after the wait."
+            : "أبلغ المزوّد عن عدم توفّر الخدمة مؤقتًا. أعد المحاولة بعد انتهاء المهلة.",
+        ProviderErrorKind.ServerError => english ? "The provider returned a server error. Check the service and retry."
+            : "أعاد المزوّد خطأ في الخادم. تحقّق من الخدمة وأعد المحاولة.",
+        ProviderErrorKind.Timeout => english ? "The request timed out and delivery is uncertain. Check the provider before retrying."
+            : "انتهت مهلة الطلب وحالة وصوله غير مؤكدة. تحقّق من المزوّد قبل إعادة المحاولة.",
+        ProviderErrorKind.NetworkError => english ? "The connection to the provider failed. Check the network and provider availability."
+            : "تعذّر الاتصال بالمزوّد. تحقّق من الشبكة وتوفّر خدمة المزوّد.",
+        ProviderErrorKind.SecureConnection => english ? "The HTTPS connection could not be verified. Check the provider certificate."
+            : "تعذّر التحقّق من اتصال HTTPS. تحقّق من شهادة المزوّد.",
+        ProviderErrorKind.InvalidResponse => english ? "The provider returned an invalid response. Retry the affected entries."
+            : "أعاد المزوّد استجابة غير صالحة. أعد محاولة النصوص المتأثرة.",
+        _ => english ? "Check the provider and request settings before retrying."
+            : "تحقّق من المزوّد وإعدادات الطلب قبل إعادة المحاولة."
+    };
 
     internal static string FormatTransportError(HttpRequestError error) => error switch
     {
@@ -263,14 +306,42 @@ public static partial class ProviderErrorSanitizer
     };
 
     public static string SanitizeDiagnostic(Exception error, IEnumerable<string>? knownSecrets = null,
+        int maxLength = DefaultMaxDiagnosticLength) => SanitizeDiagnostic(error, true, knownSecrets, maxLength);
+
+    public static string SanitizeDiagnostic(Exception error, bool english, IEnumerable<string>? knownSecrets = null,
         int maxLength = DefaultMaxDiagnosticLength)
     {
         ArgumentNullException.ThrowIfNull(error);
-        if (error is JsonException)
-            return "أعاد الخادم استجابة JSON غير صالحة.";
+        if (error is HttpRequestException { StatusCode: { } status } http)
+            return FormatHttpErrorMessage(HttpMethod.Post, status, ProviderRetry.Kind(error),
+                (error as ProviderHttpException)?.Provider ?? "", (http as ProviderHttpException)?.RetryAfter, english);
+        if (error is HttpRequestException or TimeoutException or TaskCanceledException or IOException)
+            return Describe(ProviderRetry.Kind(error), english);
+        if (error is JsonException or InvalidDataException or KeyNotFoundException)
+            return Describe(ProviderErrorKind.InvalidResponse, english);
         if (error is OperationCanceledException and not TaskCanceledException)
             return "أُلغي الطلب.";
         return SanitizeText(error.Message, knownSecrets, maxLength);
+    }
+
+    // A saved diagnostic may have been produced under a different UI language.
+    // Reconstruct only known descriptions, never display a provider's arbitrary body.
+    public static string LocalizeDiagnostic(string text, bool english)
+    {
+        foreach (var kind in Enum.GetValues<ProviderErrorKind>())
+        {
+            string original = Describe(kind, !english);
+            if (text == original) return Describe(kind, english);
+            if ((text.StartsWith("Provider request failed (HTTP ", StringComparison.Ordinal)
+                || text.StartsWith("تعذّر تنفيذ طلب المزوّد (HTTP ", StringComparison.Ordinal))
+                && text.EndsWith(original, StringComparison.Ordinal))
+            {
+                int start = text.IndexOf("HTTP ", StringComparison.Ordinal) + 5;
+                if (int.TryParse(text.AsSpan(start, 3), out int status) && status is >= 100 and < 600)
+                    return $"HTTP {status} · {Describe(kind, english)}";
+            }
+        }
+        return text;
     }
 
     public static string SanitizeUserFacing(Exception error, IEnumerable<string>? knownSecrets = null)

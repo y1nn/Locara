@@ -669,9 +669,12 @@ public partial class MainWindow:Window
         }
         catch (Exception ex)
         {
-            string safeMessage = StudioStrings.Error(ex);
+            string safeMessage = keepTranslationInteractive && ex is System.Net.Http.HttpRequestException or TimeoutException or System.Text.Json.JsonException
+                ? ProviderErrorSanitizer.SanitizeDiagnostic(ex, english: English)
+                : StudioStrings.Error(ex);
             Notify(safeMessage, NoticeKind.Error);
-            MessageBox.Show(this, safeMessage, "Locara", MessageBoxButton.OK, MessageBoxImage.Information);
+            if (!keepTranslationInteractive)
+                MessageBox.Show(this, safeMessage, "Locara", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         finally
         {

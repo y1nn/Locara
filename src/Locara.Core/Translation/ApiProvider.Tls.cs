@@ -111,7 +111,7 @@ public sealed partial class ApiProvider
         catch (AuthenticationException)
         {
             throw new HttpRequestException(HttpRequestError.SecureConnectionError,
-                $"تعذّر التحقق من اتصال HTTPS مع {address.Authority}. تحقق من صلاحية الشهادة.");
+                "تعذّر التحقق من اتصال HTTPS مع خادم المزوّد. تحقق من صلاحية الشهادة.");
         }
         catch (SocketException)
         {
@@ -128,7 +128,12 @@ public sealed partial class ApiProvider
             if (pin == null && !inspect && options.Provider.Equals("openai-compatible", StringComparison.OrdinalIgnoreCase))
                 detail += " إذا كانت الشهادة ذاتية التوقيع، اضغط «جلب النماذج» لمراجعتها.";
             throw new HttpRequestException(HttpRequestError.SecureConnectionError,
-                $"تعذّر التحقق من اتصال HTTPS مع {address.Authority}. {detail}");
+                $"تعذّر التحقق من اتصال HTTPS مع خادم المزوّد. {detail}");
+        }
+        catch (HttpRequestException error) when (error is
+            { HttpRequestError: HttpRequestError.ConnectionError, InnerException: SocketException { SocketErrorCode: SocketError.ConnectionRefused } })
+        {
+            throw new ProviderConnectionException();
         }
         catch (HttpRequestException error)
         {
@@ -167,7 +172,7 @@ public sealed partial class ApiProvider
 
 public sealed class PrivateServerCertificateException(Uri endpoint, string fingerprint, Exception? cause)
     : HttpRequestException(HttpRequestError.SecureConnectionError,
-        $"تعذّر التحقق من اتصال HTTPS مع {endpoint.Authority}. قدّم الخادم شهادة ذاتية التوقيع.", cause)
+        "قدّم خادم المزوّد شهادة HTTPS ذاتية التوقيع. راجع بصمتها قبل اعتمادها.", cause)
 {
     public Uri Endpoint { get; } = endpoint;
     public string Fingerprint { get; } = fingerprint;

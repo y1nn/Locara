@@ -293,9 +293,13 @@ public partial class MainWindow
         if (ContinueToBotsBtn != null)
             ContinueToBotsBtn.Visibility = includedUnits > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        FilesSelectionSummary.Text = English ? $"{includedFiles:N0} included · {includedUnits:N0} lines · {excludedFiles:N0} files excluded" : excludedFiles == 0 && excludedUnits == 0
-            ? (StudioStrings.English ? $"Included {includedFiles:N0} files ({includedUnits:N0} lines)" : $"المفعّل للترجمة: {includedFiles:N0} ملف ({includedUnits:N0} نص)")
-            : (StudioStrings.English ? $"Included {includedFiles:N0} files ({includedUnits:N0} lines) · Excluded {excludedFiles:N0} files ({excludedUnits:N0} lines)" : $"المفعّل للترجمة: {includedFiles:N0} ملف ({includedUnits:N0} نص)  ·  المستبعد: {excludedFiles:N0} ملف ({excludedUnits:N0} نص)");
+        string includedLineLabel = includedUnits == 1 ? "line" : "lines";
+        string excludedFileLabel = excludedFiles == 1 ? "file" : "files";
+        FilesSelectionSummary.Text = English
+            ? $"{includedFiles:N0} included · {includedUnits:N0} {includedLineLabel} · {excludedFiles:N0} {excludedFileLabel} excluded"
+            : excludedFiles == 0 && excludedUnits == 0
+                ? $"المفعّل للترجمة: {includedFiles:N0} ملف ({includedUnits:N0} نص)"
+                : $"المفعّل للترجمة: {includedFiles:N0} ملف ({includedUnits:N0} نص)  ·  المستبعد: {excludedFiles:N0} ملف ({excludedUnits:N0} نص)";
 
         FilesGuardBanner.Visibility = Visibility.Visible;
         UpdateHeaderPrimaryVisibility();

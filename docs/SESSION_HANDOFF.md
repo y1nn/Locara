@@ -1,6 +1,10 @@
 # Locara — Maintainer & Developer Reference
 
-Concise engineering reference for maintaining and extending **Locara** (`v1.9.0`, December 2026).
+Concise engineering reference for maintaining and extending **Locara** (`v1.9.1` development, December 2026).
+
+### Studio 1.9.1
+
+Check the saved session counts in Setup or Progress before starting a new session. Resume keeps the original membership and batch boundaries. It can use the current worker count and speed. A new session replaces the previous resume point while preserving saved targets. Use **Retry missing lines** for eligible terminal failures. Check provider usage before acknowledging an interrupted request. **Preview saved drafts** runs separately and can include eligible drafts elsewhere in the project. Preview validation checks output files and does not establish in-game rendering. See [state and invalidation](../ARCHITECTURE.md#state-and-invalidation) for checkpoint and count semantics.
 
 ### Studio 1.9.0
 
@@ -31,7 +35,7 @@ Run `scripts/Publish-Windows.ps1` to build both application entry points. The Wi
   dotnet restore Locara.slnx --locked-mode
   dotnet build Locara.slnx -c Release --no-restore -p:TreatWarningsAsErrors=true
   dotnet test Locara.slnx -c Release --no-build
-  # Fast local iteration (skips 7 Slow scale tests):
+  # Fast local iteration (excludes tests marked Slow)
   dotnet test Locara.slnx -c Release --no-build --filter "Category!=Slow"
   ```
 - **Continuous Integration:** [CI](../.github/workflows/ci.yml) runs the privacy guard, locked NuGet restore, Release build, xUnit suite and Windows packaging checks. Pull requests run the fast suite. Main pushes and manual runs exercise full packaging without uploading or publishing. Only version tag pushes upload the current package pair and start the release job.
@@ -42,7 +46,7 @@ Run `scripts/Publish-Windows.ps1` to build both application entry points. The Wi
   ```
   *(Pass `-Dotnet 'path\to\dotnet.exe'` if using a side-by-side .NET 10 SDK installation.)*
   The packaging script verifies the four entries against their source files and runs the privacy and checksum checks before moving the pair into its release directory. To recheck a downloaded ZIP, place the matching `.sha256` file beside it and run `./scripts/Test-WindowsPackage.ps1 -ArchivePath ./Locara-windows-x64.zip`. Pattern checks cannot rule out every private value. A matching checksum confirms integrity against that checksum file and does not authenticate its publisher.
-  The verifier scans decompressed ZIP members for local paths, account names and credential patterns, including UTF-16LE text. It does not unpack nested resources. When changing dependencies, review new CodeView path digests and native runtime source paths before allowing them in the executable.
+  The verifier scans decompressed ZIP members for local paths, account names and credential patterns, including UTF-16LE text. It inspects supported .NET single-file bundles, embedded PE and Portable PDB resources, and the standalone player embedded in Studio. When changing dependencies, review new CodeView path digests and native runtime source paths before allowing them in the executable.
 
 - **Isolated Windows update check.** Use trusted binaries only. After the Release build, supply an older standalone executable, the candidate ZIP with its matching checksum, and the pinned SDK executable.
   ```powershell

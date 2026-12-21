@@ -220,8 +220,9 @@ public sealed class BotPipelineHardeningTests
         });
         Assert.Equal((1, 1, 0), (result.Completed, result.Saved, result.Unknown));
         Assert.Contains(collector.Activities, a => a.Stage == "متوقف");
-        Assert.Equal("route denied", Assert.Single(team.Notes(plan)).Issue);
-        Assert.Contains("route denied", result.PauseReason);
+        Assert.Contains("HTTP 403", Assert.Single(team.Notes(plan)).Issue);
+        Assert.Contains("HTTP 403", result.PauseReason);
+        Assert.DoesNotContain("route denied", result.PauseReason);
         store.Execute("UPDATE team_runs SET supervisor_error='scout denied', supervisor_inflight=0 WHERE id=$id", ("$id", plan.Id));
         Assert.Contains(team.Notes(plan), n => n.Issue == "scout denied");
     }
@@ -291,7 +292,9 @@ public sealed class BotPipelineHardeningTests
         if (sharedAuthFailure)
         {
             await Assert.ThrowsAsync<HttpRequestException>(() => team.Run(plan, Options, null, send: Send));
-            Assert.Equal("scout unavailable", Assert.Single(team.Notes(plan)).Issue);
+            var issue = Assert.Single(team.Notes(plan)).Issue;
+            Assert.Contains("HTTP 403", issue);
+            Assert.DoesNotContain("scout unavailable", issue);
         }
         else
         {

@@ -356,7 +356,7 @@ public partial class MainWindow
         string workersLabel = FormatWorkersLabel(SelectedWorkers());
         int batchSize = SelectedBatchSize();
         BotAdvancedSummaryText.Text = L($"خيارات متقدمة · {workersLabel} · {batchSize} نصًا للدفعة",
-            $"Advanced · {SelectedWorkers()} workers · {batchSize} lines per batch");
+            $"Advanced · {workersLabel} · {batchSize} lines per batch");
     }
 
     private void RefreshProviderSummary()
@@ -705,7 +705,7 @@ public partial class MainWindow
             ? Visibility.Visible : Visibility.Collapsed;
         StartTranslationPrimary.Content = setup
             ? L("إعداد اتصال النموذج", "Set up model")
-            : ResumeTeamPrimary.Visibility == Visibility.Visible
+            : ResumeTeamPrimary.Visibility == Visibility.Visible || RetryMissingBtn?.Visibility == Visibility.Visible
                 ? L("بدء جلسة جديدة", "New session")
                 : L("بدء الترجمة", "Start translation");
     }
@@ -722,7 +722,7 @@ public partial class MainWindow
         // Persistence replaces all runs for the source, including other packages.
         if (team.Latest is not { } latest) return null;
         var summary = team.Summary(latest);
-        return summary.Completed < summary.Total ? latest.Id : null;
+        return RunOutcome.NeedsAttention(summary) ? latest.Id : null;
     }
 
     private bool ConfirmReplacingSession()
@@ -945,24 +945,88 @@ public partial class MainWindow
 
     private async void ResumeTeamQuick(object sender, RoutedEventArgs e) => await ResumeTeamQuickCore();
 
-    private async Task ResumeTeamQuickCore()
+    private async void PreviewSavedDraftsClick(object sender, RoutedEventArgs e)
     {
-        if (preparingTeam || projectPath is not { } path || work != null) return;
-        TeamPlan plan;
-        bool savedReviewer;
+        if (projectPath is not { } path || work != null || openingProject || preparingTeam) return;
+        string password = ZipPassword.Password;
+        await Run(async cancellation =>
+        {
+            bool active = true;
+            var stages = new Progress<DraftPreviewStage>(stage =>
+            {
+                if (!active || projectPath != path) return;
+                Notify(stage switch
+                {
+                    DraftPreviewStage.Preparing => L("جارٍ تجهيز معاينة المسودات…", "Preparing draft preview…"),
+                    DraftPreviewStage.Building => L("جارٍ بناء حزمة المعاينة…", "Building preview package…"),
+                    _ => L("جارٍ التحقق من ملفات المعاينة…", "Validating preview files…")
+                }, NoticeKind.Progress);
+            });
+            try
+            {
+                var preview = await Task.Run(() =>
+                {
+                    using var project = new ProjectStore(path);
+                    return new ProjectService(project).BuildDraftPreview(password, cancellation, stages);
+                }, cancellation);
+                if (preview == null)
+                {
+                    Notify(L("لا توجد تغييرات مؤهلة للمعاينة.", "No eligible changes to preview."), NoticeKind.Warning);
+                    return;
+                }
+                packagePath = preview.Directory;
+                SetBuildDetails(() => L("معاينة المسودات جاهزة\n", "Draft preview ready\n") + preview.Directory);
+                Notify(L("اكتمل بناء المعاينة والتحقق من ملفاتها.", "Preview built and files verified."), NoticeKind.Success);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                var hint = error is IOException or UnauthorizedAccessException
+                    ? L("تحقّق من مجلد الإخراج وصلاحيات الكتابة والمساحة المتاحة.",
+                        "Check the output folder, write access and available space.")
+                    : StudioStrings.Error(error);
+                Notify(L("تعذّرت المعاينة. بقيت المسودات محفوظة. ", "Preview failed. Drafts are saved. ")
+                    + hint + L(" ثم أعد المعاينة فقط.", " Then retry preview only."), NoticeKind.Error);
+            }
+            finally { active = false; }
+        });
+    }
+
+    private async void RetryMissingClick(object sender, RoutedEventArgs e) => await ResumeTeamQuickCore(retryMissing: true);
+
+    private async Task ResumeTeamQuickCore(bool retryMissing = false)
+    {
+        if (preparingTeam || projectPath is not { } path || work != null || !SaveEdits()) return;
+        preparingTeam = true;
         try
         {
-            (plan, savedReviewer) = await Task.Run(() => ReadLatestTeam(path,
-                (team, active) => (active, team.RequiresSavedReviewer(active))));
+            var (plan, savedReviewer, progress) = await Task.Run(() => ReadLatestTeam(path,
+                (team, active) => (active, team.RequiresSavedReviewer(active), team.Summary(active))));
+            if (path != projectPath || openingProject || work != null || !IsLoaded) return;
+            Tabs.SelectedItem = TranslationPage;
+            if (retryMissing && progress.Outcome is not { Retryable: > 0 })
+            {
+                UpdateOverview();
+                Notify(L("تغيّر النطاق. لا توجد نصوص آمنة لإعادة المحاولة.", "Scope changed. No missing lines are safe to retry."), NoticeKind.Warning);
+                return;
+            }
+            var currentSettings = ReadInlineTeamSettings(plan.Settings.ReviewDrafts);
+            if (!TryPrepareTeam(currentSettings, out var options, out var profiles, structuralOnly: true)) return;
+            if (progress.Unknown > 0)
+            {
+                if (MessageBox.Show(this, L(
+                    $"نتيجة {progress.Unknown} طلب غير معروفة. راجع سجل المزوّد أولًا. قد تُحتسب تكلفة مكرّرة. هل تسمح بإعادة الإرسال؟",
+                    $"Delivery of {progress.Unknown} request(s) is unknown. Check provider usage first. Sending again may cost extra. Authorize resend?"),
+                    "Locara", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                using var project = new ProjectStore(path);
+                new TranslationTeam(project).Acknowledge(plan, progress);
+            }
+            bool fastMode = SelectedFastMode() && !plan.Settings.ReviewDrafts;
+            await RunTeamLive(path, plan, options, profiles, saveSettings: true,
+                overrideWorkers: SelectedWorkers(), overrideFastMode: fastMode, overrideSettings: currentSettings,
+                savedReviewer: !retryMissing && savedReviewer, retryMissing: retryMissing);
         }
-        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); return; }
-        if (path != projectPath || openingProject || work != null || !IsLoaded) return;
-        Tabs.SelectedItem = TranslationPage;
-        var currentSettings = ReadInlineTeamSettings(plan.Settings.ReviewDrafts);
-        if (!TryPrepareTeam(currentSettings, out var options, out var profiles, structuralOnly: true)) return;
-        bool fastMode = SelectedFastMode() && !plan.Settings.ReviewDrafts;
-        await RunTeamLive(path, plan, options, profiles, saveSettings: true,
-            overrideWorkers: SelectedWorkers(), overrideFastMode: fastMode, overrideSettings: currentSettings, savedReviewer: savedReviewer);
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
+        finally { preparingTeam = false; }
     }
 
     private async void ResumeTeam(object sender, RoutedEventArgs e) => await ResumeTeamQuickCore();
@@ -1228,7 +1292,7 @@ public partial class MainWindow
     }
 
     private void PrepareLiveAgentsGrid(TeamPlan plan, ProviderOptions options, IReadOnlyDictionary<string, ProviderOptions> profiles,
-        TeamSettings activeSettings, int workers, bool fastMode)
+        TeamSettings activeSettings, int workers, bool fastMode, bool selective)
     {
         liveAgents.Clear();
         agentByWorker.Clear();
@@ -1238,11 +1302,11 @@ public partial class MainWindow
         if (NavTranslation != null) NavTranslation.Tag = StudioStrings.L("نشط ●", "Active ●");
         if (LoreBotBadge != null)
         {
-            LoreBotBadge.Text = !fastMode && plan.UseSupervisor ? StudioStrings.L("يحلّل الآن ●", "Analyzing ●") : StudioStrings.L("مسرد محفوظ", "Saved glossary");
+            LoreBotBadge.Text = !selective && !fastMode && plan.UseSupervisor ? StudioStrings.L("يحلّل الآن ●", "Analyzing ●") : StudioStrings.L("مسرد محفوظ", "Saved glossary");
             LoreBotBadge.SetResourceReference(TextBlock.ForegroundProperty, "AccentIndicator");
         }
 
-        if (!fastMode && plan.UseSupervisor)
+        if (!selective && !fastMode && plan.UseSupervisor)
         {
             var supTarget = TranslationTeam.ResolveAssignment(activeSettings, options, profiles, 0, "supervisor");
             var sup = new AgentRow
@@ -1310,7 +1374,7 @@ public partial class MainWindow
     private static string RoleText(AgentActivity act) => !English ? act.Role : act.WorkerId == 0 ? "Scout"
         : act.Role.StartsWith("مدقق", StringComparison.Ordinal) ? "Reviewer" : "Translator";
 
-    private static string ActivityText(AgentActivity act) => !English ? act.Detail : act.WorkerId == 0 ? StudioStrings.Stage(act.Stage)
+    private static string ActivityText(AgentActivity act) => !English ? StudioStrings.Diagnostic(act.Detail) : act.WorkerId == 0 ? StudioStrings.Stage(act.Stage)
         : $"{StudioStrings.Stage(act.Stage)} · batch {act.BatchId} · {act.RowCount} lines";
 
     private void AppendLiveEvent(Func<string> text)
@@ -1321,14 +1385,16 @@ public partial class MainWindow
 
     private async Task<bool> RunTeamLive(string path, TeamPlan plan, ProviderOptions options,
         IReadOnlyDictionary<string, ProviderOptions> profiles, bool saveSettings,
-        int overrideWorkers, bool overrideFastMode, TeamSettings overrideSettings, string? confirmedPlanId = null, bool savedReviewer = false)
+        int overrideWorkers, bool overrideFastMode, TeamSettings overrideSettings, string? confirmedPlanId = null, bool savedReviewer = false,
+        bool retryMissing = false)
     {
+        bool selective = retryMissing || plan.HasInterruptedRecovery;
         try
         {
             var effective = overrideSettings with { ShortenLength = plan.Settings.ShortenLength, ReviewDrafts = plan.Settings.ReviewDrafts };
             ProviderReadiness.CheckRoutes(options, effective, profiles, Math.Min(Math.Max(1, overrideWorkers), plan.Batches.Length),
                 // Core keeps the captured worker count for supervision, even when concurrency changes.
-                !overrideFastMode && (plan with { Settings = effective }).UseSupervisor,
+                !selective && !overrideFastMode && (plan with { Settings = effective }).UseSupervisor,
                 savedReviewer: savedReviewer);
         }
         catch (Exception error) { ShowSetupFailure(error); return false; }
@@ -1346,13 +1412,16 @@ public partial class MainWindow
               "This run can replace approved lines or return them to drafts. Continue?"),
             "Locara", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return false;
         if (!SaveEdits()) return false;
-        string password = ZipPassword.Password;
-        bool approveReviewed = AllowAutomaticApproval;
+        bool approveReviewed = !selective && AllowAutomaticApproval;
         int workers = Math.Clamp(overrideWorkers, 1, Math.Max(1, Math.Min(16, plan.Batches.Length)));
-        PrepareLiveAgentsGrid(plan, options, profiles, overrideSettings, workers, overrideFastMode);
+        PrepareLiveAgentsGrid(plan, options, profiles, overrideSettings, workers, overrideFastMode, selective);
+        RetryMissingBtn.Visibility = TeamPreviewBtn.Visibility = Visibility.Collapsed;
+        LiveCapacityText.Text = LiveCostText.Text = "";
+        if (selective) LiveMonitorTitle.Text = L("إعادة محاولة المعلّق فقط…", "Retrying missing lines only…");
 
         var baseline = ComputeBaselineUsageSummary();
         double liveSessionCost = 0;
+        bool sawLocal = false, sawRemote = false;
         long liveSessionRequests = 0;
         int liveUnknownPriceModels = 0;
 
@@ -1365,11 +1434,21 @@ public partial class MainWindow
         {
             if (!acceptingProgress || work == null || projectPath != path || !IsLoaded) return;
             if (initialSaved < 0) { initialSaved = value.Saved; initialCompleted = value.Completed; }
+            if (value.Activity?.LocalRoute is { } local)
+            {
+                sawLocal |= local;
+                sawRemote |= !local;
+                LiveCostText.Text = sawLocal && !sawRemote ? L("محلي · دون رسوم API", "Local · no API charge")
+                    : sawLocal ? L("محلي وخارجي · تكلفة تقديرية", "Mixed routes · estimated cost")
+                    : L("خارجي · التكلفة حسب الاستخدام", "Remote · usage-based cost");
+            }
             if (value.Activity?.DeltaTokens is { } delta
                 && (delta.TotalTokens > 0 || delta.InputTokens > 0 || delta.OutputTokens > 0))
             {
                 liveSessionRequests++;
                 var (price, _) = ResolveModelPrice(value.Activity.Model);
+                if (value.Activity.LocalRoute == true)
+                    price = null;
                 if (price != null)
                 {
                     long deltaTotal = delta.TotalTokens > 0 ? delta.TotalTokens : delta.InputTokens + delta.OutputTokens;
@@ -1377,12 +1456,15 @@ public partial class MainWindow
                         new ModelUsageEntry("", value.Activity.Model, 1, delta.InputTokens, delta.OutputTokens, delta.ExtraThinkingTokens, deltaTotal, 0),
                         price);
                 }
-                else
+                else if (value.Activity.LocalRoute != true)
                 {
                     liveUnknownPriceModels++;
                 }
                 double totalCost = baseline.Cost + liveSessionCost;
                 int totalUnknown = baseline.UnknownPriceModels + liveUnknownPriceModels;
+                if (sawRemote)
+                    LiveCostText.Text = liveUnknownPriceModels > 0 ? L("تكلفة الجلسة غير معروفة", "Session cost unknown")
+                        : L($"تقدير الجلسة {FormatUsd(liveSessionCost)}", $"Session estimate {FormatUsd(liveSessionCost)}");
                 OverviewTotalCost.Text = totalUnknown > 0 && totalCost == 0
                     ? StudioStrings.L("حدد السعر", "Set price")
                     : totalUnknown > 0 ? $"{FormatUsd(totalCost)}+" : FormatUsd(totalCost);
@@ -1415,25 +1497,13 @@ public partial class MainWindow
                         team.Settings = overrideSettings with { ReviewDrafts = false };
                     TeamProgress status = await team.Run(plan, options, progress, cancellation,
                         approveReviewed: approveReviewed, overrideWorkers: workers, overrideFastMode: overrideFastMode,
-                        profiles: profiles, overrideSettings: overrideSettings, drainAfterCurrentBatch: drainToken);
-                    string? output = null;
-                    if (status.Saved > 0 && status.Completed >= status.Total)
-                    {
-                        var service = new ProjectService(project);
-                        var preview = service.Preview(password: password, cancellation: cancellation);
-                        if (preview.ChangedFiles.Count > 0)
-                        {
-                            output = service.Build(Path.Combine(path, "outputs", "team-" + Guid.NewGuid().ToString("N")),
-                                password: password, cancellation: cancellation, reviewed: preview, overlayOnly: true).Directory;
-                            project.LastOutput = output;
-                        }
-                    }
+                        profiles: profiles, overrideSettings: overrideSettings, drainAfterCurrentBatch: drainToken, retryMissing: retryMissing);
                     var allNotes = team.Notes(plan);
                     var flaggedIds = team.ReadFlaggedNoteUnitIds(plan);
                     int validSuggestions = allNotes.Count(n => !string.IsNullOrWhiteSpace(n.Id) && !string.IsNullOrWhiteSpace(n.Suggestion));
                     int manualSkipped = allNotes.Count(n => n.Issue.Contains("تغيّر السطر", StringComparison.Ordinal));
                     var review = simpleMode && RunOutcome.IsComplete(status) ? WorkflowReview.Read(project, cancellation) : null;
-                    return (status, output, notes: allNotes.Count, flaggedIds, validSuggestions, manualSkipped, review);
+                    return (status, notes: allNotes.Count, flaggedIds, validSuggestions, manualSkipped, review);
                 }, cancellation);
 
                 acceptingProgress = false;
@@ -1474,6 +1544,11 @@ public partial class MainWindow
                         Notify((StudioStrings.English ? $"Run complete · {result.status.Saved:N0} translations saved." : $"اكتمل التشغيل بنجاح — حُفظت {result.status.Saved:N0} ترجمة صافية."), NoticeKind.Success);
                     }
                 }
+                else if (result.status.Unknown > 0 || result.status.Completed >= result.status.Total)
+                {
+                    LiveMonitorTitle.Text = IncompleteTitle(result.status);
+                    Notify(LiveMonitorTitle.Text + " · " + FormatTeamStatus(result.status), NoticeKind.Warning);
+                }
                 else
                 {
                     LiveMonitorTitle.Text = StudioStrings.L("توقّف التشغيل مع حفظ جميع الدفعات المكتملة", "Run stopped. Completed batches saved.");
@@ -1482,11 +1557,6 @@ public partial class MainWindow
                         : StudioStrings.L("توقّف التشغيل وحُفظت النتائج المكتملة؛ يمكنك الاستئناف في أي وقت.", "Run paused. Completed results saved. Resume anytime."), NoticeKind.Warning);
                 }
 
-                if (result.output != null)
-                {
-                    packagePath = result.output;
-                    SetBuildDetails(() => StudioStrings.L("معاينة الفريق جاهزة\n", "Team preview ready\n") + result.output);
-                }
                 if (approveReviewed && result.status.Saved > 0)
                     SyncProjectApprovedToSharedMemoryBackground(path);
                 _ = ReloadLoreAndGlossariesAsync();
@@ -1521,7 +1591,7 @@ public partial class MainWindow
     {
         double percent = value.Total == 0 ? 0 : value.Completed * 100.0 / value.Total;
         LiveProgressBar.Value = percent;
-        LiveProgressText.Text = (StudioStrings.English ? $"{value.Completed:N0} / {value.Total:N0} batches ({percent:0.0}%)" : $"{value.Completed:N0} / {value.Total:N0} دفعة ({percent:0.0}%)");
+        LiveProgressText.Text = (StudioStrings.English ? $"{value.Completed:N0} / {value.Total:N0} {(value.Total == 1 ? "batch" : "batches")} ({percent:0.0}%)" : $"{value.Completed:N0} / {value.Total:N0} دفعة ({percent:0.0}%)");
 
         var usage = value.Usage;
         LiveTokensTotal.Text = usage.TotalTokens > 0 ? usage.TotalTokens.ToString("N0") : (StudioStrings.English ? $"{usage.Characters:N0} characters" : $"{usage.Characters:N0} حرف");
@@ -1531,8 +1601,16 @@ public partial class MainWindow
             LiveTokensBreakdown.Text = StudioStrings.L("المزوّد لم يُرجع عدّاد توكنز — يُعرض عدد الأحرف", "Provider returned no token counts. Showing characters.");
         SavedTeamSummary.Text = FormatTeamStatus(value);
 
-        LiveRequestsText.Text = (StudioStrings.English ? $"{usage.Requests:N0} requests" : $"{usage.Requests:N0} طلب");
-        LiveSavedText.Text = value.Saved.ToString("N0");
+        LiveRequestsText.Text = (StudioStrings.English ? (usage.Requests == 1 ? "1 request" : $"{usage.Requests:N0} requests") : $"{usage.Requests:N0} طلب");
+        LiveSavedText.Text = SavedCount(value);
+        if (value.Capacity is { } capacity)
+        {
+            LiveCapacityText.Text = L(
+                $"العمّال النشطون {capacity.ActiveWorkers} · الحد الفعلي {capacity.EffectiveWorkers} من {capacity.RequestedWorkers} مطلوب",
+                $"Active workers {capacity.ActiveWorkers} · Effective limit {capacity.EffectiveWorkers} of {capacity.RequestedWorkers} requested");
+            if (capacity.EffectiveWorkers < capacity.RequestedWorkers)
+                LiveCapacityText.Text += " · " + ProviderErrorSanitizer.Describe(capacity.Reason, English);
+        }
 
         int sessionSaved = Math.Max(0, value.Saved - initialSaved);
         int sessionBatches = Math.Max(0, value.Completed - initialCompleted);
@@ -1550,7 +1628,7 @@ public partial class MainWindow
         }
         else if (value.Completed >= value.Total && value.Total > 0)
         {
-            LiveEtaText.Text = StudioStrings.L("مكتمل", "Complete");
+            LiveEtaText.Text = L("انتهت الدفعات", "Batches finished");
         }
 
         if (value.Activity is { } act)
@@ -1568,7 +1646,7 @@ public partial class MainWindow
             row.Stage = act.Stage;
             row.BatchLabel = act.BatchId > 0 ? $"#{act.BatchId}" : "—";
             if (act.Stage == "مكتمل") row.CompletedCount += act.RowCount;
-            row.Detail = act.Detail;
+            row.Detail = StudioStrings.Diagnostic(act.Detail);
 
             int activeNow = liveAgents.Count(a => a.WorkerId > 0 && a.RawStage is not
                 ("" or "انتهى" or "مكتمل" or "متوقف" or "جاهز" or TranslationTeam.ScoutFallbackStage));
@@ -1593,6 +1671,8 @@ public partial class MainWindow
 
     private void UpdateIdleMonitor(TeamProgress? progress, int notesCount, TeamPlan? plan)
     {
+        LiveCapacityText.Text = LiveCostText.Text = "";
+        RetryMissingBtn.Visibility = TeamPreviewBtn.Visibility = SavedScopeText.Visibility = Visibility.Collapsed;
         if (progress == null)
         {
             LiveMonitorTitle.Text = StudioStrings.L("لوحة مراقبة الوكلاء والتوكنز", "Agent and token monitor");
@@ -1615,10 +1695,12 @@ public partial class MainWindow
         }
 
         double percent = progress.Total == 0 ? 0 : progress.Completed * 100.0 / progress.Total;
-        LiveMonitorTitle.Text = progress.Completed < progress.Total ? StudioStrings.L("تشغيل محفوظ جاهز للاستئناف", "Saved run ready to resume") : StudioStrings.L("ملخّص آخر تشغيل مكتمل", "Last completed run");
+        LiveMonitorTitle.Text = RunOutcome.IsComplete(progress)
+            ? L("اكتملت نصوص الجلسة المحفوظة", "Saved session lines translated")
+            : IncompleteTitle(progress);
         LiveProgressBar.Value = percent;
-        LiveProgressText.Text = (StudioStrings.English ? $"{progress.Completed:N0} / {progress.Total:N0} batches ({percent:0.0}%)" : $"{progress.Completed:N0} / {progress.Total:N0} دفعة ({percent:0.0}%)");
-        LiveEtaText.Text = progress.Completed < progress.Total ? (StudioStrings.English ? $"{progress.Total - progress.Completed:N0} batches left" : $"متبقي {progress.Total - progress.Completed:N0} دفعة") : StudioStrings.L("مكتمل", "Complete");
+        LiveProgressText.Text = (StudioStrings.English ? $"{progress.Completed:N0} / {progress.Total:N0} {(progress.Total == 1 ? "batch" : "batches")} ({percent:0.0}%)" : $"{progress.Completed:N0} / {progress.Total:N0} دفعة ({percent:0.0}%)");
+        LiveEtaText.Text = progress.Completed < progress.Total ? (StudioStrings.English ? (progress.Total - progress.Completed == 1 ? "1 batch left" : $"{progress.Total - progress.Completed:N0} batches left") : $"متبقي {progress.Total - progress.Completed:N0} دفعة") : L("انتهت الدفعات", "Batches finished");
         LiveTokensTotal.Text = progress.Usage.TotalTokens > 0
             ? progress.Usage.TotalTokens.ToString("N0")
             : (StudioStrings.English ? $"{progress.Usage.Characters:N0} characters" : $"{progress.Usage.Characters:N0} حرف");
@@ -1627,8 +1709,8 @@ public partial class MainWindow
                 lastSessionTokens.Id == plan?.Id ? lastSessionTokens.Cached : 0);
         else
             LiveTokensBreakdown.Text = StudioStrings.L("الاستهلاك السابق مسجّل بالأحرف", "Previous usage recorded in characters");
-        LiveRequestsText.Text = (StudioStrings.English ? $"{progress.Usage.Requests:N0} requests" : $"{progress.Usage.Requests:N0} طلب");
-        LiveSavedText.Text = progress.Saved.ToString("N0");
+        LiveRequestsText.Text = (StudioStrings.English ? (progress.Usage.Requests == 1 ? "1 request" : $"{progress.Usage.Requests:N0} requests") : $"{progress.Usage.Requests:N0} طلب");
+        LiveSavedText.Text = SavedCount(progress);
         LiveNotesCountText.Text = (StudioStrings.English ? $"Notes · {notesCount:N0}" : $"ملاحظات: {notesCount:N0}");
         LiveActiveAgentsText.Text = "0";
         LiveModeBadge.Text = plan == null ? "—"
@@ -1638,23 +1720,60 @@ public partial class MainWindow
             : plan.Settings.SmartReview ? StudioStrings.L("بوتات ذكية مترابطة", "Smart team") : StudioStrings.L("مراجعة شاملة", "Full review");
         TeamNotesButton.Header = notesCount > 0 ? (StudioStrings.English ? $"Review notes ({notesCount:N0})" : $"ملاحظات المدقق ({notesCount:N0})") : StudioStrings.L("ملاحظات المدقق", "Reviewer notes");
 
-        bool canResume = progress.Completed < progress.Total;
+        bool canResume = progress.Completed < progress.Total || progress.Unknown > 0;
+        if (plan?.HasInterruptedRecovery == true)
+            ResumeTeamPrimary.Content = L("استئناف إعادة المحاولة فقط", "Resume missing lines only");
+        else
+            ResumeTeamPrimary.SetResourceReference(ContentControl.ContentProperty, "UiResumeSavedSession");
+        if (progress.Outcome is { } lines)
+        {
+            SavedScopeText.Visibility = Visibility.Visible;
+            string categories = progress.Categories is not { } c ? "" : L(
+                $"الحوار {c.DialogueAndSubtitles:N0} · القوائم {c.UiAndSettings:N0} · المهام والعناصر {c.LoreQuestsAndItems:N0} · عام {c.GeneralOther:N0}",
+                $"Dialogue {c.DialogueAndSubtitles:N0} · Menus {c.UiAndSettings:N0} · Quests and items {c.LoreQuestsAndItems:N0} · General {c.GeneralOther:N0}");
+            SavedScopeText.Text = L("الجلسة المحفوظة · ", "Saved session · ") + RunOutcome.Summary(lines, English) + "\n" + categories
+                + "\n" + L("يحتفظ الاستئناف بالنصوص والدفعات المحددة. يمكن تغيير العمّال ووضع السرعة. تغيير الفئات يتطلب جلسة جديدة تستبدل موضع الاستئناف وتحفظ المسودات.",
+                    "Resume keeps the saved lines and batches. Workers and speed can change. New categories require a new session, replacing the resume point and keeping drafts.");
+            if (lines.Unresolved > lines.Retryable && progress.Completed == progress.Total && progress.Unknown == 0)
+                SavedScopeText.Text += "\n" + L("راجع النصوص التي تغيّرت يدويًا أو تعذّر إرسالها بأمان في المحرّر.",
+                    "Check changed or ineligible lines in the editor before starting another run.");
+            if (lines.Retryable > 0)
+            {
+                RetryMissingBtn.Content = L($"إعادة محاولة النصوص المعلّقة ({lines.Retryable:N0})", $"Retry missing lines ({lines.Retryable:N0})");
+                RetryMissingBtn.Visibility = Visibility.Visible;
+            }
+            if (lines.Translated > 0)
+            {
+                TeamPreviewBtn.Content = L("معاينة المسودات المحفوظة", "Preview saved drafts");
+                TeamPreviewBtn.Visibility = Visibility.Visible;
+            }
+        }
         ResumeTeamPrimary.Visibility = canResume ? Visibility.Visible : Visibility.Collapsed;
         RefreshStartButton();
         StartTranslationPrimary.SetResourceReference(StyleProperty, canResume ? typeof(Button) : "PrimaryButtonStyle");
     }
 
+    private static string SavedCount(TeamProgress status) => status.Outcome is { } lines
+        ? $"{lines.Translated:N0} / {lines.Eligible:N0}" : status.Saved.ToString("N0");
+
+    private static string IncompleteTitle(TeamProgress status)
+    {
+        if (status.Unknown > 0) return L("طلب منقطع · راجع التكلفة قبل الاستئناف", "Interrupted request · check usage before resuming");
+        if (status.Completed < status.Total) return L("تشغيل محفوظ جاهز للاستئناف", "Saved run ready to resume");
+        if (status.Outcome is { Unresolved: > 0 } lines)
+            return L($"انتهت الدفعات · نصوص معلّقة ({lines.Unresolved:N0})", $"Batches finished · lines still pending ({lines.Unresolved:N0})");
+        return L("راجع النطاق والنصوص المتجاوَزة", "Check the saved scope and skipped lines");
+    }
+
     private static string FormatTeamStatus(TeamProgress value)
     {
-        string tokenText = value.Usage.TotalTokens > 0
-            ? (StudioStrings.English ? $"{value.Usage.TotalTokens:N0} tokens" : $"{value.Usage.TotalTokens:N0} توكن")
-            : (StudioStrings.English ? $"{value.Usage.Characters:N0} characters" : $"{value.Usage.Characters:N0} حرفاً");
-        return value.Section.Length > 0 && value.Activity != null
-            ? (StudioStrings.English ? $"Team · {value.Completed}/{value.Total} batches · {value.Saved} saved · {tokenText}" : $"الفريق — {value.Completed}/{value.Total} دفعة · {value.Saved} محفوظة · {tokenText}")
-            : (StudioStrings.English ? $"Team · {value.Completed}/{value.Total} batches · {value.Saved} saved · {value.Usage.Requests} requests / {tokenText}" : $"الفريق — {value.Completed}/{value.Total} دفعة · {value.Saved} ترجمة محفوظة · {value.Usage.Requests} طلباً / {tokenText}")
-                + (value.Unknown > 0 ? (StudioStrings.English ? $" · {value.Unknown} interrupted requests recoverable on resume" : $" · {value.Unknown} طلب منقطع يُستعاد عند الاستئناف")
-                    : value.PauseReason.Length > 0 ? " · " + StudioStrings.Diagnostic(value.PauseReason)
-                    : value.Completed < value.Total ? StudioStrings.L(" · جاهز للاستئناف.", " · Ready to resume.") : "");
+        string summary = value.Outcome is { } lines ? RunOutcome.Summary(lines, StudioStrings.English)
+            : L($"حُفظ {value.Saved:N0}", $"Saved {value.Saved:N0}");
+        if (value.Activity?.Stage == "إعادة محاولة")
+            summary = L($"إعادة محاولة {value.Activity.RowCount:N0} · ", $"Retrying {value.Activity.RowCount:N0} · ") + summary;
+        else if (value.RetryingMissing) summary = L("إعادة المحاولة · ", "Retrying · ") + summary;
+        if (value.Unknown > 0) return summary + " · " + IncompleteTitle(value);
+        return value.PauseReason.Length == 0 ? summary : summary + " · " + StudioStrings.Diagnostic(value.PauseReason);
     }
 
     private async void ShowTeamNotes(object sender, RoutedEventArgs e)
@@ -1670,7 +1789,9 @@ public partial class MainWindow
         int validSuggestionsCount = notes.Count(n => !string.IsNullOrWhiteSpace(n.Id) && !string.IsNullOrWhiteSpace(n.Suggestion));
         ApplyBotNotesState(flaggedIds, validSuggestionsCount, notes.Count);
         if (notes.Count == 0) { Notify(StudioStrings.L("لا توجد ملاحظات محفوظة من الفريق.", "No saved team notes."), NoticeKind.Warning); return; }
-        var changes = notes.Select(note => new ReviewChange(null, note.Source, note.Draft, note.Suggestion, note.Issue)).ToArray();
+        var changes = notes.Select(note => new ReviewChange(null, note.Source, note.Draft, note.Suggestion,
+            note.Id.Length == 0 || note.Draft.Length == 0 && note.Suggestion.Length == 0
+                ? StudioStrings.Diagnostic(note.Issue) : note.Issue)).ToArray();
         var dialog = new ReviewExchangeWindow(changes, notes: true, validSuggestionsCount: validSuggestionsCount, canMutate: work == null)
         {
             Title = StudioStrings.L("ملاحظات فريق الترجمة", "Translation team notes"),

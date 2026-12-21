@@ -77,7 +77,8 @@ public partial class MainWindow
             totalReqs += entry.Requests;
             totalTokens += entry.TotalTokens;
             var (price, _) = ResolveModelPrice(entry.Model);
-            if (price != null)
+            if (entry.Requests > 0 && entry.TotalTokens == 0) unknownPriceModels++;
+            else if (price != null)
                 totalCost += ModelPricing.CalculateCost(entry, price);
             else if (entry.TotalTokens > 0)
                 unknownPriceModels++;
@@ -105,7 +106,12 @@ public partial class MainWindow
             string inPriceText = StudioStrings.L("غير محدد", "Unspecified");
             string outPriceText = StudioStrings.L("غير محدد", "Unspecified");
             string costText = "—";
-            if (price != null)
+            if (entry.Requests > 0 && entry.TotalTokens == 0)
+            {
+                unknownPriceModels++;
+                costText = L("غير معروفة", "Unknown");
+            }
+            else if (price != null)
             {
                 double cost = ModelPricing.CalculateCost(entry, price);
                 totalCost += cost;
@@ -137,7 +143,8 @@ public partial class MainWindow
         string breakdown = totalThink > 0
             ? (StudioStrings.English ? $"Input {totalIn:N0} · Output {totalOut:N0} · Reasoning {totalThink:N0}" : $"دخل: {totalIn:N0} · خرج: {totalOut:N0} · تفكير: {totalThink:N0}")
             : (StudioStrings.English ? $"Input {totalIn:N0} · Output {totalOut:N0}" : $"دخل: {totalIn:N0} · خرج: {totalOut:N0}");
-        string costDisplay = totalTokens == 0 ? "$0.00"
+        string costDisplay = totalTokens == 0 && totalReqs > 0 ? L("غير معروفة", "Unknown")
+            : totalTokens == 0 ? "$0.00"
             : unknownPriceModels > 0 && totalCost == 0 ? StudioStrings.L("حدد السعر", "Set price")
             : unknownPriceModels > 0 ? $"{FormatUsd(totalCost)}+" : FormatUsd(totalCost);
         string costHint = unknownPriceModels > 0

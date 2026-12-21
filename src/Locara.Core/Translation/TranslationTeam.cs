@@ -16,6 +16,8 @@ public sealed record TeamRow(string Id, long Revision, string Source, string Con
 {
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal long? DraftRevision { get; init; }
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal TeamRecovery? Recovery { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public string Path { get; init; } = "";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -27,6 +29,8 @@ public sealed record TeamPlan(string Id, string Scope, string Package, string En
 {
     private static readonly ConditionalWeakTable<Dictionary<string, string>, CompiledGlossary> Compiled = new();
     internal CompiledGlossary CompiledManualGlossary => Compiled.GetValue(Glossary, static terms => GlossaryConsistencyChecker.Compile(terms));
+    [JsonIgnore]
+    public bool HasInterruptedRecovery => Batches.Any(batch => batch.Rows.FirstOrDefault()?.Recovery?.MissingOnly == true);
     public bool UseSupervisor => TeamBatchPlanner.UseSupervisor(Settings.FastMode, Settings.ReviewDrafts,
         Workers, Batches.Select(batch => batch.Section).Distinct(StringComparer.Ordinal).Skip(1).Any(),
         Batches.Sum(batch => batch.Rows.Length));
@@ -39,10 +43,17 @@ public sealed record TeamRequest(string Role, string Model, string Instructions,
 public sealed record TeamNote(string Id, string Source, string Draft, string Suggestion, string Issue);
 public sealed record AgentActivity(int WorkerId, string Role, string Stage, string Section,
     int BatchId, int RowCount, string Detail, TokenUsage? DeltaTokens = null,
-    string Model = "", string Profile = "", string? SampleSource = null, string? SampleTarget = null);
+    string Model = "", string Profile = "", string? SampleSource = null, string? SampleTarget = null)
+{
+    public bool? LocalRoute { get; init; }
+}
 public sealed record TeamProgress(int Completed, int Total, int Unknown, int Saved, TranslationUsage Usage,
     string Section = "", string PauseReason = "", AgentActivity? Activity = null)
 {
+    public ContentCategoryCounts? Categories { get; init; }
+    public TeamOutcome? Outcome { get; init; }
+    public TeamCapacitySnapshot? Capacity { get; init; }
+    public bool RetryingMissing { get; init; }
     public long SessionCachedTokens { get; init; }
 }
 
@@ -200,8 +211,18 @@ public sealed partial class TranslationTeam(ProjectStore store)
         public long CachedTokens;
         public volatile bool BudgetStopped;
 
-        public RunTelemetry(TeamProgress initial)
+        private TeamOutcome? outcome;
+        private readonly Dictionary<int, TeamOutcome> batches;
+        private readonly TeamCapacity? capacity;
+        private readonly bool retryMissing;
+
+        public RunTelemetry(TeamProgress initial, Dictionary<int, TeamOutcome>? batches = null,
+            TeamCapacity? capacity = null, bool retryMissing = false)
         {
+            outcome = initial.Outcome;
+            this.batches = batches ?? [];
+            this.capacity = capacity;
+            this.retryMissing = retryMissing;
             Completed = initial.Completed;
             Saved = initial.Saved;
             Requests = initial.Usage.Requests;
@@ -211,11 +232,33 @@ public sealed partial class TranslationTeam(ProjectStore store)
             TotalTokens = initial.Usage.TotalTokens;
         }
 
+        public void RefreshBatch(ProjectStore worker, TeamPlan plan, int batchId)
+        {
+            if (outcome == null) return;
+            var scope = ReadScopes(worker, plan.Id, batchId - 1, 1).Single();
+            var current = worker.UnitsByExactIds(scope.Rows.Select(r => r.Id).ToArray()).ToDictionary(u => u.Id);
+            var flags = worker.Query("""
+                SELECT n.unit_id FROM team_notes n JOIN units u ON u.id=n.unit_id AND u.source=n.source
+                WHERE n.run_id=$id AND n.batch_id=$batch AND u.active=1
+                """, r => r.GetString(0), ("$id", plan.Id), ("$batch", batchId)).ToHashSet(StringComparer.Ordinal);
+            var item = Measure(scope, current, flags, true, !plan.Settings.ReviewDrafts);
+            lock (batches)
+            {
+                if (batches.TryGetValue(batchId, out var previous))
+                    Volatile.Write(ref outcome, outcome.Add(previous, -1).Add(item));
+                batches[batchId] = item;
+            }
+        }
+
         public TeamProgress Snapshot(int total, string section, AgentActivity? activity = null) =>
             new(Volatile.Read(ref Completed), total, 0, Volatile.Read(ref Saved),
                 new TranslationUsage(Volatile.Read(ref Characters), Volatile.Read(ref Requests),
                     Volatile.Read(ref InputTokens), Volatile.Read(ref OutputTokens), Volatile.Read(ref TotalTokens)),
-                Section: section, Activity: activity) { SessionCachedTokens = Volatile.Read(ref CachedTokens) };
+                Section: section, Activity: activity)
+            {
+                SessionCachedTokens = Volatile.Read(ref CachedTokens), Outcome = Volatile.Read(ref outcome),
+                Capacity = capacity?.Snapshot, RetryingMissing = retryMissing
+            };
     }
 
     public static string PromptPreview(string role, TeamSettings settings) => MakeInstructions(role, settings);
@@ -398,11 +441,20 @@ public sealed partial class TranslationTeam(ProjectStore store)
         Run(plan, options, progress, cancellation, send, approveReviewed, overrideWorkers, overrideFastMode,
             profiles, overrideSettings, default);
 
+    // Preserve the graceful-pause CLR entry point as well.
+    public Task<TeamProgress> Run(TeamPlan plan, ProviderOptions options, IProgress<TeamProgress>? progress,
+        CancellationToken cancellation, Func<TeamRequest, CancellationToken, Task<string>>? send,
+        bool approveReviewed, int? overrideWorkers, bool? overrideFastMode,
+        IReadOnlyDictionary<string, ProviderOptions>? profiles, TeamSettings? overrideSettings,
+        CancellationToken drainAfterCurrentBatch) =>
+        Run(plan, options, progress, cancellation, send, approveReviewed, overrideWorkers, overrideFastMode,
+            profiles, overrideSettings, drainAfterCurrentBatch, retryMissing: false);
+
     public async Task<TeamProgress> Run(TeamPlan plan, ProviderOptions options, IProgress<TeamProgress>? progress,
         CancellationToken cancellation = default, Func<TeamRequest, CancellationToken, Task<string>>? send = null,
         bool approveReviewed = false, int? overrideWorkers = null, bool? overrideFastMode = null,
         IReadOnlyDictionary<string, ProviderOptions>? profiles = null, TeamSettings? overrideSettings = null,
-        CancellationToken drainAfterCurrentBatch = default)
+        CancellationToken drainAfterCurrentBatch = default, bool retryMissing = false)
     {
         using var requestLock = new TranslationRunner(store).LockRequests();
         var profileMap = NormalizeProfiles(profiles);
@@ -428,8 +480,19 @@ public sealed partial class TranslationTeam(ProjectStore store)
             throw new InvalidOperationException("استخدم اتصال المزوّد والنموذج المحفوظَين مع تشغيل الفريق.");
         cancellation.ThrowIfCancellationRequested();
         new TranslationRunner(store).RecoverAttempts();
+        var retryBatchIds = retryMissing ? new HashSet<int>() : null;
         plan = PrepareRun(plan, cancellation, overrideSettings != null ? effectiveSettings : null,
-            overrideSettings != null || profileMap != null ? activeConnection : null);
+            overrideSettings != null || profileMap != null ? activeConnection : null, retryBatchIds);
+        if (ReadSummary(store, plan).Unknown > 0 || retryBatchIds is { Count: 0 }) return Summary(plan);
+        if (retryBatchIds == null)
+        {
+            // Resume an interrupted selective retry before offering the remaining plan.
+            var interrupted = plan.Batches.Where(b => b.Rows.FirstOrDefault()?.Recovery?.MissingOnly == true)
+                .Select(b => b.Id).ToHashSet();
+            if (interrupted.Count > 0) retryBatchIds = interrupted;
+        }
+        bool selective = retryBatchIds != null;
+        if (selective) approveReviewed = false;
         if (approveReviewed) ApproveReady(plan);
 
         bool fastMode = overrideFastMode ?? plan.Settings.FastMode;
@@ -447,7 +510,10 @@ public sealed partial class TranslationTeam(ProjectStore store)
             };
 
         var cooldowns = new RouteCooldownGate();
-        var telemetry = new RunTelemetry(Summary(plan));
+        var capacity = new TeamCapacity(concurrency);
+        var batchOutcomes = new Dictionary<int, TeamOutcome>();
+        var telemetry = new RunTelemetry(Reconcile(plan, batchOutcomes), batchOutcomes, capacity, selective);
+        progress?.Report(telemetry.Snapshot(plan.Batches.Length, ""));
         string logPath = LogPath;
         string[] knownSecrets = CollectSecrets(options, profileMap);
         var supRoute = ResolveRoute(plan.Settings, options, profileMap, 0, "supervisor");
@@ -471,7 +537,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
         ResolvedRoute WorkerRoute(int id, string role) => ResolveRoute(plan.Settings, options, profileMap, id, role);
 
         Dictionary<string, Assignment> assignments = existingSupervisor.Sections ?? new(StringComparer.Ordinal);
-        if (!fastMode && plan.UseSupervisor && !drainAfterCurrentBatch.IsCancellationRequested)
+        if (!selective && !fastMode && plan.UseSupervisor && !drainAfterCurrentBatch.IsCancellationRequested)
         {
             progress?.Report(telemetry.Snapshot(plan.Batches.Length, "بوت الكشّاف",
                 new AgentActivity(0, "بوت الكشّاف", "تحليل العالم", "", 0, plan.Batches.Length, "يستخرج مسرد الشخصيات والمصطلحات ويبني هوية اللعبة…",
@@ -480,13 +546,16 @@ public sealed partial class TranslationTeam(ProjectStore store)
             for (int retry = 0; ; retry++)
             {
                 try { plannedState = await PlanSections(plan, options, sendStructured, supRoute, cooldowns, telemetry, liveGlossary, knownSecrets, cancellation); break; }
-                catch (Exception error) when (retry < 2 && !cancellation.IsCancellationRequested && TranslationRunner.CanRetry(error))
+                catch (Exception error) when (!cancellation.IsCancellationRequested && retry < ProviderRetry.MaxRetries(error)
+                    && !ReadSupervisor(store, plan.Id).InFlight)
                 {
                     var delay = RetryDelay(error, TimeSpan.FromSeconds(retry + 1), cooldowns, supRoute.CooldownKey);
                     await Task.Delay(delay, cancellation);
                 }
                 catch (Exception error) when (!cancellation.IsCancellationRequested &&
-                    (TranslationRunner.CanRetry(error) || (error is HttpRequestException
+                    !ReadSupervisor(store, plan.Id).InFlight && (ProviderRetry.MaxRetries(error) > 0 ||
+                    ProviderRetry.Kind(error) is ProviderErrorKind.CapacityExhausted or ProviderErrorKind.ContextLengthExceeded ||
+                    (error is HttpRequestException
                         { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } &&
                         workers.All(id => !SameRoute(supRoute, WorkerRoute(id, "translator"))))))
                 {
@@ -532,7 +601,8 @@ public sealed partial class TranslationTeam(ProjectStore store)
         var preferredWorkers = assignments.Count > 0
             ? assignments.ToDictionary(kv => kv.Key, kv => kv.Value.Worker, StringComparer.Ordinal)
             : null;
-        var allLanes = SceneLaneBuilder.BuildLanes(plan.Batches, concurrency, fastMode, preferredWorkers);
+        var scheduled = retryBatchIds == null ? plan.Batches : plan.Batches.Where(b => retryBatchIds.Contains(b.Id)).ToArray();
+        var allLanes = SceneLaneBuilder.BuildLanes(scheduled, concurrency, fastMode, preferredWorkers);
         var workerAssignedLanes = Enumerable.Range(1, concurrency)
             .ToDictionary(w => w, _ => new ConcurrentQueue<SceneLane>());
         foreach (var lane in allLanes)
@@ -579,6 +649,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
                         runCts.Token.ThrowIfCancellationRequested();
                         if (ReadBatchStage(worker, plan.Id, batch.Id) == "complete")
                         {
+                            if (selective) continue;
                             var savedTail = ReadBatchContextTail(worker, plan.Id, batch.Id, batch);
                             if (savedTail.Count > 0)
                                 laneSession.SeedContextTail(laneSession.GetContextTail().Concat(savedTail));
@@ -586,7 +657,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
                         }
 
                         // Cross-lane resume continuity: if this lane starts mid-section and preceding batch is already complete, seed its tail!
-                        if (laneSession.GetContextTail().Count == 0
+                        if (!selective && laneSession.GetContextTail().Count == 0
                             && batchById.TryGetValue(batch.Id - 1, out var prevSecBatch)
                             && prevSecBatch.Section == batch.Section
                             && ReadBatchStage(worker, plan.Id, prevSecBatch.Id) == "complete")
@@ -596,7 +667,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
                                 laneSession.SeedContextTail(crossLaneTail);
                         }
 
-                        var upcomingLines = bIdx + 1 < lane.Batches.Length
+                        var upcomingLines = !selective && bIdx + 1 < lane.Batches.Length
                             ? lane.Batches[bIdx + 1].Rows
                                 .Where(r => !string.IsNullOrWhiteSpace(r.Source))
                                 .Take(3)
@@ -608,7 +679,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
                         bool completed = await ProcessBatch(worker, workerId, plan, batch, guidance, promptSuffix,
                             laneSession, upcomingLines, liveGlossary, liveTm, send != null, smartReview, options, profileMap,
                             sendStructured, cooldowns, approveReviewed, fastMode, telemetry, progress, logPath, knownSecrets,
-                            AllowWorkerFailover ? concurrency : 0, runCts.Token);
+                            AllowWorkerFailover ? concurrency : 0, runCts.Token, drainAfterCurrentBatch, capacity);
                         if (!completed)
                         {
                             telemetry.BudgetStopped = true;
@@ -658,7 +729,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
             foreach (var (term, spellings) in liveGlossary.GetConflicts())
             {
                 string issue = $"تعارض في تعريب «{term}»: {string.Join(" / ", spellings)}";
-                WriteLog(logPath, issue);
+                WriteLog(logPath, "Glossary conflict flagged for review.");
                 store.Execute("""
                     INSERT INTO team_notes(run_id,batch_id,unit_id,source,issue)
                     SELECT $run,0,'',$term,$issue WHERE NOT EXISTS (
@@ -667,7 +738,7 @@ public sealed partial class TranslationTeam(ProjectStore store)
             }
         }
         cancellation.ThrowIfCancellationRequested();
-        var result = Summary(plan) with { SessionCachedTokens = telemetry.CachedTokens };
+        var result = Summary(plan) with { SessionCachedTokens = telemetry.CachedTokens, Capacity = capacity.Snapshot };
         if (drainAfterCurrentBatch.IsCancellationRequested
             && result.Completed < result.Total
             && string.IsNullOrWhiteSpace(result.PauseReason))
@@ -692,8 +763,6 @@ public sealed partial class TranslationTeam(ProjectStore store)
     {
         public ResolvedRoute Route { get; } = route;
     }
-
-    public TeamProgress Summary(TeamPlan plan) => ReadSummary(store, plan);
 
     private async Task<SupervisorState?> PlanSections(TeamPlan plan, ProviderOptions options,
         Func<TeamRequest, CancellationToken, Task<StructuredResponse>> send, ResolvedRoute route,
@@ -722,47 +791,66 @@ public sealed partial class TranslationTeam(ProjectStore store)
                 ? minedTerms.Select(t => new { term = t.Term, hits = t.Count, speaker = t.IsSpeaker ? (bool?)true : null, sample = t.Sample })
                 : null
         });
+        if (TeamCapacity.ExceedsContext(request, route.Options, sections.Select(section => section.sample)))
+        {
+            var fallback = new SupervisorState(Sections: new(), WorldBrief: state.WorldBrief,
+                Error: "تجاوز طلب الكشّاف ميزانية السياق. وُزّعت الأقسام تلقائياً.");
+            WriteSupervisor(store, plan.Id, fallback);
+            return fallback;
+        }
         string routeKey = route.CooldownKey;
         await cooldowns.WaitIfNeededAsync(routeKey, cancellation);
         if (!ReserveSupervisor(store, plan, options, request, telemetry)) return null;
+        StructuredResponse structured;
         try
         {
-            await cooldowns.WaitIfNeededAsync(routeKey, cancellation);
-            var structured = await send(request, cancellation);
-            RecordTokens(store, plan.Id, structured.Tokens, telemetry);
-            store.RecordUsage(route.Options.Provider, route.Model, structured.Tokens, request.InputCharacters, 1);
-
-            var (parsedSections, worldBrief, discoveredTerms) = ParseSupervisorResponse(
-                structured.Content,
-                sections.Select(s => (s.id, s.name)).ToArray(),
-                workerCount);
-
-            var acceptedBotTerms = liveGlossary.TryAddBotTerms(discoveredTerms, isAuthoritative: true);
-            if (acceptedBotTerms.Count > 0)
-                store.SaveBotTerms(acceptedBotTerms, "lore-bot");
-
-            var completedState = new SupervisorState(
-                InFlight: false,
-                Sections: parsedSections,
-                Error: "",
-                WorldBrief: worldBrief,
-                AutoGlossary: acceptedBotTerms.Count > 0 ? acceptedBotTerms : null);
-            store.Execute("BEGIN IMMEDIATE");
-            try
-            {
-                RequireScope(store, plan);
-                WriteSupervisor(store, plan.Id, completedState);
-                if (worldBrief.Length > 0) new ProjectSettings(store).WorldBrief = worldBrief;
-                store.Execute("COMMIT");
-            }
-            catch { store.Execute("ROLLBACK"); throw; }
-            return completedState;
+            structured = await send(request, cancellation);
         }
         catch (Exception error) when (RequestFailure(error))
         {
             cancellation.ThrowIfCancellationRequested();
-            WriteSupervisor(store, plan.Id, state with { InFlight = false, Error = ProviderErrorSanitizer.SanitizeDiagnostic(error, knownSecrets) });
+            WriteSupervisor(store, plan.Id, state with
+            {
+                InFlight = ProviderRetry.IsAmbiguous(error),
+                Error = ProviderErrorSanitizer.SanitizeDiagnostic(error, knownSecrets)
+            });
             throw;
         }
+
+        // Even a malformed confirmed response consumes usage. Commit the ledger and
+        // the checkpoint together. A local failure leaves the reservation ambiguous.
+        void Checkpoint(SupervisorState next)
+        {
+            store.Execute("BEGIN IMMEDIATE");
+            try
+            {
+                RequireScope(store, plan);
+                RecordTokens(store, plan.Id, structured.Tokens, telemetry);
+                store.RecordUsage(route.Options.Provider, route.Model, structured.Tokens, request.InputCharacters);
+                WriteSupervisor(store, plan.Id, next);
+                if (next.WorldBrief.Length > 0) new ProjectSettings(store).WorldBrief = next.WorldBrief;
+                store.Execute("COMMIT");
+            }
+            catch { store.Execute("ROLLBACK"); throw; }
+        }
+
+        SupervisorState completed;
+        try
+        {
+            var (parsedSections, worldBrief, discoveredTerms) = ParseSupervisorResponse(structured.Content,
+                sections.Select(s => (s.id, s.name)).ToArray(), workerCount);
+            var accepted = liveGlossary.TryAddBotTerms(discoveredTerms, isAuthoritative: true);
+            completed = new(Sections: parsedSections, WorldBrief: worldBrief,
+                AutoGlossary: accepted.Count > 0 ? accepted : null);
+        }
+        catch (Exception error) when (error is JsonException or InvalidDataException or KeyNotFoundException)
+        {
+            Checkpoint(state with { InFlight = false, Error = ProviderErrorSanitizer.Describe(ProviderErrorKind.InvalidResponse, true) });
+            throw;
+        }
+        Checkpoint(completed);
+        if (completed.AutoGlossary is { Count: > 0 } terms)
+            store.SaveBotTerms(terms, "lore-bot");
+        return completed;
     }
 }

@@ -203,6 +203,8 @@ public sealed class StudioUiHelpersTests
 
         string? resumedPayload = null;
         var latestPlan = team.Latest!;
+        Assert.True(team.Summary(latestPlan).Unknown > 0);
+        team.Acknowledge(latestPlan);
         await team.Run(latestPlan, options, progress: null, send: (req, _) =>
         {
             if (req.Role == "translator")
@@ -313,6 +315,8 @@ public sealed class StudioUiHelpersTests
         store.RemoveBotTerm("Crimson Keep");
         Assert.Empty(store.BotGlossaryEntries());
 
+        Assert.True(team.Summary(team.Latest!).Unknown > 0);
+        team.Acknowledge(team.Latest!);
         string? resumedTranslatorPayload = null;
         await team.Run(team.Latest!, options, progress: null, send: (req, _) =>
         {

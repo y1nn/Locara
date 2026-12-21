@@ -951,8 +951,11 @@
              </Expander>
             </StackPanel>
            </Border>
-           <TextBlock x:Name="ScopeSummary" Visibility="Collapsed"/>
+           <TextBlock x:Name="ScopeSummary" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" Margin="0,6,0,2"/>
+           <TextBlock x:Name="SavedScopeText" TextWrapping="Wrap" Foreground="{DynamicResource TextPrimary}" Margin="0,2,0,6" Visibility="Collapsed"/>
            <WrapPanel>
+            <Button x:Name="RetryMissingBtn" Click="RetryMissingClick" Style="{StaticResource PrimaryButtonStyle}" Visibility="Collapsed"/>
+            <Button x:Name="TeamPreviewBtn" Click="PreviewSavedDraftsClick" Visibility="Collapsed"/>
             <Button x:Name="ResumeTeamPrimary" Content="{DynamicResource UiResumeSavedSession}" Click="ResumeTeamQuick" Style="{StaticResource PrimaryButtonStyle}" Visibility="Collapsed"/>
             <Button x:Name="StartTranslationPrimary" Content="{DynamicResource UiStartTranslation}" Click="StartUnifiedTranslation" Style="{StaticResource PrimaryButtonStyle}"/>
             <Button x:Name="SampleAction" Content="{DynamicResource UiTranslateAndSave3Lines}" Click="PreviewBotSampleClick"/>
@@ -1001,7 +1004,7 @@
            <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
           <StackPanel Grid.Column="0">
-           <TextBlock x:Name="LiveMonitorTitle" Text="{DynamicResource UiSessionMonitor}" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}"/>
+           <TextBlock x:Name="LiveMonitorTitle" TextWrapping="Wrap" Text="{DynamicResource UiSessionMonitor}" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}"/>
            <TextBlock x:Name="SavedTeamSummary" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
           </StackPanel>
           <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -1023,18 +1026,17 @@
            <ColumnDefinition Width="*"/>
            <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
-          <TextBlock Grid.Column="0" x:Name="LiveProgressText" Text="{DynamicResource UiReadyToStart}" FontWeight="Medium" Foreground="{DynamicResource AccentIndicator}"/>
+          <TextBlock Grid.Column="0" TextWrapping="Wrap" x:Name="LiveProgressText" Text="{DynamicResource UiReadyToStart}" FontWeight="Medium" Foreground="{DynamicResource AccentIndicator}"/>
           <TextBlock Grid.Column="1" x:Name="LiveEtaText" Text="" FontSize="12" Foreground="{DynamicResource TextSecondary}"/>
          </Grid>
          <ProgressBar x:Name="LiveProgressBar" Height="8" Minimum="0" Maximum="100" Value="0"/>
-         <UniformGrid Columns="4" Margin="0,8,0,8">
-          <Border Style="{StaticResource SubtleCardBorderStyle}" Padding="11,8" Margin="0,0,5,0">
-           <StackPanel>
-            <TextBlock Text="{DynamicResource UiSessionTokens}" FontSize="11.5" Foreground="{DynamicResource TextSecondary}"/>
-            <TextBlock x:Name="LiveTokensTotal" Text="0" FontSize="17" FontWeight="Bold" Margin="0,2,0,0"/>
-            <TextBlock x:Name="LiveTokensBreakdown" Text="{DynamicResource UiInput0Output0}" FontSize="11" Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis"/>
-           </StackPanel>
-          </Border>
+         <TextBlock x:Name="LiveCostText" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+         <TextBlock x:Name="LiveCapacityText" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" Margin="0,6,0,0"/>
+         <WrapPanel Margin="0,4,0,0">
+          <Button x:Name="LiveRetryMissingBtn" Click="RetryMissingClick" Style="{StaticResource PrimaryButtonStyle}" Content="{Binding Content, ElementName=RetryMissingBtn}" Visibility="{Binding Visibility, ElementName=RetryMissingBtn}"/>
+          <Button x:Name="LiveTeamPreviewBtn" Click="PreviewSavedDraftsClick" Content="{Binding Content, ElementName=TeamPreviewBtn}" Visibility="{Binding Visibility, ElementName=TeamPreviewBtn}"/>
+         </WrapPanel>
+         <UniformGrid Columns="3" Margin="0,8,0,8">
           <Border Style="{StaticResource SubtleCardBorderStyle}" Padding="11,8" Margin="3,0">
            <StackPanel>
             <TextBlock Text="{DynamicResource UiSpeedAndRequests}" FontSize="11.5" Foreground="{DynamicResource TextSecondary}"/>
@@ -1059,6 +1061,15 @@
            </StackPanel>
           </Border>
          </UniformGrid>
+         <Expander Header="{DynamicResource UiSessionTokens}" IsExpanded="False" Margin="0,0,0,8">
+          <Border Style="{StaticResource SubtleCardBorderStyle}" Padding="11,8" Margin="0,0,5,0">
+           <StackPanel>
+            <TextBlock Text="{DynamicResource UiSessionTokens}" FontSize="11.5" Foreground="{DynamicResource TextSecondary}"/>
+            <TextBlock x:Name="LiveTokensTotal" Text="0" FontSize="17" FontWeight="Bold" Margin="0,2,0,0"/>
+            <TextBlock x:Name="LiveTokensBreakdown" Text="{DynamicResource UiInput0Output0}" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap"/>
+           </StackPanel>
+          </Border>
+         </Expander>
          <Grid x:Name="BotLiveSubPanel">
           <Grid.RowDefinitions>
            <RowDefinition Height="Auto"/>

@@ -131,6 +131,8 @@ public sealed class StudioRemediationTests
     public void H1_IncompleteTeamRunsAndPartialImportsCannotReportCleanCompletion()
     {
         var complete = new TeamProgress(2, 2, 0, 3, new TranslationUsage(0, 0));
+        Assert.False(RunOutcome.IsComplete(complete)); // Batch counters alone cannot prove completion.
+        complete = complete with { Outcome = new TeamOutcome(3, 3) };
         Assert.True(RunOutcome.IsComplete(complete));
         Assert.False(RunOutcome.IsComplete(complete with { Unknown = 1 }));
         Assert.False(RunOutcome.IsComplete(complete with { PauseReason = "paused" }));

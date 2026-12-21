@@ -125,10 +125,11 @@ public sealed class StabilizationAndHardeningTests
                         ["_note"] = "translated"
                     }));
                 }
-                // Second call should only ask for the single missing row!
+                // Selective retry must retain the original ID, even in a one-row request.
+                Assert.Equal("3", Assert.Single(entries).GetProperty("id").GetString());
                 return Task.FromResult(JsonSerializer.Serialize(new Dictionary<string, string>
                 {
-                    ["1"] = "ثلاثة"
+                    ["3"] = "ثلاثة"
                 }));
             }
             // Reviewer uses "reviews" wrapper, numeric id, and string boolean "true"

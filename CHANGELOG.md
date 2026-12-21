@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.1 (unreleased)
+
+- Show saved, unresolved, skipped, unavailable, flagged and approved lines for the saved session. Compare its categories with the current selection before resuming.
+- Retry only eligible missing lines after an incomplete run. Keep saved work and manual edits, split difficult batches within the request budget and ask before resending interrupted requests with unknown delivery.
+- Distinguish model capacity, context limits, rate limits and connection failures. Show worker adjustments and localized recovery guidance.
+- Build a draft preview on demand. A failed preview can be retried without running translation again.
+
 ## 1.9.0
 
 - Reject player language choices with identical file changes. Explain missing or corrupt packages and keep verified restoration available. Label installer controls for assistive technology.
