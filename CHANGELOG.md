@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 (unreleased)
+## 2.0.0
 
 - Add a nine-step guided workflow (`Project guide`) with live project counts, core final-output freshness checks (`HasCurrentFinalOutput`), recovery precedence (`ModifiedExternally`, `RecoveryRequired`, `DifferentDestination`) without auto-restore, and visible `Fast` / `Balanced` / `Professional` speed presets (`SpeedMode`).
 - Add optional per-role model routing (`UiModel`, `DialogueModel`, `RecoveryModel`, alongside discovery and review) with effective specialist model resolution on consented 503 failover, sanitized transfer logging, shared failed-route lane isolation, and upfront request and lower-bound character preflight in sample previews.

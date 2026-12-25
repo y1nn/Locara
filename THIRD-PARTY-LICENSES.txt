@@ -7,7 +7,7 @@ Microsoft.Data.Sqlite 10.0.15
 OodleSharp 0.0.1
 SharpZipLib 1.4.2
 SQLitePCLRaw.bundle_e_sqlite3 3.0.5
-YamlDotNet 16.3.0
+YamlDotNet 18.1.2
 ZstdSharp.Port 0.8.5
 ClosedXML.Parser 2.0.0
 DocumentFormat.OpenXml 3.1.1

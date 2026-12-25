@@ -2,7 +2,7 @@
   <img src="docs/assets/locara-banner.jpg" alt="Locara — PC Game Arabic Localization Studio" width="100%" />
 </p>
 
-**Locara Studio 1.9.0** · [Changes](CHANGELOG.md) · [Windows guide](docs/Windows-Release.md)
+**Locara Studio 2.0.0** · [Changes](CHANGELOG.md) · [Windows guide](docs/Windows-Release.md)
 
 استخرج نصوص اللعبة، ترجمها وراجع العرض العربي، ثم ثبّت التعريب أو شاركه مع اللاعبين. يعمل Locara على Windows x64 ويحفظ مشاريعك محليًا.
 
@@ -37,11 +37,11 @@ Extract game text, review Arabic translations, and install or share a localizati
 
 | المرحلة | الوظيفة |
 |---|---|
-| **1. الملفات** | استيراد لعبة من Steam أو مجلد أو ملف، وفصل نصوص اللعبة الحقيقية تلقائياً عن ملفات الإعدادات واللغات الأخرى مع معاينة العيّنات. |
-| **2. البوتات** | ترجمة سياقية عبر 3 بوتات مترابطة (الكشّاف والعالم، المترجم بذاكرة مشهد، والمدقق) بمفتاح API الخاص بك، مع اختيار فئات النصوص وإيقاف مؤقت آمن. |
-| **3. المحرّر** | محرّر مقسّم مع معاينة تقريبية لتشكيل العربية والتفافها، وفحص الرموز والمعجم وطول الواجهة، وتبادل حزم التعريب الخفيفة (`.locara-patch.json`) وCSV. |
+| **1. الملفات ودليل المشروع** | استيراد لعبة من Steam أو مجلد أو ملف، وفصل نصوص اللعبة الحقيقية تلقائياً مع **دليل مشروع موجّه من 9 خطوات**، وفحص تغطية الحزم (`Scan coverage`) قبل البدء. |
+| **2. البوتات والأدوار** | ترجمة سياقية عبر 3 بوتات مترابطة مع أوضاع سرعة واضحة (`سريع` / `متوازن` / `احترافي`)، وتوزيع اختياري للنماذج حسب الدور (واجهات، حوارات، إصلاح)، وذاكرة عالم وشخصيات اختيارية، وقياس أداء النماذج المحلية (`Local benchmark`). |
+| **3. المحرّر وفحص العربية** | محرّر مقسّم مع معاينة لتشكيل العربية والتفافها، و**نافذة فحص العربية وسجل الإصلاح والتراجع**، ومراجعة الحوارات، وفحص الرموز والمعجم وطول الواجهة، وتبادل حزم التعريب الخفيفة (`.locara-patch.json`) وCSV. |
 | **المشاركة والاستيراد** | أنشئ ZIP بمثبّت مستقل للاعب أو استورد نصوصًا للمراجعة من مترجم آخر. [دليل المشاركة والاستعادة](docs/Windows-Release.md) |
-| **4. التثبيت** | حقن خط عربي تلقائي، معاينة قبل التثبيت، خيار الحقن في **فتحة لغة ثانية** دون مساس بالإنجليزية، وتثبيت مباشر مع استعادة موثّقة ببصمة SHA-256. |
+| **4. التثبيت والأدلة** | حقن خط عربي تلقائي، معاينة قبل التثبيت، خيار الحقن في **فتحة لغة ثانية** دون مساس بالإنجليزية، وتثبيت مباشر مع استعادة موثّقة ببصمة SHA-256، والتحقق المستقل من المخرجات (`Verify output`) وتصدير تقرير الأدلة (`Project Evidence`). |
 
 ### صور من الاستوديو
 
@@ -75,6 +75,8 @@ Extract game text, review Arabic translations, and install or share a localizati
 | **Unreal Engine 4 / 5** | ملفات `.locres`، جداول `UStringTable` (`.uasset` + `.uexp`)، وحزم `.pak` (بما فيها `Zlib/LZ4/Oodle` وفك تشفير AES-256 وحزم UE5 IoStore)، مع حقن خطوط عربية+لاتينية. |
 | **Godot 3 / 4** | حزم `.pck` (حتى Godot 4.5+) وملفات `.translation` الثنائية والنصوص المفتوحة. |
 | **GameMaker** | ملفات `data.win` / `game.unx` / `game.ios` (`STRG`) بتصفية بنيوية للنصوص البشرية وإعادة بناء آمنة للمحاذاة، مع ملفات الترجمة الخارجية. |
+| **Source Engine** | ملفات `KeyValues 1` المفتوحة (`resource/*_<locale>.txt` مع `gameinfo.txt`) مع حفظ الترميز ورموز Valve. |
+| **Creation Engine** | جداول نصوص UTF-8 (`.strings`، `.dlstrings`، `.ilstrings` المرتبطة بـ `.esm/.esp/.esl`) مع فحص تحقق مستقل للمخرجات. |
 | **محرّكات أخرى** | Ren’Py وRPG Maker MV / MZ. |
 | **صيغ مفتوحة** | JSON / JSONC، CSV / TSV، XML / XLIFF، INI، YAML، TOML، `.strings`، Lua، PO / POT، XLSX، وأرشيفات ZIP. |
 
@@ -106,11 +108,11 @@ Extract game text, review Arabic translations, and install or share a localizati
 
 | Stage | What It Does |
 |---|---|
-| **1. Files** | Import from Steam, a game folder, or a single file; automatically separates real translatable text from technical/secondary-locale files with live sample preview. |
-| **2. Bot Studio** | Context-aware 3-bot pipeline (Lore Scout, Scene Translator with rolling memory, Smart Auditor) using your own API key, selective content categories, and graceful pause-after-batch. |
-| **3. Split Editor** | Side-by-side writing desk with an approximate Arabic shaping and wrapping preview, token/glossary/UI-length guards, and lightweight `.locara-patch.json` & CSV exchange. |
+| **1. Files & Guided Workflow** | Import from Steam, a game folder, or a single file; separate real translatable text automatically with a **nine-step Project guide**, live freshness/recovery checks, and **Scan coverage** drill-down. |
+| **2. Bot Studio & Role Models** | Context-aware 3-bot pipeline with visible `Fast` / `Balanced` / `Professional` speed presets (`SpeedMode`), optional per-role models (`UiModel`, `DialogueModel`, `RecoveryModel`), opt-in World & Character Memory, upfront preview budget preflight, and synthetic **Local benchmark**. |
+| **3. Split Editor & Arabic Inspection** | Side-by-side writing desk with live Arabic shaping/wrapping preview, paginated **Arabic inspection & selective repair undo**, **Dialogue review**, token/glossary/UI-length guards, and `.locara-patch.json` & CSV exchange. |
 | **Share and import** | Create a ZIP with standalone Windows x64 setup for a compatible game, or exchange approved text with other translators. Imported text awaits review by default. |
-| **4. Font & Install** | Built-in & custom Arabic font injection, pre-build QA gate, optional **secondary target-language slot** injection (keeping English untouched), and transactional SHA-256 backup/restore. |
+| **4. Font, Install & Evidence** | Built-in & custom Arabic font injection, pre-build QA gate, optional **secondary target-language slot** injection (keeping English untouched), transactional SHA-256 backup/restore, independent **Verify output** (`OutputEvidence` v2), and non-overwriting **Project evidence** export. |
 
 ### Studio screenshots
 
@@ -128,6 +130,8 @@ See the [Arabic screenshots](#صور-من-الاستوديو) for project creati
 | **Unreal Engine 4 / 5** | `.locres`, standalone & split `UStringTable` (`.uasset` + `.uexp`), `.pak` v4–v12 (`Zlib/Gzip/LZ4/Oodle` + AES-256 when key provided), UE5 IoStore stream patching, and bilingual `.ufont`/`.ttf` injection. |
 | **Godot 3 / 4** | `.pck` v2/v3 archives (including Godot 4.5+) and binary `.translation` (`RSRC`/`RSCC`) plus standard text files. |
 | **GameMaker** | Streamed `data.win` / `game.unx` / `game.ios` `STRG` patching with structural human-string filtering and aligned `TXTR`/`AUDO` rebuilding, plus external text files. |
+| **Source Engine** | Loose `KeyValues 1` catalogs (`resource/*_<locale>.txt` with `gameinfo.txt`) with BOM/lexical preservation and Valve token checks. |
+| **Creation Engine** | Strict UTF-8 binary string tables (`.strings`, `.dlstrings`, `.ilstrings` paired with `.esm/.esp/.esl`) with independent output verification. |
 | **Other Engines** | Ren’Py and RPG Maker MV / MZ. |
 | **Open Formats** | JSON / JSONC, CSV / TSV, XML / XLIFF, INI, YAML, TOML, `.strings`, Lua, PO / POT, XLSX, and ZIP archives. |
 
