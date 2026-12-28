@@ -69,7 +69,7 @@ public partial class MainWindow
         {
             result = await Task.Run(() =>
             {
-                using var project = new ProjectStore(path);
+                using var project = ProjectStore.OpenReadOnly(path);
                 return InstallationOverview.Read(project, password);
             });
         }

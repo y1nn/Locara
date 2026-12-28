@@ -169,7 +169,7 @@ public partial class MainWindow
             if (!IsLoaded || generation != costEstimateGeneration || projectPath != path) return;
             var result = await Task.Run(() =>
             {
-                using var project = new ProjectStore(path);
+                using var project = ProjectStore.OpenReadOnly(path);
                 var projSettings = new ProjectSettings(project);
                 if (projSettings.ScannedSource.Length == 0 || projSettings.ScannedSource != projSettings.Source)
                     return (Scanned: false, Estimate: (PreRunCostEstimate?)null);

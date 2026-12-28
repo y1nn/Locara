@@ -8,7 +8,7 @@ if(args.Length==0||args[0] is "help" or "--help")
     Console.WriteLine("""
         Locara
         steam
-        create <project-folder> <source-folder-or-file> [auto|generic|godot|rpgmaker|renpy|unity|unreal|gamemaker]
+        create <project-folder> <source-folder-or-file> [auto|generic|godot|rpgmaker|renpy|unity|unreal|gamemaker|source|creation]
         source <project-folder> <path> [--relocate]
         packages <project-folder>
         languages <project-folder>
@@ -59,7 +59,11 @@ try
         if(args.Length<3)throw new ArgumentException("Source path required.");
         using var created=ProjectStore.Create(args[1],Path.GetFileName(Path.GetFullPath(args[1])),args[2],args.ElementAtOrDefault(3)??"auto");Console.WriteLine("Created "+created.DirectoryPath);return;
     }
-    using var project=new ProjectStore(args[1]);var service=new ProjectService(project);var password=Environment.GetEnvironmentVariable("LOCARA_ZIP_PASSWORD");
+    bool readOnlyCommand = args[0] is "packages" or "languages" or "capabilities" or "resources"
+        or "inspect" or "plan" or "files" or "clusters" or "advice" or "list" or "estimate";
+    using var project = readOnlyCommand ? ProjectStore.OpenReadOnly(args[1]) : new ProjectStore(args[1]);
+    var service = new ProjectService(project);
+    var password = Environment.GetEnvironmentVariable("LOCARA_ZIP_PASSWORD");
     switch(args[0])
     {
         case "source":

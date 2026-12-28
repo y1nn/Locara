@@ -193,8 +193,11 @@ public sealed class ProjectStore : IDisposable
 
     public static ProjectStore OpenReadOnly(string directory) => new(directory, 30, readOnly: true);
 
+    internal bool IsReadOnly { get; }
+
     private ProjectStore(string directory, int commandTimeout, bool readOnly)
     {
+        IsReadOnly = readOnly;
         DirectoryPath = Path.GetFullPath(directory);
         if (!File.Exists(Path.Combine(DirectoryPath, "project.db"))) throw new FileNotFoundException("Choose a Locara project folder.");
         connection = new SqliteConnection(new SqliteConnectionStringBuilder
@@ -206,8 +209,9 @@ public sealed class ProjectStore : IDisposable
         try
         {
             connection.Open();
+            Execute($"PRAGMA busy_timeout={Math.Min(commandTimeout, 15) * 1000};");
             if (readOnly) return;
-            Execute($"PRAGMA busy_timeout={Math.Min(commandTimeout, 15) * 1000}; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
+            Execute("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
             if (SchemaVersion() != 6) Upgrade();
             EnsureRuntimeIndexes();
         }

@@ -87,6 +87,7 @@ public sealed partial class ProjectService(ProjectStore store)
 
     public void EnsureCatalogSelected()
     {
+        if (store.IsReadOnly) return;
         string root = store.Info.Source;
         if (root.Length == 0 || !Directory.Exists(root)) return;
         string catalog = Path.Combine(root, StarTruckerCatalog.LanguageArchive);

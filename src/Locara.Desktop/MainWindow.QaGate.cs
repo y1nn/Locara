@@ -87,7 +87,7 @@ public partial class MainWindow
         {
             var report = await Task.Run(() =>
             {
-                using var store = new ProjectStore(path);
+                using var store = ProjectStore.OpenReadOnly(path);
                 return PreBuildQaGate.Evaluate(store);
             });
             if (!IsLoaded || request != qaGateRequest || projectPath != path) return null;

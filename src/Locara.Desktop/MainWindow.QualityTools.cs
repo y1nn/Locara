@@ -86,7 +86,7 @@ public partial class MainWindow
     private void ShowWorldMemory(string path)
     {
         WorldMemory original;
-        using (var store = new ProjectStore(path))
+        using (var store = ProjectStore.OpenReadOnly(path))
         {
             string scope = store.Get("source_scope");
             if (scope.Length == 0) { Notify(L("اختر مصدرًا أولاً.", "Choose a source first."), NoticeKind.Warning); return; }

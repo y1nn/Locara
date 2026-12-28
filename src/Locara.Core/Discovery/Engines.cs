@@ -43,10 +43,10 @@ public static class Engines
 
     public static IReadOnlyList<IEngineProfile> All {get;} = [
         new EngineProfile("godot",r=>r.Any(x=>x is "project.godot" or "project.binary"),(_,_)=>true,"لعبة Godot — يدعم Locara حزم PCK (الإصدار 2 وGodot 4.5+ الإصدار 3) وملفات .translation الثنائية والملفات النصية مع إعادة البناء والتشغيل عبر المحرك المطابق."),
-        new EngineProfile("rpgmaker",r=>r.Any(x=>DataPath.IsMatch(x) && IsSystem(x)),RpgText,"Use the rebuilt data folder in a copy of the matching MV/MZ game and run Playtest."),
+        new EngineProfile("rpgmaker",r=>r.Any(x=>DataPath.IsMatch(x) && IsSystem(x)),RpgText,"لعبة RPG Maker MV/MZ — استخدم مجلد data المعاد بناؤه داخل نسخة من اللعبة المطابقة وجرّب التشغيل (Playtest)."),
         new EngineProfile("renpy",r=>r.Any(x=>Formats.For(x) is RenpyFormat
             || x.StartsWith("game/", StringComparison.OrdinalIgnoreCase) && Path.GetExtension(x).ToLowerInvariant() is ".rpyc" or ".rpa"),
-            (_,_)=>true,"Generate Arabic translation templates in the matching Ren'Py SDK, edit game/tl/arabic, and copy the returned templates back to that language directory."),
+            (_,_)=>true,"لعبة Ren’Py — ولّد قوالب العربية عبر Ren’Py SDK المطابق، حرّر مجلد game/tl/arabic، ثم أعد القوالب المترجمة إلى مجلد اللغة نفسه."),
         new EngineProfile("unity",r=>r.Any(x=>UnityDataMarker.IsMatch(x)),(_,_)=>true,"لعبة Unity — يدعم Locara حزم Addressables (.bundle) وI2 Localization وTextAsset داخل resources/sharedassets/data.unity3d مع حقن خط TextMeshPro العربي تلقائياً وخيار تصدير XUnity.AutoTranslator."),
         new EngineProfile("unreal",r=>r.Any(x=>UnrealPakMarker.IsMatch(x)),(_,_)=>true,"لعبة Unreal Engine 4/5 — يقرأ Locara نصوص .locres وجداول StringTable (.uasset) مباشرة من حزم .pak أو المجلدات ويولّد حزمة تعديل جاهزة (*_Locara_P.pak) أو يحدّث حزم UE5 IoStore بالتدفق المباشر مع حقن الخط العربي الثنائي."),
         new EngineProfile("gamemaker",r=>r.Any(x=>GameMakerMarker.IsMatch(x)),(_,_)=>true,"لعبة GameMaker — يدعم Locara استخراج وإعادة بناء نصوص مقطع STRG مباشرةً داخل data.win / game.unx / game.ios بالإضافة إلى ملفات الترجمة الخارجية (JSON/CSV/INI/PO/TOML/Lua) مع التثبيت الموثّق ببصمة SHA-256 وتجربة Steam."),
@@ -54,7 +54,7 @@ public static class Engines
             "ملفات Source الخارجية بنية KeyValues 1. اختبر تحميل الترجمة في نسخة من اللعبة."),
         new EngineProfile("creation", IsCreationGame, (_, _) => true,
             "جداول Creation Engine الخارجية بترميز UTF-8. اختبر تحميل الترجمة وخطوطها في نسخة من اللعبة."),
-        new EngineProfile("generic",_=>true,(_,_)=>true,"Inspect the output manifest, then integrate resources using the game's documented language loading path.")
+        new EngineProfile("generic",_=>true,(_,_)=>true,"راجع ملف manifest في المخرجات ثم ادمج الموارد المعاد بناؤها وفق مسار تحميل اللغات الموثّق في اللعبة.")
     ];
     public static IEngineProfile Resolve(string name, IReadOnlyList<string> resources, string source = "") =>
         name == "auto"

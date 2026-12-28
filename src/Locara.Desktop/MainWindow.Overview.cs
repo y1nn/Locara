@@ -237,7 +237,7 @@ public partial class MainWindow
             var token = recoveryLifetime.Token;
             var report = await Task.Run(() =>
             {
-                using var store = new ProjectStore(key.Path);
+                using var store = ProjectStore.OpenReadOnly(key.Path);
                 return new ProjectService(store).Capabilities(password, token);
             }, token);
             if (!IsLoaded || request != capabilityRequest || capabilityKey != key || projectPath != key.Path) return;

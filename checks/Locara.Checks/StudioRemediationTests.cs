@@ -298,4 +298,108 @@ public sealed class StudioRemediationTests
         Assert.Equal(cacheRoot, Path.GetDirectoryName(dirB));
         Assert.Contains("Fonts.GetFontFamilies(dirUri)", Source("MainWindow.Fonts.cs"), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void AllEngineAndCapabilityDeploymentSummariesTranslateAccuratelyInBothLanguages()
+    {
+        string[] forbiddenFallbacks =
+        [
+            "Review the operation details before retrying.",
+            "Check the file format, folder, permissions",
+            "Verify the recorded installation destination and backup"
+        ];
+
+        bool previous = StudioStrings.English;
+        try
+        {
+            // Every built-in engine profile should have Arabic prose in Arabic mode.
+            StudioStrings.English = false;
+            foreach (var profile in Engines.All)
+            {
+                string ar = StudioStrings.Diagnostic(profile.Deployment);
+                Assert.Matches("[ء-ي]", ar);
+            }
+
+            // Every engine profile, dynamic capability message, and Source/Creation advisor note must translate cleanly in English mode.
+            StudioStrings.English = true;
+            var samples = Engines.All.Select(p => p.Deployment).Concat(
+            [
+                "لعبة Unity بنظام I2 Localization (داخل data.unity3d / resources.assets) — يقرأ Locara جميع النصوص ويحقن الخط العربي الاحتياطي وتشكيل العربية تلقائياً مع تجربة Steam والتثبيت المباشر.",
+                "لعبة Unity Localization (.bundle) — يقرأ Locara جداول النصوص مباشرة ويعيد بناء الحزمة مع مزامنة فهرس Addressables (catalog.bin/catalog.json) وحقن الخط العربي الاحتياطي (TextMeshPro) عند توفره.",
+                "لعبة Unreal Engine 4/5 — يقرأ Locara نصوص .locres وجداول StringTable (.uasset) مباشرة من حزم .pak ويولّد حزمة تعديل جاهزة (*_Locara_P.pak) أو يحدّث حزم UE5 IoStore مع التثبيت المباشر وتجربة Steam.",
+                "لعبة Godot مثبّتة عبر Steam — تجربة مباشرة عبر Steam مع حفظ الأصل واستعادته تلقائياً، أو تثبيت دائم بضغطة زر.",
+                "لعبة GameMaker بملفات ترجمة خارجية — يدعم Locara الترجمة والتثبيت الموثّق وتجربة Steam المباشرة.",
+                "يحتوي المجلد على حزم ثنائية مخصّصة (data.pack، audio.arc) بلا ملفات ترجمة مفتوحة — يُرجّح أن اللعبة تستخدم محركاً خاصاً.",
+                "صدّر الموارد المعاد بناؤها أو ثبّتها مباشرة داخل اللعبة. افتح إعداد الاستخراج لاختيار الحقول أو الأعمدة.",
+                "تجهيز عربي تلقائي (تشكيل ICU والتفاف ذكي للأسطر + حقن خطك المختار في TextMeshPro Fallback عند توفره، مع خيار إيقاف التشكيل للألعاب الداعمة لـ RTL أصلياً).",
+                "يدعم Unreal Engine العرض العربي واتجاه RTL أصلياً عبر HarfBuzz/ICU (تُكتب النصوص بترميز UTF-16LE المنطقي دون حاجة لتشكيل مسبق)."
+            ]).ToList();
+
+            var sourceAdvice = DeploymentAdvisor.Analyze(new SourceCapability("source", "", true, true, GameLaunch.None, "", ""),
+                [new FileQualitySummary("resource/ui_english.txt", "source-kv1", 4, 4, 0, 0, 4, 0, 0.0, FileQualityVerdict.Translatable, "", [], true, 4)]);
+            var sourceAdviceEmpty = DeploymentAdvisor.Analyze(new SourceCapability("source", "", false, false, GameLaunch.None, "", ""), []);
+            var creationAdvice = DeploymentAdvisor.Analyze(new SourceCapability("creation", "", true, true, GameLaunch.None, "", ""),
+                [new FileQualitySummary("Strings/mod_english.strings", "creation-strings", 4, 4, 0, 0, 4, 0, 0.0, FileQualityVerdict.Translatable, "", [], true, 4)]);
+            var creationAdviceEmpty = DeploymentAdvisor.Analyze(new SourceCapability("creation", "", false, false, GameLaunch.None, "", ""), []);
+            Assert.Equal("source-kv1-loose", sourceAdvice.Strategy);
+            Assert.Equal("source-kv1-loose", sourceAdviceEmpty.Strategy);
+            Assert.Equal("creation-strings-utf8", creationAdvice.Strategy);
+            Assert.Equal("creation-strings-utf8", creationAdviceEmpty.Strategy);
+            samples.AddRange(sourceAdvice.Notes);
+            samples.AddRange(sourceAdviceEmpty.Notes);
+            samples.AddRange(creationAdvice.Notes);
+            samples.AddRange(creationAdviceEmpty.Notes);
+
+            foreach (string sample in samples)
+            {
+                string en = StudioStrings.Diagnostic(sample);
+                Assert.DoesNotMatch("[ء-ي]", en);
+                foreach (string bad in forbiddenFallbacks)
+                    Assert.DoesNotContain(bad, en, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        finally { StudioStrings.English = previous; }
+    }
+
+    [Fact]
+    public void Wave1DiscoverabilityLinksExistInMainWindowAndGuidedWorkflow()
+    {
+        string xaml = Source("MainWindow.xaml");
+        Assert.Contains("x:Name=\"RoutingRoleModelsButton\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"SetupRoleModelsButton\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"LoreWorldMemoryButton\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"ExportEvidenceButton\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"GuidedSharePlayer\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("Tag=\"roles\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("Tag=\"evidence\"", xaml, StringComparison.Ordinal);
+
+        string guide = Source("MainWindow.Guided.cs");
+        foreach (string link in new[] { "\"Memory\"", "\"Benchmark\"", "\"ChatBridge\"", "\"PlayerShare\"" })
+            Assert.Contains(link, guide, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OpenReadOnlySetsBusyTimeoutAndSafelyReadsCapabilitiesAndInstallationOverview()
+    {
+        using var ws = new TempWorkspace();
+        string gameDir = Directory.CreateDirectory(ws.PathOf("game")).FullName;
+        File.WriteAllText(Path.Combine(gameDir, "ui.json"), "{\"title\":\"Start\"}");
+        string projectDir = ws.PathOf("proj");
+        using (var rw = ProjectStore.Create(projectDir, "ReadOnlyCheck", gameDir))
+            new ProjectService(rw).Scan();
+
+        using var ro = ProjectStore.OpenReadOnly(projectDir);
+        Assert.True(ro.IsReadOnly);
+        int busyTimeout = ro.Query("PRAGMA busy_timeout", r => r.GetInt32(0)).Single();
+        Assert.True(busyTimeout > 0);
+
+        var service = new ProjectService(ro);
+        service.EnsureCatalogSelected();
+        var caps = service.Capabilities();
+        Assert.True(caps.CanRead);
+        var overview = InstallationOverview.Read(ro);
+        Assert.Equal("generic", overview.Engine);
+        var qa = PreBuildQaGate.Evaluate(ro);
+        Assert.Equal(1, qa.UntranslatedUnits.Count);
+    }
 }

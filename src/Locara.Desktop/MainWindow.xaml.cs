@@ -130,9 +130,9 @@ public partial class MainWindow:Window
             string stats = English
                 ? !s.Exists ? "Folder unavailable" : s.TotalUnits == 0 ? "Awaiting scan"
                     : $"{s.CompletedUnits:N0} / {s.TotalUnits:N0} translated · {s.ApprovedUnits:N0} approved"
-                : !s.Exists ? StudioStrings.L("المجلد غير متاح حالياً", "Folder unavailable")
-                : s.TotalUnits == 0 ? StudioStrings.L("بانتظار فحص النصوص", "Waiting for scan")
-                : (StudioStrings.English ? $"Translated {s.CompletedUnits:N0} of {s.TotalUnits:N0} · Approved {s.ApprovedUnits:N0}" : $"تُرجم {s.CompletedUnits:N0} من {s.TotalUnits:N0} · المعتمد {s.ApprovedUnits:N0}");
+                : !s.Exists ? "المجلد غير متاح حالياً"
+                : s.TotalUnits == 0 ? "بانتظار فحص النصوص"
+                : $"تُرجم {s.CompletedUnits:N0} من {s.TotalUnits:N0} · المعتمد {s.ApprovedUnits:N0}";
             return new(s.Path, s.Name, src, badge, pct, stats, s);
         }
     }

@@ -16,7 +16,7 @@
 - Measure a local model using synthetic requests. Compare latency, throughput, failures and stability before choosing workers and batch size.
 - Verify new output against a saved build and current translations. Check installation, recovery and restoration independently of file read-back and runtime appearance.
 
-## 1.9.1 (unreleased)
+## 1.9.1
 
 - Show saved, unresolved, skipped, unavailable, flagged and approved lines for the saved session. Compare its categories with the current selection before resuming.
 - Retry only eligible missing lines after an incomplete run. Keep saved work and manual edits, split difficult batches within the request budget and ask before resending interrupted requests with unknown delivery.

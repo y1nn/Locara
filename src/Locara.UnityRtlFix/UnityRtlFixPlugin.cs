@@ -17,6 +17,7 @@ namespace Locara.UnityRtlFix
 
         private const int MaxCacheEntries = 2048;
         private static readonly object CacheLock = new object();
+        private static readonly object PatchLock = new object();
         private static readonly Dictionary<string, string> ReflowCache = new Dictionary<string, string>(StringComparer.Ordinal);
 
         [ThreadStatic] private static bool _inReflow;
@@ -40,11 +41,13 @@ namespace Locara.UnityRtlFix
         private AssemblyLoadEventHandler? _assemblyLoaded;
         private object? _harmonyInstance;
         private MethodInfo? _unpatchSelfMethod;
+        private bool _disposed;
 
         private void Awake()
         {
             try
             {
+                lock (PatchLock) _disposed = false;
                 LoadConfig();
                 if (!_enabled)
                 {
@@ -62,19 +65,25 @@ namespace Locara.UnityRtlFix
 
         private void OnDestroy()
         {
-            if (_assemblyLoaded != null)
+            lock (PatchLock)
             {
-                AppDomain.CurrentDomain.AssemblyLoad -= _assemblyLoaded;
-                _assemblyLoaded = null;
+                _disposed = true;
+                if (_assemblyLoaded != null)
+                {
+                    AppDomain.CurrentDomain.AssemblyLoad -= _assemblyLoaded;
+                    _assemblyLoaded = null;
+                }
+                try
+                {
+                    _unpatchSelfMethod?.Invoke(_harmonyInstance, null);
+                    _harmonyInstance = null;
+                    _unpatchSelfMethod = null;
+                    PatchedNguiMethods.Clear();
+                    _populateWithErrorsMethod = null;
+                }
+                catch (Exception ex) { Logger.LogWarning("[Locara.UnityRtlFix] Cleanup failed: " + ex.Message); }
             }
-            try
-            {
-                _unpatchSelfMethod?.Invoke(_harmonyInstance, null);
-                PatchedNguiMethods.Clear();
-                _populateWithErrorsMethod = null;
-                lock (CacheLock) ReflowCache.Clear();
-            }
-            catch (Exception ex) { Logger.LogWarning("[Locara.UnityRtlFix] Cleanup failed: " + ex.Message); }
+            lock (CacheLock) ReflowCache.Clear();
         }
 
         private void LoadConfig()
@@ -118,33 +127,41 @@ namespace Locara.UnityRtlFix
                 return;
             }
 
-            _harmonyInstance = Activator.CreateInstance(harmonyType, new object[] { PluginGuid });
-            _unpatchSelfMethod = harmonyType.GetMethod("UnpatchSelf", BindingFlags.Public | BindingFlags.Instance);
-            MethodInfo? patchMethod = FindHarmonyPatchMethod(harmonyType);
-            ConstructorInfo? hmCtor = harmonyMethodType.GetConstructor(new[] { typeof(MethodInfo) });
-            if (_harmonyInstance == null || patchMethod == null || hmCtor == null)
-                return;
-
             int patchedCount = 0;
-            if (_fixUgui && TryPatchUnityTextGenerator(patchMethod, hmCtor))
-                patchedCount++;
-            if (_fixNgui && TryPatchNguiWrapText(patchMethod, hmCtor))
-                patchedCount++;
-
-            // Also subscribe to late-loaded assemblies (in case Assembly-CSharp / UI loads after Awake)
-            _assemblyLoaded = (_, args) =>
+            lock (PatchLock)
             {
-                try
-                {
-                    if (_fixUgui && _populateWithErrorsMethod == null)
-                        TryPatchUnityTextGenerator(patchMethod, hmCtor);
-                    if (_fixNgui && args.LoadedAssembly != null)
-                        TryPatchNguiInAssembly(args.LoadedAssembly, patchMethod, hmCtor);
-                }
-                catch { }
-            };
+                if (_disposed) return;
+                _harmonyInstance = Activator.CreateInstance(harmonyType, new object[] { PluginGuid });
+                _unpatchSelfMethod = harmonyType.GetMethod("UnpatchSelf", BindingFlags.Public | BindingFlags.Instance);
+                MethodInfo? patchMethod = FindHarmonyPatchMethod(harmonyType);
+                ConstructorInfo? hmCtor = harmonyMethodType.GetConstructor(new[] { typeof(MethodInfo) });
+                if (_harmonyInstance == null || patchMethod == null || hmCtor == null)
+                    return;
 
-            AppDomain.CurrentDomain.AssemblyLoad += _assemblyLoaded;
+                if (_fixUgui && TryPatchUnityTextGenerator(patchMethod, hmCtor))
+                    patchedCount++;
+                if (_fixNgui && TryPatchNguiWrapText(patchMethod, hmCtor))
+                    patchedCount++;
+
+                // Also subscribe to late-loaded assemblies (in case Assembly-CSharp / UI loads after Awake)
+                _assemblyLoaded = (_, args) =>
+                {
+                    try
+                    {
+                        lock (PatchLock)
+                        {
+                            if (_disposed || _harmonyInstance == null) return;
+                            if (_fixUgui && _populateWithErrorsMethod == null)
+                                TryPatchUnityTextGenerator(patchMethod, hmCtor);
+                            if (_fixNgui && args.LoadedAssembly != null)
+                                TryPatchNguiInAssembly(args.LoadedAssembly, patchMethod, hmCtor);
+                        }
+                    }
+                    catch { }
+                };
+
+                AppDomain.CurrentDomain.AssemblyLoad += _assemblyLoaded;
+            }
             Logger.LogInfo("[Locara.UnityRtlFix] Active (" + patchedCount + " UI text layout subsystem(s) hooked).");
         }
 
@@ -184,11 +201,11 @@ namespace Locara.UnityRtlFix
             }
 
             if (target == null) return false;
-            _populateWithErrorsMethod = target;
 
             MethodInfo prefixInfo = typeof(UnityRtlFixPlugin).GetMethod(nameof(TextGenPrefix), BindingFlags.NonPublic | BindingFlags.Static)!;
             MethodInfo postfixInfo = typeof(UnityRtlFixPlugin).GetMethod(nameof(TextGenPostfix), BindingFlags.NonPublic | BindingFlags.Static)!;
             InvokeHarmonyPatch(patchMethod, hmCtor, target, prefixInfo, postfixInfo);
+            _populateWithErrorsMethod = target;
             return true;
         }
 

@@ -1,7 +1,8 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory, Position = 0)]
-    [string]$ArchivePath
+    [string]$ArchivePath,
+    [string]$ExpectedVersion = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -1154,6 +1155,14 @@ try {
             }
             $totalExpanded += $entry.Length
         }
+        $repoVersion = $ExpectedVersion
+        if ([string]::IsNullOrWhiteSpace($repoVersion)) {
+            $propsPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'Directory.Build.props'
+            if ([IO.File]::Exists($propsPath)) {
+                $propsXml = [xml](Get-Content -LiteralPath $propsPath -Raw)
+                $repoVersion = $propsXml.Project.PropertyGroup.Version.InnerText
+            }
+        }
         foreach ($entry in $entries) {
             try {
                 $content = $entry.Open()
@@ -1162,6 +1171,26 @@ try {
             }
             catch { throw "Windows package entry could not be scanned ($($entry.FullName))." }
             if ($issue) { throw "Potential $issue in Windows package entry $($entry.FullName)." }
+
+            if ($entry.FullName -ceq 'Windows-Release.md' -and ![string]::IsNullOrWhiteSpace($repoVersion)) {
+                $docStream = $entry.Open()
+                try {
+                    $docReader = [IO.StreamReader]::new($docStream, [Text.Encoding]::UTF8, $true)
+                    try { $docText = $docReader.ReadToEnd() }
+                    finally { $docReader.Dispose() }
+                }
+                finally { $docStream.Dispose() }
+
+                $versionMatches = [regex]::Matches($docText, '\u0646\u0633\u062E\u0629\s+(?<ver>\d+\.\d+\.\d+)')
+                foreach ($m in $versionMatches) {
+                    if ($m.Groups['ver'].Value -cne $repoVersion) {
+                        throw "Windows-Release.md references stale version $($m.Groups['ver'].Value); expected $repoVersion."
+                    }
+                }
+                if (![string]::IsNullOrWhiteSpace($ExpectedVersion) -and $versionMatches.Count -eq 0) {
+                    throw "Windows-Release.md is missing expected release version $ExpectedVersion."
+                }
+            }
         }
     }
     finally { $zip.Dispose() }

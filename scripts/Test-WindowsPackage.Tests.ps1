@@ -745,6 +745,30 @@ try {
     Write-Fixture -Content @{'Locara.Desktop.exe' = $zeroResourceClrPe}
     Assert-Accepted
 
+    # 9. Windows-Release.md version guard rejects stale versions and enforces ExpectedVersion when requested
+    $propsPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'Directory.Build.props'
+    $repoVersion = ([xml](Get-Content -LiteralPath $propsPath -Raw)).Project.PropertyGroup.Version.InnerText
+    $versionWord = ([string][char]0x0646 + [char]0x0633 + [char]0x062E + [char]0x0629)
+
+    $staleDoc = [Text.Encoding]::UTF8.GetBytes("# Guide`n$versionWord 1.9.0`n")
+    Write-Fixture -Content @{'Windows-Release.md' = $staleDoc}
+    Assert-Rejected 'stale version'
+
+    $currentDoc = [Text.Encoding]::UTF8.GetBytes("# Guide`n$versionWord $repoVersion`n")
+    Write-Fixture -Content @{'Windows-Release.md' = $currentDoc}
+    $withExpected = @(& $verify -ArchivePath $archive -ExpectedVersion $repoVersion)
+    if ($withExpected.Count -ne 0) { throw 'The verifier emitted output when ExpectedVersion matched.' }
+
+    $missingVersionDoc = [Text.Encoding]::UTF8.GetBytes("# Guide without release number`n")
+    Write-Fixture -Content @{'Windows-Release.md' = $missingVersionDoc}
+    $missingRejected = $false
+    try { & $verify -ArchivePath $archive -ExpectedVersion $repoVersion }
+    catch {
+        if ($_.Exception.Message.Contains('missing expected release version')) { $missingRejected = $true }
+        else { throw "Unexpected error when Windows-Release.md omitted ExpectedVersion: $($_.Exception.Message)" }
+    }
+    if (!$missingRejected) { throw 'Expected rejection when Windows-Release.md omits ExpectedVersion.' }
+
     Write-Host 'Windows package verifier tests passed.'
 }
 finally {
