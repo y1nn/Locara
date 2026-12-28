@@ -2,7 +2,7 @@
   <img src="docs/assets/locara-banner.jpg" alt="Locara — PC Game Arabic Localization Studio" width="100%" />
 </p>
 
-**Locara Studio 2.0.0** · [Changes](CHANGELOG.md) · [Windows guide](docs/Windows-Release.md)
+**Locara Studio 2.1.0** · [Changes](CHANGELOG.md) · [Windows guide](docs/Windows-Release.md)
 
 استخرج نصوص اللعبة، ترجمها وراجع العرض العربي، ثم ثبّت التعريب أو شاركه مع اللاعبين. يعمل Locara على Windows x64 ويحفظ مشاريعك محليًا.
 

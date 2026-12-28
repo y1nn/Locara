@@ -21,7 +21,7 @@ Locara is a local-first PC-game Arabic localization workbench built on **.NET 10
 `PlayerInstallation` validates the extracted manifest and hashes, then passes the checked manifest directly to `PackageInstaller`. Per-destination state in local application data reuses the project schema and in-place recovery journal. Restoration does not depend on intact translation files. `LocaraPatchExchange` remains a separate text-only workflow.
 
 Build settings (`Directory.Build.props`, `global.json`, `.github/workflows/ci.yml`):
-- .NET SDK `10.0.404` (`rollForward: disable`), `<Version>2.0.0</Version>`, `Nullable=enable`, `TreatWarningsAsErrors=true`, `RestorePackagesWithLockFile=true`. The Windows single-file publish uses separate `packages.windows-x64.lock.json` files for SDK-dependent packages, including `Microsoft.NET.ILLink.Tasks`.
+- .NET SDK `10.0.404` (`rollForward: disable`), `<Version>2.1.0</Version>`, `Nullable=enable`, `TreatWarningsAsErrors=true`, `RestorePackagesWithLockFile=true`. The Windows single-file publish uses separate `packages.windows-x64.lock.json` files for SDK-dependent packages, including `Microsoft.NET.ILLink.Tasks`.
 - CI checks the SDK, restores locked dependencies, builds Release, runs xUnit and tests Windows x64 packaging. Package validation runs before the archive leaves staging. Only a push of a `v*` tag can upload the verified ZIP and checksum and trigger GitHub Release publishing.
 
 ## 2. Project Storage (`project.db`)
