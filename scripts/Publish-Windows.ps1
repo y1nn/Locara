@@ -61,7 +61,9 @@ try {
         finally { $zip.Dispose() }
         $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
         Set-Content -LiteralPath "$archive.sha256" -Value "$hash  $name" -Encoding Ascii
-        & (Join-Path $PSScriptRoot 'Test-WindowsPackage.ps1') -ArchivePath $archive
+        $propsXml = [xml](Get-Content -LiteralPath (Join-Path $repository 'Directory.Build.props') -Raw)
+        $expectedVersion = $propsXml.Project.PropertyGroup.Version.InnerText
+        & (Join-Path $PSScriptRoot 'Test-WindowsPackage.ps1') -ArchivePath $archive -ExpectedVersion $expectedVersion
         [IO.Directory]::Move($stage, $destination)
         Get-Item -LiteralPath (Join-Path $destination $name), (Join-Path $destination "$name.sha256")
     }

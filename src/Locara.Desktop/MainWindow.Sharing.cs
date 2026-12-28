@@ -20,7 +20,7 @@ public partial class MainWindow
         {
             var choices = await Task.Run(() =>
             {
-                using var store = new ProjectStore(path);
+                using var store = ProjectStore.OpenReadOnly(path);
                 return new ProjectService(store).ResolveTargetLanguageSlot(password, ct);
             }, ct);
             var picker = new PlayerLanguageWindow(choices) { Owner = this };
@@ -29,7 +29,7 @@ public partial class MainWindow
             Notify(L("جارٍ فحص ملفات اللغات المحددة…", "Checking the selected language files…"), NoticeKind.Progress);
             var data = await Task.Run(() =>
             {
-                using var store = new ProjectStore(path);
+                using var store = ProjectStore.OpenReadOnly(path);
                 var service = new ProjectService(store);
                 var plans = locales.Select(code => service.PreviewPlayerLanguage(code, password, ct)).ToArray();
                 return (plans, store.Info.Name, counts: store.ReviewCounts(), folder: store.Get(ShareFolderKey));
@@ -84,7 +84,7 @@ public partial class MainWindow
         if (projectPath == null) return;
         try
         {
-            using var store = new ProjectStore(projectPath);
+            using var store = ProjectStore.OpenReadOnly(projectPath);
             OpenExportDirectory(store.Get(ShareFolderKey));
         }
         catch (Exception ex) { Notify(StudioStrings.Error(ex), NoticeKind.Error); }

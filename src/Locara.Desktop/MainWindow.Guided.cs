@@ -115,6 +115,7 @@ public partial class MainWindow
                             "Choose text categories and pending lines or the editor filter. Resume uses the original saved scope.");
                         Link("Categories", L("تحديد فئات النص", "Choose categories"));
                         Link("Coverage", (string)FindResource("UiScanCoverage"));
+                        Link("Memory", (string)FindResource("UiWorldMemory"));
                         break;
                     case GuidedStep.Models:
                         Note("يمكن استخدام نموذج محلي واحد لجميع الأدوار. راجع الاتصال وحدود الإنفاق قبل إرسال أي نص.",
@@ -124,11 +125,13 @@ public partial class MainWindow
                         Link("Connection", L("إعداد اتصال النموذج", "Set up model connection"));
                         Link("Roles", (string)FindResource("UiRoleModels"));
                         Link("Preset", L("اختيار مستوى الجودة", "Choose quality preset"));
+                        Link("Benchmark", (string)FindResource("UiLocalBenchmark"));
                         break;
                     case GuidedStep.Translate:
                         Note("راجع النطاق والتقدير أولًا. جرّب عينة أو استأنف الجلسة المحفوظة، وتحقق من السطور المتبقية بعد انتهاء الدُفعات.",
                             "Check scope and estimate first. Try a sample or resume a saved session, then check unresolved lines after the batches finish.");
                         Link("Run", L("فتح أدوات الترجمة", "Open translation controls"));
+                        Link("ChatBridge", (string)FindResource("UiChatOrAgentPack"));
                         Link("Manual", (string)FindResource("UiManualEditor"));
                         break;
                     case GuidedStep.Review:
@@ -148,6 +151,7 @@ public partial class MainWindow
                         Note("أنشئ حزمة في مجلد منفصل. البناء النهائي يستخدم المعتمد، وقد يتضمن بناء المعاينة مسودات.",
                             "Build into a separate folder. Final output uses approved lines. Preview builds can include drafts.");
                         Link("Build", L("فتح خيارات البناء", "Open build options"));
+                        Link("PlayerShare", (string)FindResource("UiCreatePlayerShare"));
                         break;
                     case GuidedStep.Verify:
                         Note("أعد قراءة الحزمة وتحقق من المعرّفات والمسارات. اختبر العرض بنفسك داخل التطبيق ثم سجّل ملاحظتك في التقرير.",
@@ -184,6 +188,15 @@ public partial class MainWindow
                 case "Connection": OpenConnectionSettings(); break;
                 case "Roles": ShowRoleModels(); break;
                 case "Coverage": ShowScanCoverage(); break;
+                case "Memory": ShowWorldMemory(path); break;
+                case "Benchmark": ShowLocalBenchmark(); break;
+                case "ChatBridge": OpenChatBridgeClick(this, new RoutedEventArgs()); break;
+                case "PlayerShare":
+                    SelectStage(PackagesPage);
+                    ReleaseExport.IsChecked = true;
+                    ReleaseScroll.ScrollToTop();
+                    FocusOn(GuidedSharePlayer);
+                    break;
                 case "Preset":
                 case "Categories":
                 case "Run":

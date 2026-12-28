@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([Parameter(Mandatory)][string]$Tag)
 
 $ErrorActionPreference = 'Stop'
@@ -24,5 +24,10 @@ foreach ($output in @(
 $plugin = Get-Content -LiteralPath (Join-Path $root 'src/Locara.UnityRtlFix/UnityRtlFixPlugin.cs') -Raw
 if ($plugin -cnotmatch ('public const string PluginVersion = "' + [regex]::Escape($version) + '";')) {
     throw "BepInEx PluginVersion differs from $version."
+}
+$guide = [IO.File]::ReadAllText((Join-Path $root 'docs/Windows-Release.md'), [Text.Encoding]::UTF8)
+$guideVersions = [regex]::Matches($guide, '\u0646\u0633\u062E\u0629\s+(?<ver>\d+\.\d+\.\d+)')
+if ($guideVersions.Count -eq 0 -or ($guideVersions | Where-Object { $_.Groups['ver'].Value -cne $version })) {
+    throw "docs/Windows-Release.md release version differs from $version."
 }
 Write-Host "Release version $Tag verified."

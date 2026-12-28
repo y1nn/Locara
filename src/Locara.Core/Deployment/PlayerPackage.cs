@@ -105,9 +105,16 @@ public static class PlayerPackage
     private const int MetadataLimit = 16 * 1024 * 1024;
     private static readonly HashSet<string> ResourceTypes = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".json", ".csv", ".tsv", ".txt", ".xml", ".yaml", ".yml", ".po", ".pot", ".mo", ".lang",
+        ".json", ".csv", ".tsv", ".txt", ".xml", ".yaml", ".yml", ".ini", ".toml", ".xlsx", ".xlf", ".xliff",
+        ".po", ".pot", ".mo", ".lang",
         ".translation", ".tres", ".res", ".pck", ".locres", ".uasset", ".uexp", ".pak",
-        ".assets", ".resource", ".ress", ".bundle", ".ttf", ".otf", ".zip", ".strings", ".srt", ".vtt"
+        ".assets", ".resource", ".ress", ".bundle", ".ttf", ".otf", ".zip",
+        ".strings", ".dlstrings", ".ilstrings", ".srt", ".vtt"
+    };
+
+    private static readonly HashSet<string> AllowedFileNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "data.win", "game.unx", "game.ios", "data.unity3d", "catalog.bin"
     };
 
     public static bool ValidLabel(string? text, bool optional = false) =>
@@ -135,7 +142,7 @@ public static class PlayerPackage
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool Allowed(string? path) => !string.IsNullOrEmpty(path) && Identity.SafePath(path) == path && paths.Add(path)
             && !path.Split('/').Any(s => s.StartsWith('.') || s.Contains('~') || s.Any(c => char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format))
-            && (ResourceTypes.Contains(Path.GetExtension(path)) || Path.GetFileName(path).Equals("data.win", StringComparison.OrdinalIgnoreCase))
+            && (ResourceTypes.Contains(Path.GetExtension(path)) || AllowedFileNames.Contains(Path.GetFileName(path)))
             && !new[] { "manifest.json", "receipt.json", "install.json", "meta.json", "settings.json", "secrets.json" }
                 .Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase);
         foreach (var item in manifest.Required)

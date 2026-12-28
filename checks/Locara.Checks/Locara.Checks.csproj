@@ -16,6 +16,9 @@
     <Compile Include="../../src/Locara.Desktop/StudioStrings.cs" Link="StudioStrings.cs" />
     <Compile Include="../../src/Locara.Desktop/RunOutcome.cs" Link="RunOutcome.cs" />
     <Compile Include="../../src/Locara.Desktop/ProjectGuide.cs" Link="ProjectGuide.cs" />
+    <Compile Include="../../src/Locara.Desktop/ThemePalette.cs" Link="ThemePalette.cs" />
+    <Compile Include="../../src/Locara.Desktop/StudioViewFormatting.cs" Link="StudioViewFormatting.cs" />
+    <Compile Include="../../src/Locara.Cli/CliParser.cs" Link="CliParser.cs" />
     <ProjectReference Include="../../src/Locara.Core/Locara.Core.csproj" />
   </ItemGroup>
 </Project>

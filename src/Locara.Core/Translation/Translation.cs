@@ -230,32 +230,17 @@ public sealed partial class ApiProvider : ITranslationProvider
 
     public static Uri ResolveEndpoint(ProviderOptions options)
     {
-        string provider = options.Provider.ToLowerInvariant();
-        if (provider != "azure" && string.IsNullOrWhiteSpace(options.Model)) throw new ArgumentException("اختر نموذج الترجمة.");
+        var adapter = AiProviderAdapters.Resolve(options.Provider);
+        if (adapter.RequiresModel && string.IsNullOrWhiteSpace(options.Model))
+            throw new ArgumentException("اختر نموذج الترجمة.");
         var address = ResolveBaseAddress(options);
-        string route = provider switch
-        {
-            "gemini" => "/models/" + Uri.EscapeDataString(options.Model) + ":generateContent",
-            "anthropic" => "/messages",
-            "azure" => "/translate?api-version=3.0&to=ar",
-            "deepseek" or "openai-compatible" => "/chat/completions",
-            _ => throw new ArgumentException("Unknown translation provider.")
-        };
-        return new Uri(address.AbsoluteUri.TrimEnd('/') + route);
+        return new Uri(address.AbsoluteUri.TrimEnd('/') + adapter.BuildRoute(options));
     }
 
     public static Uri ResolveBaseAddress(ProviderOptions options)
     {
-        string? defaultBase = options.Provider.ToLowerInvariant() switch
-        {
-            "gemini" => "https://generativelanguage.googleapis.com/v1beta",
-            "anthropic" => "https://api.anthropic.com/v1",
-            "azure" => "https://api.cognitive.microsofttranslator.com",
-            "deepseek" => "https://api.deepseek.com/v1",
-            "openai-compatible" => null,
-            _ => throw new ArgumentException("Unknown translation provider.")
-        };
-        if (!Uri.TryCreate(options.BaseUrl ?? defaultBase, UriKind.Absolute, out var address)
+        var adapter = AiProviderAdapters.Resolve(options.Provider);
+        if (!Uri.TryCreate(options.BaseUrl ?? adapter.DefaultBaseUrl, UriKind.Absolute, out var address)
             || !(address.Scheme == "https" || (address.Scheme == "http" && address.IsLoopback))
             || address.Host.Length == 0 || address.UserInfo.Length + address.Fragment.Length + address.Query.Length != 0)
             throw new ArgumentException("أدخل عنوان API صالحاً مع HTTPS أو خادماً محلياً مع HTTP.");
@@ -272,6 +257,7 @@ public sealed partial class ApiProvider : ITranslationProvider
 
     public async Task<Dictionary<string,string>> Translate(IReadOnlyList<Unit> units,IReadOnlyDictionary<string,string> glossary,CancellationToken cancellation)
     {
+        var adapter = AiProviderAdapters.Resolve(options.Provider);
         var masked=units.Select(u=>(Unit:u,Mask:Tokens.Mask(u.Source, engine))).ToList();
         bool compactIds = units.Any(u => u.Id.Length > 16);
         var wireToReal = new Dictionary<string, string>(units.Count, StringComparer.Ordinal);
@@ -283,45 +269,14 @@ public sealed partial class ApiProvider : ITranslationProvider
             realToWire[units[i].Id] = wireId;
         }
         string prompt="Translate game text to Arabic. Preserve each __LOCARA_n__ token exactly. Use context and terminology. Return only a flat JSON object like {\"<supplied id>\":\"<Arabic translation>\"}, using every exact input id once. Do not copy the input envelope or its context fields.\n"+JsonSerializer.Serialize(new{glossary,entries=masked.Select(x=>new{id=realToWire[x.Unit.Id],text=x.Mask.Text,context=x.Unit.Context})});
-        string provider=options.Provider.ToLowerInvariant();
-        bool jsonObject = provider == "deepseek" || (provider == "openai-compatible" && options.JsonMode);
-        bool sendTemp = SupportsCustomTemperature(provider, options.Model);
-        object body = provider switch
-        {
-            "gemini" => new { contents = new[] { new { parts = new[] { new { text = prompt } } } }, generationConfig = new { responseMimeType = "application/json" } },
-            "anthropic" => new { model = options.Model, max_tokens = 8192, messages = new[] { new { role = "user", content = prompt } } },
-            "azure" => masked.Select(x => new { Text = x.Mask.Text }).ToArray(),
-            _ when jsonObject && sendTemp => new { model = options.Model, messages = new[] { new { role = "user", content = prompt } }, temperature = DefaultTemperature, response_format = new { type = "json_object" } },
-            _ when jsonObject => new { model = options.Model, messages = new[] { new { role = "user", content = prompt } }, response_format = new { type = "json_object" } },
-            _ when sendTemp => new { model = options.Model, messages = new[] { new { role = "user", content = prompt } }, temperature = DefaultTemperature },
-            _ => new { model = options.Model, messages = new[] { new { role = "user", content = prompt } } }
-        };
+        double? customTemp = SupportsCustomTemperature(adapter.Name, options.Model) ? DefaultTemperature : null;
+        object body = adapter.BuildTranslateBody(options, prompt, masked.Select(x => x.Mask.Text).ToArray(), customTemp);
         using var doc = await Send(body, cancellation);
         LastTokens = ExtractUsage(doc.RootElement);
         Dictionary<string,string> result;
-        if(provider=="azure")
+        if (!adapter.SupportsChatTeam)
         {
-            if (doc.RootElement.ValueKind != JsonValueKind.Array)
-                throw new InvalidDataException("أعاد مزوّد Azure استجابة بتنسيق غير صالح.");
-            var rows = doc.RootElement.EnumerateArray().ToList();
-            if (rows.Count != units.Count)
-                throw new InvalidDataException("Provider result count differs.");
-            result = new Dictionary<string, string>(units.Count, StringComparer.Ordinal);
-            for (int i = 0; i < units.Count; i++)
-            {
-                var row = rows[i];
-                if (row.ValueKind != JsonValueKind.Object
-                    || !row.TryGetProperty("translations", out var translations)
-                    || translations.ValueKind != JsonValueKind.Array
-                    || translations.GetArrayLength() == 0
-                    || translations[0].ValueKind != JsonValueKind.Object
-                    || !translations[0].TryGetProperty("text", out var textEl)
-                    || textEl.ValueKind != JsonValueKind.String)
-                {
-                    throw new InvalidDataException("أعاد مزوّد Azure استجابة بتنسيق غير صالح.");
-                }
-                result[units[i].Id] = textEl.GetString() ?? "";
-            }
+            result = AiProviderAdapters.ParseAzureBatchTranslations(doc.RootElement, units);
         }
         else
         {
@@ -562,67 +517,14 @@ public sealed partial class ApiProvider : ITranslationProvider
     internal async Task<StructuredResponse> RequestChatWithUsage(string instructions, IReadOnlyList<ChatTurn>? history,
         string data, CancellationToken cancellation, double? temperature = DefaultTemperature)
     {
-        string provider = options.Provider.ToLowerInvariant();
-        if (provider == "azure")
+        var adapter = AiProviderAdapters.Resolve(options.Provider);
+        if (!adapter.SupportsChatTeam)
             throw new NotSupportedException("اختر مزوّداً يدعم تعليمات النظام لفريق الترجمة.");
 
         var normalizedTurns = NormalizeAlternatingHistory(history);
-        bool jsonObject = provider == "deepseek" || (provider == "openai-compatible" && options.JsonMode);
-        double? customTemperature = temperature.HasValue && SupportsCustomTemperature(provider, options.Model)
+        double? customTemperature = temperature.HasValue && SupportsCustomTemperature(adapter.Name, options.Model)
             ? temperature : null;
-
-        object body;
-        if (provider == "gemini")
-        {
-            var contents = new List<object>(normalizedTurns.Count + 1);
-            foreach (var turn in normalizedTurns)
-            {
-                string gRole = turn.Role == "assistant" ? "model" : "user";
-                contents.Add(new { role = gRole, parts = new[] { new { text = turn.Content } } });
-            }
-            contents.Add(new { role = "user", parts = new[] { new { text = data } } });
-            var generationConfig = new Dictionary<string, object> { ["responseMimeType"] = "application/json" };
-            if (customTemperature is { } temp) generationConfig["temperature"] = temp;
-            body = new
-            {
-                systemInstruction = new { parts = new[] { new { text = instructions } } },
-                contents,
-                generationConfig
-            };
-        }
-        else if (provider == "anthropic")
-        {
-            var messages = new List<object>(normalizedTurns.Count + 1);
-            foreach (var turn in normalizedTurns)
-                messages.Add(new { role = turn.Role, content = turn.Content });
-            messages.Add(new { role = "user", content = data });
-            var request = new Dictionary<string, object>
-            {
-                ["model"] = options.Model,
-                ["max_tokens"] = 8192,
-                ["system"] = string.IsNullOrEmpty(instructions) ? "" : new[]
-                {
-                    new { type = "text", text = instructions, cache_control = new { type = "ephemeral" } }
-                },
-                ["messages"] = messages
-            };
-            if (customTemperature is { } temp) request["temperature"] = temp;
-            body = request;
-        }
-        else
-        {
-            var messages = new List<object>(normalizedTurns.Count + 2)
-            {
-                new { role = "system", content = instructions }
-            };
-            foreach (var turn in normalizedTurns)
-                messages.Add(new { role = turn.Role, content = turn.Content });
-            messages.Add(new { role = "user", content = data });
-            var request = new Dictionary<string, object> { ["model"] = options.Model, ["messages"] = messages };
-            if (jsonObject) request["response_format"] = new { type = "json_object" };
-            if (customTemperature is { } temp) request["temperature"] = temp;
-            body = request;
-        }
+        object body = adapter.BuildChatBody(options, instructions, normalizedTurns, data, customTemperature);
 
         using var response = await Send(body, cancellation);
         var tokens = ExtractUsage(response.RootElement);
@@ -669,49 +571,8 @@ public sealed partial class ApiProvider : ITranslationProvider
         return clean;
     }
 
-    internal TokenUsage ExtractUsage(JsonElement response)
-    {
-        if (response.ValueKind != JsonValueKind.Object) return new();
-        static long ReadLong(JsonElement obj, string name, long fallback = 0) =>
-            obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var prop)
-                && prop.ValueKind == JsonValueKind.Number && prop.TryGetInt64(out long val) ? val : fallback;
-
-        string provider = options.Provider.ToLowerInvariant();
-        if (provider == "gemini")
-        {
-            if (!response.TryGetProperty("usageMetadata", out var meta) || meta.ValueKind != JsonValueKind.Object) return new();
-            long input = ReadLong(meta, "promptTokenCount");
-            long output = ReadLong(meta, "candidatesTokenCount");
-            long total = ReadLong(meta, "totalTokenCount");
-            long cached = ReadLong(meta, "cachedContentTokenCount");
-            long thoughts = ReadLong(meta, "thoughtsTokenCount");
-            return new(input, output, total > 0 ? total : input + output + thoughts, cached, thoughts);
-        }
-        if (provider == "anthropic")
-        {
-            if (!response.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return new();
-            long uncached = ReadLong(usage, "input_tokens");
-            long cacheCreate = ReadLong(usage, "cache_creation_input_tokens");
-            long cacheRead = ReadLong(usage, "cache_read_input_tokens");
-            long output = ReadLong(usage, "output_tokens");
-            long input = uncached + cacheCreate + cacheRead;
-            return new(input, output, input + output, cacheRead);
-        }
-        if (response.TryGetProperty("usage", out var openai) && openai.ValueKind == JsonValueKind.Object)
-        {
-            long input = ReadLong(openai, "prompt_tokens");
-            if (input == 0) input = ReadLong(openai, "input_tokens");
-            long output = ReadLong(openai, "completion_tokens");
-            if (output == 0) output = ReadLong(openai, "output_tokens");
-            long total = ReadLong(openai, "total_tokens");
-            openai.TryGetProperty("prompt_tokens_details", out var promptDetails);
-            openai.TryGetProperty("completion_tokens_details", out var completionDetails);
-            long cached = ReadLong(promptDetails, "cached_tokens", ReadLong(openai, "prompt_cache_hit_tokens"));
-            long reasoning = ReadLong(completionDetails, "reasoning_tokens");
-            return new(input, output, total > 0 ? total : input + output, cached, reasoning);
-        }
-        return new();
-    }
+    internal TokenUsage ExtractUsage(JsonElement response) =>
+        AiProviderAdapters.Resolve(options.Provider).ExtractUsage(response);
 
     internal static string CleanJsonPayload(string text, bool requireSingleResponse = false)
     {
@@ -967,114 +828,9 @@ public sealed partial class ApiProvider : ITranslationProvider
         return sb.ToString();
     }
 
-    // Only known stop codes are suitable for diagnostics. Never forward provider-supplied prose.
-    private static string StopCode(string? value) => value switch
-    {
-        "SAFETY" or "RECITATION" or "MAX_TOKENS" or "BLOCKLIST" or "PROHIBITED_CONTENT" or "STOP"
-            or "length" or "stop" or "content_filter" or "max_tokens" or "end_turn" or "refusal" => value,
-        _ => ""
-    };
-
-    private static string? ExtractGeminiText(JsonElement response)
-    {
-        if (response.ValueKind != JsonValueKind.Object)
-            throw new InvalidDataException("استجابة مزوّد Gemini لا تحتوي نصاً قابلاً للقراءة.");
-        if (!response.TryGetProperty("candidates", out var candidates) || candidates.ValueKind != JsonValueKind.Array || candidates.GetArrayLength() == 0)
-        {
-            string reason = response.TryGetProperty("promptFeedback", out var fb) && fb.ValueKind == JsonValueKind.Object
-                && fb.TryGetProperty("blockReason", out var br) && br.ValueKind == JsonValueKind.String
-                ? StopCode(br.GetString()) : "";
-            throw new InvalidDataException(reason.Length > 0
-                ? $"حظر مزوّد Gemini الاستجابة ({reason})."
-                : "أعاد مزوّد Gemini استجابة بلا نتائج (candidates فارغة).");
-        }
-        var first = candidates[0];
-        if (first.ValueKind != JsonValueKind.Object)
-            throw new InvalidDataException("استجابة مزوّد Gemini لا تحتوي نصاً قابلاً للقراءة.");
-        string finishReason = first.TryGetProperty("finishReason", out var fr) && fr.ValueKind == JsonValueKind.String
-            ? StopCode(fr.GetString()) : "";
-        if (!first.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Object
-            || !content.TryGetProperty("parts", out var parts) || parts.ValueKind != JsonValueKind.Array)
-        {
-            throw new InvalidDataException(finishReason.Length > 0
-                ? $"أنهى مزوّد Gemini الاستجابة بدون نص ({finishReason})."
-                : "استجابة مزوّد Gemini لا تحتوي نصاً قابلاً للقراءة.");
-        }
-
-        var answer = new System.Text.StringBuilder();
-        var fallback = new System.Text.StringBuilder();
-        foreach (var part in parts.EnumerateArray())
-        {
-            if (part.ValueKind != JsonValueKind.Object
-                || !part.TryGetProperty("text", out var text) || text.ValueKind != JsonValueKind.String) continue;
-            string? value = text.GetString();
-            if (string.IsNullOrEmpty(value)) continue;
-            fallback.Append(value);
-            bool isThought = part.TryGetProperty("thought", out var thought) && thought.ValueKind == JsonValueKind.True;
-            if (!isThought) answer.Append(value);
-        }
-        if (answer.Length > 0) return answer.ToString();
-        if (fallback.Length > 0) return fallback.ToString();
-        if (finishReason.Length > 0)
-            throw new InvalidDataException($"أنهى مزوّد Gemini الاستجابة بنص فارغ ({finishReason}).");
-        return null;
-    }
-
-    private static string? ExtractAnthropicText(JsonElement response)
-    {
-        if (response.ValueKind != JsonValueKind.Object
-            || !response.TryGetProperty("content", out var blocks) || blocks.ValueKind != JsonValueKind.Array)
-            throw new InvalidDataException("استجابة Anthropic لا تحتوي محتوى نصياً.");
-        var answer = new System.Text.StringBuilder();
-        foreach (var block in blocks.EnumerateArray())
-        {
-            if (block.ValueKind != JsonValueKind.Object) continue;
-            bool isTextBlock = !block.TryGetProperty("type", out var type)
-                || (type.ValueKind == JsonValueKind.String && type.GetString() == "text");
-            if (isTextBlock && block.TryGetProperty("text", out var value) && value.ValueKind == JsonValueKind.String)
-                answer.Append(value.GetString());
-        }
-        if (answer.Length > 0) return answer.ToString();
-        string stopReason = response.TryGetProperty("stop_reason", out var sr) && sr.ValueKind == JsonValueKind.String
-            ? StopCode(sr.GetString()) : "";
-        if (stopReason.Length > 0)
-            throw new InvalidDataException($"أنهى مزوّد Anthropic الاستجابة بدون نص ({stopReason}).");
-        return null;
-    }
-
-    private static string? ExtractOpenAiText(JsonElement response)
-    {
-        if (response.ValueKind != JsonValueKind.Object
-            || !response.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
-            throw new InvalidDataException("أعاد المزوّد استجابة بلا اختيارات (choices فارغة).");
-        var first = choices[0];
-        if (first.ValueKind != JsonValueKind.Object)
-            throw new InvalidDataException("أعاد المزوّد استجابة بلا اختيارات (choices فارغة).");
-        string finishReason = first.TryGetProperty("finish_reason", out var fr) && fr.ValueKind == JsonValueKind.String
-            ? StopCode(fr.GetString()) : "";
-        if (first.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object)
-        {
-            if (message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String)
-            {
-                string? value = content.GetString();
-                if (!string.IsNullOrWhiteSpace(value)) return value;
-            }
-            if (message.TryGetProperty("refusal", out var refusal) && refusal.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(refusal.GetString()))
-                throw new InvalidDataException("رفض النموذج معالجة الدفعة.");
-        }
-        if (finishReason.Length > 0)
-            throw new InvalidDataException($"أنهى النموذج الاستجابة بدون نص ({finishReason}).");
-        return null;
-    }
-
     private string ExtractMessage(JsonElement response)
     {
-        string? text = options.Provider.ToLowerInvariant() switch
-        {
-            "gemini" => ExtractGeminiText(response),
-            "anthropic" => ExtractAnthropicText(response),
-            _ => ExtractOpenAiText(response)
-        };
+        string? text = AiProviderAdapters.Resolve(options.Provider).ExtractText(response);
         return CleanJsonPayload(text ?? throw new InvalidDataException("استجابة المزوّد فارغة."), requireSingleResponse: true);
     }
 
@@ -1097,15 +853,7 @@ public sealed partial class ApiProvider : ITranslationProvider
     {
         if (!ProviderCredentialScope.SameOrigin(ResolveBaseAddress(options), request.RequestUri!))
             throw new InvalidOperationException("عنوان الطلب خارج نطاق الاتصال المعتمد.");
-        string provider = options.Provider.ToLowerInvariant();
-        if (provider == "anthropic") request.Headers.Add("anthropic-version", "2023-06-01");
-        if (provider == "azure" && !string.IsNullOrWhiteSpace(options.Region))
-            request.Headers.Add("Ocp-Apim-Subscription-Region", options.Region);
-        if (options.ApiKey.Length == 0) return;
-        if (provider == "gemini") request.Headers.Add("x-goog-api-key", options.ApiKey);
-        else if (provider == "anthropic") request.Headers.Add("x-api-key", options.ApiKey);
-        else if (provider == "azure") request.Headers.Add("Ocp-Apim-Subscription-Key", options.ApiKey);
-        else request.Headers.Authorization = new("Bearer", options.ApiKey);
+        AiProviderAdapters.Resolve(options.Provider).Authenticate(request, options);
     }
 }
 

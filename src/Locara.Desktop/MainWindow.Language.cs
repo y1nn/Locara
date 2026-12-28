@@ -68,9 +68,7 @@ public partial class MainWindow
         BotTermsList.Items.Refresh();
         ActivityLog.Items.Refresh();
         AgentsGrid.Items.Refresh();
-        LoreBotDetail.Text = !string.IsNullOrWhiteSpace(WorldBriefText.Text) ? WorldBriefText.Text
-            : botTermRows.Count > 0 ? L($"اكتشف البوت {botTermRows.Count:N0} مصطلحاً", $"{botTermRows.Count:N0} terms found")
-            : L("يبني بطاقة عالم اللعبة ويكتشف الأسماء والمصطلحات تلقائياً", "Build the world brief and discover terms");
+        LoreBotDetail.Text = StudioViewFormatting.FormatLoreDetail(WorldBriefText.Text, botTermRows.Count, English);
         InitializeUpdateCheckerUi();
         if (latestUpdateResult != null) PresentUpdateResult(latestUpdateResult, manual: false);
         if (lastQaReport != null) ApplyQaReport(lastQaReport);
@@ -84,8 +82,7 @@ public partial class MainWindow
             LoadDisplayFontSelector((DisplayFontSelector.SelectedItem as Locara.Core.ArabicFontChoice)?.Id);
             _ = RefreshSharedMemoryBadgeAsync();
             ClearNotification();
-            LoreBotBadge.Text = string.IsNullOrWhiteSpace(WorldBriefText.Text) && botTermRows.Count == 0
-                ? L("في الانتظار", "Waiting") : L($"جاهز ({botTermRows.Count:N0} مصطلح)", $"Ready ({botTermRows.Count:N0} terms)");
+            LoreBotBadge.Text = StudioViewFormatting.FormatLoreBadge(WorldBriefText.Text, botTermRows.Count, English);
             _ = RefreshRows();
             RefreshGuide();
             UpdateOverview();
@@ -93,6 +90,14 @@ public partial class MainWindow
             RefreshScannedFiles();
             ClearCompatibility();
             RefreshDirectInstallStatus();
+        }
+        else
+        {
+            ResetPreRunCostEstimateUi("—", StudioStrings.L("افتح مشروعاً لعرض تقدير التوكنز والتكلفة قبل البدء.", "Open a project to estimate tokens and cost."));
+            ResetQaGateUi();
+            RefreshDirectInstallStatus();
+            UpdateIdleMonitor(null, 0, null);
+            LoreBotBadge.Text = StudioViewFormatting.FormatLoreBadge("", 0, English);
         }
         Notify(L("واجهة عربية", "English interface"));
         try

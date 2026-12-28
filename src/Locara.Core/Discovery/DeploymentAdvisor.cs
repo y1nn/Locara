@@ -92,6 +92,22 @@ public static class DeploymentAdvisor
             }
         }
 
+        // 4c. Source KeyValues 1 loose catalogs note
+        if (engine == "source" || activeFormats.Contains("source-kv1"))
+        {
+            notes.Add(activeUnits == 0
+                ? "لعبة Source — يدعم Locara ملفات KeyValues 1 الخارجية (resource/*_<locale>.txt) بجانب gameinfo.txt فقط ولا يفك أرشيفات .vpk تلقائياً؛ استخرج ملفات اللغات أو فعّلها من تبويب «الملفات»."
+                : "لعبة Source (KeyValues 1) — يحافظ Locara على بنية ملفات resource/*_<locale>.txt وترتيب الرموز والترميز الأصلي (BOM). اختبر تحميل الترجمة وعرض العربية داخل نسخة من اللعبة.");
+        }
+
+        // 4d. Creation Engine strict UTF-8 loose string tables note
+        if (engine == "creation" || activeFormats.Contains("creation-strings"))
+        {
+            notes.Add(activeUnits == 0
+                ? "لعبة Creation Engine — يدعم Locara جداول النصوص الخارجية (.strings / .dlstrings / .ilstrings بترميز UTF-8) بجانب ملف .esm/.esp/.esl ولا يفك أرشيفات .bsa/.ba2 تلقائياً؛ استخرج مجلد Strings أولاً ثم أعد الفحص."
+                : "لعبة Creation Engine — يعيد Locara بناء جداول .strings / .dlstrings / .ilstrings بترميز UTF-8 مع الحفاظ على السجلات المشتركة والمحاذاة. اختبر تحميل الترجمة ودعم خط اللعبة للعربية في نسخة مستقلة.");
+        }
+
         // 5. Mixed / manual override caution
         int unfilteredMixed = included.Count(f => !f.HumanOnlyFilter && f.Verdict is FileQualityVerdict.Mixed or FileQualityVerdict.Technical);
         if (unfilteredMixed > 0)
@@ -108,9 +124,13 @@ public static class DeploymentAdvisor
             (_, var fmts) when fmts.Contains("po") => "gettext-po",
             (_, var fmts) when fmts.Contains("godot-translation") => "godot-binary-translation",
             (_, var fmts) when fmts.Contains("gamemaker-datawin") => "gamemaker-datawin",
+            (_, var fmts) when fmts.Contains("source-kv1") => "source-kv1-loose",
+            (_, var fmts) when fmts.Contains("creation-strings") => "creation-strings-utf8",
             ("unity", _) when suggestXUnity => "unity-xunity-overlay",
             ("godot", _) => "godot-pck-or-loose",
             ("gamemaker", _) => activeUnits == 0 ? "gamemaker-compiled-datawin" : "gamemaker-external-files",
+            ("source", _) => "source-kv1-loose",
+            ("creation", _) => "creation-strings-utf8",
             ("rpgmaker", _) => "rpgmaker-data-json",
             ("renpy", _) => "renpy-tl-arabic",
             _ => "standard-in-place"
@@ -128,6 +148,8 @@ public static class DeploymentAdvisor
         "unity" or "star trucker" => "unity",
         "unreal" or "unreal engine" => "unreal",
         "gamemaker" or "game maker" => "gamemaker",
+        "source" or "source engine" => "source",
+        "creation" or "creation engine" => "creation",
         var other => other
     };
 }

@@ -1,6 +1,12 @@
 # Locara — Maintainer & Developer Reference
 
-Concise engineering reference for maintaining and extending **Locara** (`v2.0.0`, December 2026).
+Concise engineering reference for maintaining and extending **Locara** (`v2.1.0`, December 2026).
+
+### Studio 2.1.0
+
+- **Reliability, guidance & UI discoverability (Wave 1):** Bilingual engine capability summaries, Source/Creation `DeploymentAdvisor` steps, safe `PlayerPackage` format whitelist, direct Studio links for Role Models / World Memory / Project Guide / Evidence Report, locked `UnityRtlFixPlugin` Harmony patching, `ProjectStore.OpenReadOnly` + SQLite `busy_timeout`, and version-sync guards in `Test-ReleaseVersion.ps1` and `Test-WindowsPackage.ps1`.
+- **CLI parity & testable UI logic (Wave 2):** Extracted `CliParser.cs` with `coverage`, `qa-gate`, `verify`, `evidence`, `team`, `--strict` exit code `3`, and `build` updating `LastOutput`; extracted pure-C# `ThemePalette.cs` and `StudioViewFormatting.cs` linked into `Locara.Checks`; fixed empty-state text refresh on `ToggleLanguage`; added `CliCommandTests.cs` and `DesktopLogicTests.cs`.
+- **Core architecture consolidation (Wave 3):** Unified `UnityFsFormat`, `UnityFsBundle`, `UnityFsStream`, `Lz4Block`, and `UnityCrc32` into `Engines/Unity/UnityFsCodec.cs` (preserving the strict `128 KiB` interior LZ4 block invariant and unbounded streaming header reads), separated `UnitySerializedFile.cs` and `UnityTmpArabicPatcher.cs`, extracted `IAiProviderAdapter` wire adapters into `Translation/AiProviderAdapters.cs` for all five providers, synced `ARCHITECTURE.md` to 100% of `src/Locara.Core/**/*.cs`, and added `Wave3RefactorTests.cs`.
 
 ### Studio 2.0.0
 

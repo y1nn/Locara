@@ -907,8 +907,9 @@
                <ColumnDefinition Width="*"/>
                <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
-              <StackPanel Grid.Column="0">
-              </StackPanel>
+              <WrapPanel Grid.Column="0" VerticalAlignment="Center">
+               <Button x:Name="SetupRoleModelsButton" Content="{DynamicResource UiRoleModels}" Click="QualityToolClick" Tag="roles" Style="{StaticResource GhostButtonStyle}" FontSize="12" Padding="10,4" Margin="0,0,8,0"/>
+              </WrapPanel>
               <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
                <TextBlock x:Name="SharedMemoryBadge" Text="" FontSize="11.5" Foreground="{DynamicResource AccentIndicator}" HorizontalAlignment="Right" Visibility="Collapsed"/>
               </StackPanel>
@@ -1034,6 +1035,7 @@
           <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
            <Menu VerticalAlignment="Center">
             <MenuItem Header="{DynamicResource UiSessionTools}">
+             <MenuItem Click="QualityToolClick" Tag="roles" Header="{DynamicResource UiRoleModels}"/>
              <MenuItem Click="QualityToolClick" Tag="memory" Header="{DynamicResource UiWorldMemory}"/>
              <MenuItem Click="QualityToolClick" Tag="benchmark" Header="{DynamicResource UiLocalBenchmark}"/>
              <MenuItem x:Name="BotGlossaryAuditBtn" Click="RunGlossaryAuditClick" ToolTip="{DynamicResource UiIdentifyTranslationsThatConflictWithGlossary}" Header="{DynamicResource UiCheckGlossaryConsistency}"/>
@@ -1236,6 +1238,14 @@
           </Grid>
           <TextBox x:Name="WorldBriefText" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="62" MaxHeight="130" VerticalScrollBarVisibility="Auto" FontSize="12.5" TextChanged="WorldBriefTextChanged"/>
           <TextBlock x:Name="WorldBriefEmptyHint" Text="{DynamicResource UiGeneratedWhenLoreIsExploredEdit}" FontSize="11.5" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+          <Grid Margin="0,8,0,0">
+           <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+           </Grid.ColumnDefinitions>
+           <TextBlock Grid.Column="0" Text="{DynamicResource UiWorldMemoryLinkHint}" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
+           <Button Grid.Column="1" x:Name="LoreWorldMemoryButton" Content="{DynamicResource UiWorldMemory}" Click="QualityToolClick" Tag="memory" Style="{StaticResource GhostButtonStyle}" FontSize="12" Padding="10,4" Margin="0" VerticalAlignment="Center"/>
+          </Grid>
          </StackPanel>
         </Border>
         <Grid>
@@ -2058,7 +2068,7 @@
           <TextBlock Text="{DynamicResource UiShareWithPlayers}" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}"/>
           <TextBlock Text="{DynamicResource UiPlayerShareHint}" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,12"/>
           <WrapPanel>
-           <Button Content="{DynamicResource UiCreatePlayerShare}" Click="SharePlayerClick" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,6,6"/>
+           <Button x:Name="GuidedSharePlayer" Content="{DynamicResource UiCreatePlayerShare}" Click="SharePlayerClick" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,6,6"/>
            <Button Content="{DynamicResource UiPlayerShareFolder}" Click="OpenShareFolder" Style="{StaticResource GhostButtonStyle}" Margin="0,0,6,6"/>
           </WrapPanel>
          </StackPanel>
@@ -2083,6 +2093,7 @@
              <Button x:Name="GuidedBuildFinal" Content="{DynamicResource UiBuildApprovedPackage}" Click="BuildFinal" Margin="0,0,6,6"/>
              <Button Content="{DynamicResource UiBuildPreviewWithDrafts}" Click="BuildPreview" Margin="0,0,6,6"/>
              <Button Content="{DynamicResource UiVerifyOutput}" Click="QualityToolClick" Tag="output" Margin="0,0,6,6"/>
+             <Button x:Name="ExportEvidenceButton" Content="{DynamicResource UiEvidence}" Click="QualityToolClick" Tag="evidence" Margin="0,0,6,6"/>
              <Button Content="{DynamicResource UiOpenLatestOutput}" Click="OpenOutput" Style="{StaticResource GhostButtonStyle}" Margin="0,0,0,6"/>
             </WrapPanel>
             <WrapPanel Margin="0,4">
@@ -2327,6 +2338,14 @@
            <TextBlock Grid.Row="3" Grid.Column="0" Text="{DynamicResource UiLoreScout}" VerticalAlignment="Center" FontWeight="Medium"/>
            <ComboBox Grid.Row="3" Grid.Column="1" x:Name="SupervisorProfileInput" DisplayMemberPath="Label" SelectedValuePath="Key" SelectionChanged="RoleProfileChanged" Margin="0,3,8,3"/>
            <ComboBox Grid.Row="3" Grid.Column="2" x:Name="SupervisorModelInput" IsEditable="True" IsTextSearchEnabled="True" MaxDropDownHeight="240" FlowDirection="LeftToRight" LostFocus="RoutingFieldChanged" SelectionChanged="RoutingFieldChanged" Margin="0,3"/>
+          </Grid>
+          <Grid Margin="0,0,0,10">
+           <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+           </Grid.ColumnDefinitions>
+           <TextBlock Grid.Column="0" Text="{DynamicResource UiRoleModelsRoutingHint}" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
+           <Button Grid.Column="1" x:Name="RoutingRoleModelsButton" Content="{DynamicResource UiRoleModels}" Click="QualityToolClick" Tag="roles" Style="{StaticResource OutlineAccentButtonStyle}" Margin="0" VerticalAlignment="Center"/>
           </Grid>
           <Expander Header="{DynamicResource UiWorkerRouting}" IsExpanded="False">
            <StackPanel>

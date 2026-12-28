@@ -376,6 +376,8 @@ public sealed class PlayerPackageTests
     [InlineData("foo/../data.json")]
     [InlineData("C:/invalid.json")]
     [InlineData("UI.JSON")]
+    [InlineData("scripts/dialog.lua")]
+    [InlineData("game/script.rpy")]
     public void RejectsUnsafeOrDuplicateTargets(string path)
     {
         using var ws = new TempWorkspace();
@@ -430,5 +432,34 @@ public sealed class PlayerPackageTests
         Assert.Empty(Directory.GetFiles(ws.Root, "*.tmp"));
         using var archive = ZipFile.OpenRead(zip);
         Assert.Equal(new FileInfo(file).Length, archive.GetEntry("Translation/resources/data.win")!.Length);
+    }
+
+    [Theory]
+    [InlineData("Strings/mod_english.dlstrings")]
+    [InlineData("Strings/mod_english.ilstrings")]
+    [InlineData("game.unx")]
+    [InlineData("game.ios")]
+    [InlineData("Demo_Data/data.unity3d")]
+    [InlineData("Demo_Data/StreamingAssets/aa/catalog.bin")]
+    [InlineData("lang/ui.ini")]
+    [InlineData("lang/ui.toml")]
+    [InlineData("lang/table.xlsx")]
+    [InlineData("lang/strings.xlf")]
+    [InlineData("lang/strings.xliff")]
+    public void AcceptsSafeEngineAndOpenDataPlayerResources(string relativePath)
+    {
+        using var ws = new TempWorkspace();
+        string stage = Directory.CreateDirectory(ws.PathOf("stage")).FullName;
+        string full = Path.Combine(stage, relativePath.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllBytes(full, [1, 2, 3, 4]);
+        var change = new PackageChange(relativePath, Identity.Hash([9, 8]), PackageInstaller.FileHash(full));
+        var manifest = new PlayerManifest(1, "SafeGame", "Locara", "generic", 1, [], [change]);
+        string zip = ws.PathOf("SafeGame-Arabic.zip");
+        PlayerPackage.Write(zip, stage, ".", manifest, Assets(), default);
+        string extracted = ws.PathOf("extracted");
+        ZipFile.ExtractToDirectory(zip, extracted);
+        var loaded = PlayerPackage.Read(extracted);
+        Assert.Equal(relativePath, Assert.Single(loaded.Changes).Path);
     }
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.0
+
+- Add bilingual Arabic/English engine capability summaries, `DeploymentAdvisor` guidance for Source and Creation engines, and explicit player-package format whitelisting so unsupported resources remain on the manual workflow.
+- Improve Studio discoverability and stability with quick links to Role Models, World Memory, Project Guide, and Evidence Report; immediate empty-state refresh when toggling UI language; thread-safe `UnityRtlFixPlugin` patching; and read-only SQLite opening (`ProjectStore.OpenReadOnly` + `busy_timeout`) for non-mutating inspection.
+- Expand the headless CLI (`coverage`, `qa-gate`, `verify`, `evidence`, `team`, `--strict` exit code `3`, and `build` persisting `LastOutput`) via `CliParser`, backed by automated CLI subprocess tests and pure-C# Desktop UI logic tests (`ThemePalette`, `StudioViewFormatting`).
+- Consolidate internal Core architecture without changing public behavior: unify `UnityFsCodec` (`UnityFsFormat`, `UnityFsBundle`, `UnityFsStream` preserving the `128 KiB` interior LZ4 block invariant), separate `UnitySerializedFile` and `UnityTmpArabicPatcher`, and extract `IAiProviderAdapter` wire adapters (`openai-compatible`, `deepseek`, `gemini`, `anthropic`, `azure`) with contract tests.
+
 ## 2.0.0
 
 - Add a nine-step guided workflow (`Project guide`) with live project counts, core final-output freshness checks (`HasCurrentFinalOutput`), recovery precedence (`ModifiedExternally`, `RecoveryRequired`, `DifferentDestination`) without auto-restore, and visible `Fast` / `Balanced` / `Professional` speed presets (`SpeedMode`).
@@ -16,7 +23,7 @@
 - Measure a local model using synthetic requests. Compare latency, throughput, failures and stability before choosing workers and batch size.
 - Verify new output against a saved build and current translations. Check installation, recovery and restoration independently of file read-back and runtime appearance.
 
-## 1.9.1 (unreleased)
+## 1.9.1
 
 - Show saved, unresolved, skipped, unavailable, flagged and approved lines for the saved session. Compare its categories with the current selection before resuming.
 - Retry only eligible missing lines after an incomplete run. Keep saved work and manual edits, split difficult batches within the request budget and ask before resending interrupted requests with unknown delivery.

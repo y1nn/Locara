@@ -240,7 +240,7 @@ public partial class MainWindow
         {
             var data = await Task.Run(() =>
             {
-                using var store = new ProjectStore(path);
+                using var store = ProjectStore.OpenReadOnly(path);
                 var projSettings = new ProjectSettings(store);
                 var team = new TranslationTeam(store);
                 string brief = team.Latest is { } plan ? team.WorldBrief(plan) : projSettings.WorldBrief;
@@ -1038,7 +1038,7 @@ public partial class MainWindow
             {
                 explicitUnits = await Task.Run(() =>
                 {
-                    using var project = new ProjectStore(path);
+                    using var project = ProjectStore.OpenReadOnly(path);
                     string engine = new ProjectSettings(project).ScannedEngine;
                     return (IReadOnlyList<Unit>)project.FilteredUnits(search, filter, editorIds, editorCat, engine, offset: 0, limit: -1);
                 });
