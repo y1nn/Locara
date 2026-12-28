@@ -1,51 +1,21 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Locara.Cli;
 using Locara.Core;
 
-Console.OutputEncoding=System.Text.Encoding.UTF8;
-if(args.Length==0||args[0] is "help" or "--help")
+Console.OutputEncoding = System.Text.Encoding.UTF8;
+if (args.Length == 0 || args[0] is "help" or "--help")
 {
-    Console.WriteLine("""
-        Locara
-        steam
-        create <project-folder> <source-folder-or-file> [auto|generic|godot|rpgmaker|renpy|unity|unreal|gamemaker|source|creation]
-        source <project-folder> <path> [--relocate]
-        packages <project-folder>
-        languages <project-folder>
-        capabilities <project-folder>
-        package <project-folder> <relative-path|--loose>
-        resources <project-folder>
-        inspect <project-folder> <resource>
-        configure <project-folder> <resource> <rule-json-file|--auto>
-        plan <project-folder> [--final]
-        scan <project-folder> [--aes-key <hex-or-base64>]  (this scan only)
-        aes-key <project-folder> <hex-or-base64|--clear>  (persist or remove for this source)
-        files <project-folder>
-        clusters <project-folder>
-        advice <project-folder>
-        scout <project-folder> <gemini|anthropic|deepseek|openai-compatible|azure> <model> [base-url] [--apply]
-        include <project-folder> <file-path> [--human-only]
-        exclude <project-folder> <file-path>
-        list <project-folder> [search] [offset]
-        edit <project-folder> <unit-id> <translation>
-        approve <project-folder> <unit-id>
-        build <project-folder> <new-output-folder> [--final]
-        export-xunity <project-folder> <output-folder> [--final]
-        install <project-folder> <output-folder> <game-copy-folder>
-        restore <project-folder> <installation-receipt-folder> [--destination <game-copy-folder>]
-          Legacy receipts require --destination and both original package manifests.
-        estimate <project-folder> [--all-categories]
-        translate <project-folder> <gemini|anthropic|deepseek|openai-compatible|azure> <model> [base-url] [--all-categories]
-        acknowledge <project-folder>
-        glossary <project-folder> <source-term> <target-term>
-        To use LOCARA_API_KEY, set LOCARA_API_PROVIDER and LOCARA_API_ORIGIN
-        (scheme, host and optional port) to the trusted destination for scout and translate.
-        Leave LOCARA_API_KEY unset for keyless servers. Use LOCARA_ZIP_PASSWORD and LOCARA_REGION as needed.
-        Translate limits default to 50,000 source characters / 100 requests. Configure
-        LOCARA_MAX_CHARACTERS and LOCARA_MAX_REQUESTS to set explicit limits.
-        """);return;
+    Console.WriteLine(CliParser.BuildHelpText());
+    return;
 }
-using var stop=new CancellationTokenSource();Console.CancelKeyPress+=(_,e)=>{e.Cancel=true;stop.Cancel();};
+using var stop = new CancellationTokenSource();
+Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
+var enumJsonOptions = new JsonSerializerOptions
+{
+    WriteIndented = true,
+    Converters = { new JsonStringEnumConverter() }
+};
 try
 {
     if (args is ["steam"])
@@ -53,17 +23,26 @@ try
         Console.WriteLine(JsonSerializer.Serialize(SteamLibrary.Discover(stop.Token)));
         return;
     }
-    ValidateArguments(args);
-    if(args[0]=="create")
+    CliParser.ValidateArguments(args);
+    if (args[0] == "create")
     {
-        if(args.Length<3)throw new ArgumentException("Source path required.");
-        using var created=ProjectStore.Create(args[1],Path.GetFileName(Path.GetFullPath(args[1])),args[2],args.ElementAtOrDefault(3)??"auto");Console.WriteLine("Created "+created.DirectoryPath);return;
+        if (args.Length < 3) throw new ArgumentException("Source path required.");
+        using var created = ProjectStore.Create(args[1], Path.GetFileName(Path.GetFullPath(args[1])), args[2], args.ElementAtOrDefault(3) ?? "auto");
+        Console.WriteLine("Created " + created.DirectoryPath);
+        return;
     }
-    bool readOnlyCommand = args[0] is "packages" or "languages" or "capabilities" or "resources"
-        or "inspect" or "plan" or "files" or "clusters" or "advice" or "list" or "estimate";
-    using var project = readOnlyCommand ? ProjectStore.OpenReadOnly(args[1]) : new ProjectStore(args[1]);
-    var service = new ProjectService(project);
     var password = Environment.GetEnvironmentVariable("LOCARA_ZIP_PASSWORD");
+    if (args[0] == "evidence")
+    {
+        var parsed = CliParser.ParseEvidence(args);
+        var evidence = ProjectEvidence.Capture(parsed.ProjectFolder, parsed.Mode, password, stop.Token);
+        if (parsed.OutputFile != null)
+            ProjectEvidence.WriteReportFile(parsed.OutputFile, evidence.Render(parsed.Arabic));
+        Console.WriteLine(JsonSerializer.Serialize(evidence, enumJsonOptions));
+        return;
+    }
+    using var project = CliParser.IsReadOnlyCommand(args[0]) ? ProjectStore.OpenReadOnly(args[1]) : new ProjectStore(args[1]);
+    var service = new ProjectService(project);
     switch(args[0])
     {
         case "source":
@@ -127,6 +106,34 @@ try
         case "advice":
             Console.WriteLine(JsonSerializer.Serialize(service.AnalyzeDeployment(password, stop.Token), new JsonSerializerOptions { WriteIndented = true }));
             break;
+        case "coverage":
+        {
+            var parsed = CliParser.ParseCoverage(args);
+            var report = service.InspectScanCoverage(parsed.Mode, stop.Token, parsed.Package);
+            Console.WriteLine(JsonSerializer.Serialize(report, enumJsonOptions));
+            break;
+        }
+        case "qa-gate":
+        {
+            var parsed = CliParser.ParseQaGate(args);
+            var report = PreBuildQaGate.Evaluate(project);
+            Console.WriteLine(JsonSerializer.Serialize(report, enumJsonOptions));
+            if (parsed.Strict && CliParser.IsStrictFailure(report))
+                Environment.ExitCode = CliParser.ExitStrictFailure;
+            break;
+        }
+        case "verify":
+        {
+            var parsed = CliParser.ParseVerify(args);
+            string outputFolder = parsed.OutputFolder ?? project.LastOutput;
+            if (string.IsNullOrWhiteSpace(outputFolder))
+                throw new InvalidOperationException("No output folder specified and no recorded last output exists.");
+            var verification = service.VerifyOutput(outputFolder, password, stop.Token);
+            Console.WriteLine(JsonSerializer.Serialize(verification, enumJsonOptions));
+            if (parsed.Strict && CliParser.IsStrictFailure(verification))
+                Environment.ExitCode = CliParser.ExitStrictFailure;
+            break;
+        }
         case "scout":
         {
             string[] positional = args.Skip(2).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
@@ -159,7 +166,13 @@ try
             project.Save(unit, args[0] == "approve");
             Console.WriteLine(unit.Status + " " + unit.Warning);
             break;
-        case "build":Console.WriteLine(JsonSerializer.Serialize(service.Build(args.ElementAtOrDefault(2)??throw new ArgumentException("Output required."),args.Contains("--final"),password,stop.Token)));break;
+        case "build":
+        {
+            var built = service.Build(args.ElementAtOrDefault(2) ?? throw new ArgumentException("Output required."), args.Contains("--final"), password, stop.Token);
+            project.LastOutput = built.Directory;
+            Console.WriteLine(JsonSerializer.Serialize(built));
+            break;
+        }
         case "export-xunity":
             Console.WriteLine(JsonSerializer.Serialize(service.ExportXUnityAutoTranslator(args.ElementAtOrDefault(2)??throw new ArgumentException("Output required."),args.Contains("--final"))));break;
         case "install":
@@ -185,14 +198,72 @@ try
             if (positional.Length < 2 || positional.Length > 3)
                 throw new ArgumentException("Provider and model required.");
             await new TranslationRunner(project).Run(
-                SessionProvider(positional) with
-                {
-                    MaxCharacters = int.Parse(Environment.GetEnvironmentVariable("LOCARA_MAX_CHARACTERS") ?? "50000"),
-                    MaxRequests = int.Parse(Environment.GetEnvironmentVariable("LOCARA_MAX_REQUESTS") ?? "100")
-                },
+                WithLimits(SessionProvider(positional)),
                 new Progress<TranslationProgress>(p => Console.WriteLine($"{p.Completed}/{p.Total} {p.Message}")),
                 stop.Token,
                 includeExcludedCategories: includeExcluded);
+            break;
+        }
+        case "team":
+        {
+            var parsed = CliParser.ParseTeam(args);
+            string[] positional = parsed.BaseUrl == null
+                ? [parsed.Provider, parsed.Model]
+                : [parsed.Provider, parsed.Model, parsed.BaseUrl];
+            var providerOptions = WithLimits(SessionProvider(positional));
+            var team = new TranslationTeam(project);
+            bool fastMode = parsed.Mode == "fast";
+            bool smartReview = parsed.Mode == "smart";
+            var baseSettings = team.Settings;
+            var effectiveSettings = baseSettings with
+            {
+                FastMode = fastMode,
+                SmartReview = smartReview,
+                ReviewDrafts = false,
+                IncludeApproved = false,
+                Workers = parsed.Workers ?? (baseSettings.Workers > 0 ? baseSettings.Workers : 2),
+                BatchSize = parsed.BatchSize ?? (baseSettings.BatchSize > 0 ? baseSettings.BatchSize : 15)
+            };
+            var progress = new Progress<TeamProgress>(p =>
+            {
+                string detail = p.Activity?.Stage is { Length: > 0 } stage ? $" [{stage}]" : "";
+                Console.Error.WriteLine($"{p.Completed}/{p.Total} saved={p.Saved} unknown={p.Unknown}{detail}");
+            });
+
+            TeamProgress result;
+            if (parsed.Resume || parsed.RetryMissing)
+            {
+                var plan = team.Latest ?? throw new InvalidOperationException("No saved team session found to resume.");
+                var current = team.Summary(plan);
+                if (current.Unknown > 0)
+                    throw new InvalidOperationException("Saved team session has interrupted requests with unknown delivery. Check provider usage before acknowledging.");
+                if (parsed.RetryMissing && current.Outcome is not { Retryable: > 0 })
+                    throw new InvalidOperationException("No eligible missing lines are safe to retry.");
+                result = await team.Run(
+                    plan,
+                    providerOptions,
+                    progress,
+                    stop.Token,
+                    approveReviewed: false,
+                    overrideWorkers: effectiveSettings.Workers,
+                    overrideFastMode: effectiveSettings.FastMode && !plan.Settings.ReviewDrafts,
+                    overrideSettings: effectiveSettings,
+                    retryMissing: parsed.RetryMissing);
+            }
+            else
+            {
+                var units = new TranslationRunner(project).ResolveProjectPendingUnits(includeExcludedCategories: parsed.AllCategories);
+                if (units.Count == 0)
+                {
+                    result = new TeamProgress(0, 0, 0, 0, new TranslationUsage(0, 0));
+                }
+                else
+                {
+                    var plan = team.Capture(units, providerOptions, effectiveSettings);
+                    result = await team.Run(plan, providerOptions, progress, stop.Token, approveReviewed: false);
+                }
+            }
+            Console.WriteLine(JsonSerializer.Serialize(result, enumJsonOptions));
             break;
         }
         case "acknowledge":new TranslationRunner(project).AcknowledgeAttempts();Console.WriteLine("Unresolved attempts acknowledged. Pending units can be requested again.");break;
@@ -203,8 +274,16 @@ try
         default:throw new ArgumentException("Unknown command. Use --help.");
     }
 }
-catch(OperationCanceledException) when (stop.IsCancellationRequested){Console.Error.WriteLine("Cancelled. Saved work is retained.");Environment.ExitCode=2;}
-catch(Exception ex){Console.Error.WriteLine(ProviderErrorSanitizer.SanitizeUserFacing(ex));Environment.ExitCode=1;}
+catch (OperationCanceledException) when (stop.IsCancellationRequested)
+{
+    Console.Error.WriteLine("Cancelled. Saved work is retained.");
+    Environment.ExitCode = CliParser.ExitCancelled;
+}
+catch (Exception ex)
+{
+    Console.Error.WriteLine(ProviderErrorSanitizer.SanitizeUserFacing(ex));
+    Environment.ExitCode = CliParser.ExitError;
+}
 
 static ProviderOptions SessionProvider(string[] args) =>
     ProviderCredentialScope.FromSession(
@@ -213,39 +292,11 @@ static ProviderOptions SessionProvider(string[] args) =>
         Environment.GetEnvironmentVariable("LOCARA_API_PROVIDER"),
         Environment.GetEnvironmentVariable("LOCARA_API_ORIGIN"));
 
-// Check the complete shape before opening a project or changing its settings.
-static void ValidateArguments(string[] args)
+static ProviderOptions WithLimits(ProviderOptions options)
 {
-    static bool IsValue(string value) => !value.StartsWith("--", StringComparison.Ordinal);
-
-    bool valid = args switch
-    {
-        ["create", _, var source] => IsValue(source),
-        ["create", _, var source, var engine] => IsValue(source) && (engine == "auto" ||
-            Engines.All.Any(profile => profile.Name.Equals(engine, StringComparison.OrdinalIgnoreCase))),
-        ["packages" or "languages" or "capabilities" or "resources" or "files" or "clusters" or "advice" or "acknowledge", _] => true,
-        ["source", _, _] or ["source", _, _, "--relocate"] => IsValue(args[2]),
-        ["package", _, var name] => name == "--loose" || IsValue(name),
-        ["inspect" or "exclude" or "approve", _, var id] => IsValue(id),
-        ["configure", _, var resource, var rule] => IsValue(resource) && (rule == "--auto" || IsValue(rule)),
-        ["plan" or "scan" or "estimate" or "list", _] => true,
-        ["plan", _, "--final"] or ["estimate", _, "--all-categories"] => true,
-        ["scan", _, "--aes-key", var key] => IsValue(key),
-        ["aes-key", _, var key] => key == "--clear" || IsValue(key),
-        ["include", _, _] or ["include", _, _, "--human-only"] => IsValue(args[2]),
-        ["list", _, var search] => IsValue(search),
-        ["list", _, var search, var offset] => IsValue(search) && int.TryParse(offset, out _),
-        ["edit", _, var id, _] => IsValue(id),
-        ["glossary", _, _, _] => true, // Arbitrary text can legitimately start with two dashes.
-        ["install", _, var output, var copy] => IsValue(output) && IsValue(copy),
-        ["build" or "export-xunity", _, _] or ["build" or "export-xunity", _, _, "--final"] => IsValue(args[2]),
-        ["restore", _, var receipt] => IsValue(receipt),
-        ["restore", _, var receipt, "--destination", var copy] => IsValue(receipt) && IsValue(copy),
-        ["translate" or "scout", _, .. var values] => ProviderArguments(values, args[0] == "translate" ? "--all-categories" : "--apply"),
-        _ => false
-    };
-    if (!valid || !IsValue(args[1])) throw new ArgumentException("Unknown command, option or invalid arguments. Use --help.");
-
-    static bool ProviderArguments(string[] values, string option) =>
-        values.Count(v => v == option) <= 1 && values.Count(IsValue) is 2 or 3 && values.All(v => IsValue(v) || v == option);
+    int maxChars = int.Parse(Environment.GetEnvironmentVariable("LOCARA_MAX_CHARACTERS") ?? "50000");
+    int maxReqs = int.Parse(Environment.GetEnvironmentVariable("LOCARA_MAX_REQUESTS") ?? "100");
+    string? rawTimeout = Environment.GetEnvironmentVariable("LOCARA_TIMEOUT_SECONDS");
+    int timeout = string.IsNullOrWhiteSpace(rawTimeout) ? options.TimeoutSeconds : int.Parse(rawTimeout);
+    return options with { MaxCharacters = maxChars, MaxRequests = maxReqs, TimeoutSeconds = timeout };
 }

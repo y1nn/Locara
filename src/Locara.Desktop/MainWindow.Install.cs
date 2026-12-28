@@ -184,10 +184,8 @@ public partial class MainWindow
             DirectInstallStatusBorder.SetResourceReference(Border.BackgroundProperty, "WarningBg");
             DirectInstallStatusBorder.SetResourceReference(Border.BorderBrushProperty, "WarningFg");
             DirectInstallStatusTitle.SetResourceReference(TextBlock.ForegroundProperty, "WarningFg");
-            DirectInstallStatusTitle.Text = English ? $"Externally changed files · {state.ModifiedCount} of {state.Files}" : (StudioStrings.English ? $"Game files changed outside Locara ({state.ModifiedCount} of {state.Files})" : $"تغيّرت ملفات اللعبة خارجياً ({state.ModifiedCount} من {state.Files})");
-            DirectInstallStatusDetail.Text = English ? $"{state.Destination}\nAccepting removes the remaining translation and archives originals. Rescan before installing." :
-                (StudioStrings.English ? $"Path · {state.Destination}\n" : $"المسار: {state.Destination}\n") +
-                StudioStrings.L("عند اعتماد التحديث، سيُزال ما تبقّى من التعريب السابق وتُحفظ النسخ الأصلية في أرشيف المشروع. أعد الفحص قبل التثبيت.", "Accepting the update removes the remaining translation and archives the originals in the project. Rescan before installing.");
+            DirectInstallStatusTitle.Text = StudioViewFormatting.FormatDirectInstallModifiedTitle(state.ModifiedCount, state.Files, English);
+            DirectInstallStatusDetail.Text = StudioViewFormatting.FormatDirectInstallModifiedDetail(state.Destination, English);
             DirectInstallButton.Content = L("ثبّت التعريب في اللعبة", "Install translation");
             DirectRestoreButton.Visibility = Visibility.Collapsed;
             if (RemoveOldPatchesButton != null) RemoveOldPatchesButton.Visibility = Visibility.Collapsed;
@@ -200,11 +198,10 @@ public partial class MainWindow
             DirectInstallStatusBorder.SetResourceReference(Border.BackgroundProperty, "SuccessBg");
             DirectInstallStatusBorder.SetResourceReference(Border.BorderBrushProperty, "SuccessFg");
             DirectInstallStatusTitle.SetResourceReference(TextBlock.ForegroundProperty, "SuccessFg");
-            DirectInstallStatusTitle.Text = English ? $"Installed · {state.Files} files" : (StudioStrings.English ? $"Translation installed in the game ({state.Files} files)" : $"الحالة: التعريب مثبّت دائماً داخل اللعبة ({state.Files} ملفات)");
+            DirectInstallStatusTitle.Text = StudioViewFormatting.FormatDirectInstallActiveTitle(state.Files, English);
             string summaryLine = string.IsNullOrWhiteSpace(StudioStrings.Diagnostic(state.Summary)) ? "" : $"\n{StudioStrings.Diagnostic(state.Summary)}";
             string localTime = state.InstalledAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
-            DirectInstallStatusDetail.Text = English ? $"Installed {localTime} · Originals backed up in the project.\n{state.Destination}{summaryLine}" :
-                (StudioStrings.English ? $"Installed {localTime} · Originals backed up in the project.\nPath · {state.Destination}{summaryLine}" : $"تاريخ التثبيت: {localTime} · النسخة الاحتياطية الأصلية محفوظة بأمان داخل المشروع.\nالمسار: {state.Destination}{summaryLine}");
+            DirectInstallStatusDetail.Text = StudioViewFormatting.FormatDirectInstallActiveDetail(localTime, state.Destination, summaryLine, English);
             string installedLanguage = InstalledLanguageName(state.InstalledLocale);
             DirectInstallStatusDetail.Text += L($"\nاللغة التي حلّ التعريب المثبّت محلّها: {installedLanguage}",
                 $"Language replaced by installed translation: {installedLanguage}");

@@ -124,16 +124,8 @@ public partial class MainWindow:Window
     {
         public static RecentProject FromSummary(RecentProjectSummary s)
         {
-            string src = !string.IsNullOrWhiteSpace(s.Source) ? s.Source : s.Path;
-            string badge = !string.IsNullOrWhiteSpace(s.Engine) ? s.Engine.ToUpperInvariant() : L("مشروع","Project");
-            double pct = s.TotalUnits > 0 ? s.CompletedUnits * 100.0 / s.TotalUnits : 0;
-            string stats = English
-                ? !s.Exists ? "Folder unavailable" : s.TotalUnits == 0 ? "Awaiting scan"
-                    : $"{s.CompletedUnits:N0} / {s.TotalUnits:N0} translated · {s.ApprovedUnits:N0} approved"
-                : !s.Exists ? "المجلد غير متاح حالياً"
-                : s.TotalUnits == 0 ? "بانتظار فحص النصوص"
-                : $"تُرجم {s.CompletedUnits:N0} من {s.TotalUnits:N0} · المعتمد {s.ApprovedUnits:N0}";
-            return new(s.Path, s.Name, src, badge, pct, stats, s);
+            var fmt = StudioViewFormatting.FormatRecentProject(s, English);
+            return new(s.Path, s.Name, fmt.SourceDisplay, fmt.EngineBadge, fmt.ProgressPercent, fmt.StatsText, s);
         }
     }
     private IEnumerable<string> RecentPaths => RecentProjects.Items.OfType<RecentProject>().Select(item => item.Path);
