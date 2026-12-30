@@ -186,7 +186,7 @@ public partial class MainWindow
         else if (rows.Count == 0)
             PageInfo.Text = (StudioStrings.English ? $"No rows on this page ({totalCount:N0} total)" : $"لا توجد صفوف في هذه الصفحة (الإجمالي {totalCount:N0})");
         else
-            PageInfo.Text = English ? $"{pageOffset + 1:N0}–{pageOffset + rows.Count:N0} of {totalCount:N0}" : (StudioStrings.English ? $"Rows {pageOffset + 1:N0}–{pageOffset + rows.Count:N0} of {totalCount:N0}" : $"الصفوف {pageOffset + 1:N0}–{pageOffset + rows.Count:N0} من {totalCount:N0}");
+            PageInfo.Text = English ? $"{pageOffset + 1:N0}–{pageOffset + rows.Count:N0} of {totalCount:N0}" : $"الصفوف {pageOffset + 1:N0}–{pageOffset + rows.Count:N0} من {totalCount:N0}";
         if (EditorPrevBtn != null)
             EditorPrevBtn.IsEnabled = pageOffset > 0;
         if (EditorNextBtn != null)

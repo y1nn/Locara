@@ -322,7 +322,7 @@ public partial class MainWindow
         if (precheck.Running != null)
         {
             MessageBox.Show(this,
-                English ? $"Close the game before installing ({precheck.Running})." : (StudioStrings.English ? $"Game running ({precheck.Running}).\nClose the game and retry installation." : $"اللعبة قيد التشغيل حالياً ({precheck.Running}).\nأغلق اللعبة أولاً ثم أعد الضغط على زر التثبيت."),
+                L($"اللعبة قيد التشغيل حالياً ({precheck.Running}).\nأغلق اللعبة أولاً ثم أعد الضغط على زر التثبيت.", $"Close the game before installing ({precheck.Running})."),
                 L("أغلق اللعبة أولاً", "Close the game first"), MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -335,8 +335,7 @@ public partial class MainWindow
         if (precheck.Existing.Health == InPlaceInstallHealth.ModifiedExternally)
         {
             MessageBox.Show(this,
-                English ? "Review the external update and rescan before installing." : StudioStrings.L("تغيّرت ملفات اللعبة خارجياً بعد التثبيت السابق (مثل تحديث من Steam).\n", "Game files changed outside Locara since installation, possibly due to a Steam update.\n") +
-                StudioStrings.L("اضغط «اعتماد تحديث اللعبة الجديد» ثم أعد فحص الملفات أولاً.", "Accept the game update and rescan first."),
+                L("تغيّرت ملفات اللعبة خارجياً بعد التثبيت السابق (مثل تحديث من Steam).\nاضغط «اعتماد تحديث اللعبة الجديد» ثم أعد فحص الملفات أولاً.", "Review the external update and rescan before installing."),
                 L("تحديث خارجي للعبة", "External game update"), MessageBoxButton.OK, MessageBoxImage.Warning);
             RefreshDirectInstallStatus();
             return;
@@ -349,9 +348,6 @@ public partial class MainWindow
         string heading = changeLanguage
             ? L("تأكيد تغيير لغة التعريب المثبّت", "Confirm installed language change")
             : isUpdate ? L("تأكيد تحديث التثبيت الدائم", "Confirm update") : L("تأكيد التثبيت النهائي داخل اللعبة", "Confirm installation");
-        string actionDesc = isUpdate
-            ? StudioStrings.L("سيستعيد Locara الملفات الأصلية تلقائياً ثم يعيد بناء الحزمة بأحدث ترجماتك وخطك المختار ويثبّتها مباشرة في اللعبة.", "Locara will restore the originals, rebuild with your latest translations and selected font, then install directly into the game.")
-            : StudioStrings.L("سيبني Locara الحزمة النهائية ويحفظ نسخة احتياطية مؤكدة من الملفات الأصلية داخل المشروع قبل تثبيت الترجمة مباشرة في اللعبة.", "Locara will build the final package and verify a backup of the originals in the project before installing directly into the game.");
         string unityLine = precheck.Engine.Equals("unity", StringComparison.OrdinalIgnoreCase)
             ? (StudioStrings.English ? $"\n• Unity TMP wrapping ({precheck.UnityDisplay.WrapMode}) · font size ({precheck.UnityDisplay.ScaleLabel})" : $"\n• إعدادات Unity TMP: التفاف الأسطر ({precheck.UnityDisplay.WrapLabel}) · حجم الخط ({precheck.UnityDisplay.ScaleLabel})")
             : "";
@@ -368,17 +364,24 @@ public partial class MainWindow
                 ? $"\n• {precheck.OrphanedPatches.Count} previous Locara patch file(s) will be permanently replaced or removed. Back them up first."
                 : $"\n• سيُستبدل أو يُحذف نهائيًا {precheck.OrphanedPatches.Count} من ملفات التعريب السابقة. احتفظ بنسخة منها أولًا.")
             : "";
-        string confirmText =
-            $"{actionDesc}\n\n" +
-            (StudioStrings.English ? $"• Detected game path\n{precheck.Destination}\n" : $"• مسار اللعبة التلقائي:\n{precheck.Destination}\n") +
-            (StudioStrings.English ? $"• Selected font if supported by the engine · {precheck.FontName}{unityLine}{targetSlotLine}{orphanLine}\n\n" : $"• الخط المختار (عند دعم المحرك): {precheck.FontName}{unityLine}{targetSlotLine}{orphanLine}\n\n") +
-            StudioStrings.L("يمكنك في أي وقت استعادة اللعبة الأصلية بضغطة واحدة من زر «إزالة التعريب واستعادة الأصل».", "Use Remove translation and restore originals to undo installation.");
+        string confirmText;
         if (English)
         {
             string operation = isUpdate ? "Restore originals, rebuild and install the new translation."
                 : "Back up and verify originals in this project, then install the translation.";
             confirmText = $"{operation}\n\n{precheck.Destination}{targetSlotLine}\nFont (where supported) · {precheck.FontName}{unityLine}{orphanLine}"
                 + "\nKeep this project to restore the originals.";
+        }
+        else
+        {
+            string actionDesc = isUpdate
+                ? "سيستعيد Locara الملفات الأصلية تلقائياً ثم يعيد بناء الحزمة بأحدث ترجماتك وخطك المختار ويثبّتها مباشرة في اللعبة."
+                : "سيبني Locara الحزمة النهائية ويحفظ نسخة احتياطية مؤكدة من الملفات الأصلية داخل المشروع قبل تثبيت الترجمة مباشرة في اللعبة.";
+            confirmText =
+                $"{actionDesc}\n\n" +
+                $"• مسار اللعبة التلقائي:\n{precheck.Destination}\n" +
+                $"• الخط المختار (عند دعم المحرك): {precheck.FontName}{unityLine}{targetSlotLine}{orphanLine}\n\n" +
+                "يمكنك في أي وقت استعادة اللعبة الأصلية بضغطة واحدة من زر «إزالة التعريب واستعادة الأصل».";
         }
         confirmText += BuildQaConfirmSection(precheck.Qa);
 
@@ -457,8 +460,8 @@ public partial class MainWindow
             return;
         }
         if (MessageBox.Show(this,
-                English ? $"{StudioStrings.Diagnostic(inspection.Diagnostic)}\nRestore originals only in this destination?\n{destination}" :
-                (StudioStrings.English ? $"{StudioStrings.Diagnostic(inspection.Diagnostic)}\nRestore originals only in this destination?\n{destination}" : $"{StudioStrings.Diagnostic(inspection.Diagnostic)}\nسيستعيد Locara الملفات الأصلية في هذه الوجهة فقط:\n{destination}\nهل تريد المتابعة؟"),
+                L($"{StudioStrings.Diagnostic(inspection.Diagnostic)}\nسيستعيد Locara الملفات الأصلية في هذه الوجهة فقط:\n{destination}\nهل تريد المتابعة؟",
+                    $"{StudioStrings.Diagnostic(inspection.Diagnostic)}\nRestore originals only in this destination?\n{destination}"),
                 L("استعادة ملفات اللعبة الأصلية", "Restore original game files"), MessageBoxButton.OKCancel,
                 MessageBoxImage.Question, MessageBoxResult.Cancel) != MessageBoxResult.OK)
         {
@@ -487,11 +490,8 @@ public partial class MainWindow
     {
         if (projectPath is not { } path || work != null || AcceptGameUpdateButton.Tag is not string destination) return;
         if (MessageBox.Show(this,
-                English ? $"Destination\n{destination}\n\nKeep external changes, restore files that still match the translation and remove unchanged additions. The receipt and originals will be archived in project backups. Continue?" :
-                (StudioStrings.English ? $"Installation destination\n{destination}\n\n" : $"وجهة التثبيت:\n{destination}\n\n") +
-                StudioStrings.L("ستبقى الملفات المعدّلة خارجياً كما هي. سيستعيد Locara أصول الملفات التي ما زالت مطابقة للتعريب، ", "Externally modified files will stay untouched. Locara restores files that still match the translation ") +
-                StudioStrings.L("ويزيل الملفات التي أضافها التعريب إذا لم تتغيّر.\n", "and removes unchanged files added by the translation.\n") +
-                StudioStrings.L("سيُحفظ الإيصال وجميع النسخ الأصلية داخل مجلد backups في المشروع. هل تريد المتابعة؟", "The receipt and originals will be archived under backups in the project. Continue?"),
+                L($"وجهة التثبيت:\n{destination}\n\nستبقى الملفات المعدّلة خارجياً كما هي. سيستعيد Locara أصول الملفات التي ما زالت مطابقة للتعريب، ويزيل الملفات التي أضافها التعريب إذا لم تتغيّر.\nسيُحفظ الإيصال وجميع النسخ الأصلية داخل مجلد backups في المشروع. هل تريد المتابعة؟",
+                    $"Destination\n{destination}\n\nKeep external changes, restore files that still match the translation and remove unchanged additions. The receipt and originals will be archived in project backups. Continue?"),
                 L("اعتماد تحديث اللعبة الجديد", "Accept external update"), MessageBoxButton.OKCancel,
                 MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK)
         {

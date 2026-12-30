@@ -3,36 +3,36 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
  <!-- Default Dark Studio Palette (Overridden dynamically by ThemeManager) -->
- <SolidColorBrush x:Key="BgCanvas" Color="#171820"/>
- <SolidColorBrush x:Key="BgSidebar" Color="#13141B"/>
- <SolidColorBrush x:Key="BgSurface" Color="#20212B"/>
- <SolidColorBrush x:Key="BgSubtle" Color="#23242F"/>
- <SolidColorBrush x:Key="BgElevated" Color="#2B2C39"/>
- <SolidColorBrush x:Key="BgHover" Color="#383948"/>
- <SolidColorBrush x:Key="NavActiveBg" Color="#2E3040"/>
- <SolidColorBrush x:Key="NavHoverBg" Color="#292A35"/>
- <SolidColorBrush x:Key="MenuBg" Color="#252633"/>
- <SolidColorBrush x:Key="MenuBorder" Color="#484756"/>
- <SolidColorBrush x:Key="MenuHoverBg" Color="#333546"/>
- <SolidColorBrush x:Key="MenuSelectedBg" Color="#413138"/>
+ <SolidColorBrush x:Key="BgCanvas" Color="#101520"/>
+ <SolidColorBrush x:Key="BgSidebar" Color="#121927"/>
+ <SolidColorBrush x:Key="BgSurface" Color="#192233"/>
+ <SolidColorBrush x:Key="BgSubtle" Color="#202C3E"/>
+ <SolidColorBrush x:Key="BgElevated" Color="#253349"/>
+ <SolidColorBrush x:Key="BgHover" Color="#33465E"/>
+ <SolidColorBrush x:Key="NavActiveBg" Color="#203F47"/>
+ <SolidColorBrush x:Key="NavHoverBg" Color="#253349"/>
+ <SolidColorBrush x:Key="MenuBg" Color="#1C2739"/>
+ <SolidColorBrush x:Key="MenuBorder" Color="#43556D"/>
+ <SolidColorBrush x:Key="MenuHoverBg" Color="#2F4259"/>
+ <SolidColorBrush x:Key="MenuSelectedBg" Color="#204147"/>
  <local:StageStatusConverter x:Key="StageStatus"/>
- <SolidColorBrush x:Key="BgInput" Color="#191A23"/>
- <SolidColorBrush x:Key="BorderSubtle" Color="#363640"/>
- <SolidColorBrush x:Key="CardBorder" Color="#363640"/>
- <SolidColorBrush x:Key="BorderStrong" Color="#494855"/>
- <SolidColorBrush x:Key="TextPrimary" Color="#F7F3ED"/>
- <SolidColorBrush x:Key="Ink" Color="#F7F3ED"/>
- <SolidColorBrush x:Key="TextSecondary" Color="#C0BAC5"/>
- <SolidColorBrush x:Key="TextMuted" Color="#A29BA8"/>
+ <SolidColorBrush x:Key="BgInput" Color="#111B2B"/>
+ <SolidColorBrush x:Key="BorderSubtle" Color="#324158"/>
+ <SolidColorBrush x:Key="CardBorder" Color="#324158"/>
+ <SolidColorBrush x:Key="BorderStrong" Color="#586B85"/>
+ <SolidColorBrush x:Key="TextPrimary" Color="#F1F6FC"/>
+ <SolidColorBrush x:Key="Ink" Color="#F1F6FC"/>
+ <SolidColorBrush x:Key="TextSecondary" Color="#C2CEDF"/>
+ <SolidColorBrush x:Key="TextMuted" Color="#A5B5CA"/>
 
- <SolidColorBrush x:Key="Accent" Color="#F3B58F"/>
- <SolidColorBrush x:Key="AccentHover" Color="#FFCAA7"/>
- <SolidColorBrush x:Key="AccentSoft" Color="#403035"/>
- <SolidColorBrush x:Key="AccentIndicator" Color="#F5BA95"/>
- <SolidColorBrush x:Key="OnAccent" Color="#2D1E21"/>
+ <SolidColorBrush x:Key="Accent" Color="#64E1CB"/>
+ <SolidColorBrush x:Key="AccentHover" Color="#91F1DD"/>
+ <SolidColorBrush x:Key="AccentSoft" Color="#183C43"/>
+ <SolidColorBrush x:Key="AccentIndicator" Color="#76E7D6"/>
+ <SolidColorBrush x:Key="OnAccent" Color="#062D2F"/>
 
  <SolidColorBrush x:Key="SuccessFg" Color="#99D8BB"/>
- <SolidColorBrush x:Key="SuccessBg" Color="#263A33"/>
+ <SolidColorBrush x:Key="SuccessBg" Color="#1A3D38"/>
  <SolidColorBrush x:Key="WarningFg" Color="#E9C47D"/>
  <SolidColorBrush x:Key="WarningBg" Color="#3B3428"/>
  <SolidColorBrush x:Key="Danger" Color="#BA4B56"/>
@@ -41,10 +41,10 @@
  <SolidColorBrush x:Key="InfoFg" Color="#ADBAF5"/>
  <SolidColorBrush x:Key="InfoBg" Color="#2D3247"/>
 
- <SolidColorBrush x:Key="FocusRing" Color="#C9B5FF"/>
+ <SolidColorBrush x:Key="FocusRing" Color="#9FCFFF"/>
  <SolidColorBrush x:Key="HudBg" Color="#111218"/>
  <SolidColorBrush x:Key="HudBorder" Color="#343542"/>
- <SolidColorBrush x:Key="HudText" Color="#F7F3ED"/>
+ <SolidColorBrush x:Key="HudText" Color="#F1F6FC"/>
  <SolidColorBrush x:Key="HudTitle" Color="#F6C86E"/>
  <SolidColorBrush x:Key="HudSubtle" Color="#AEA8B5"/>
 

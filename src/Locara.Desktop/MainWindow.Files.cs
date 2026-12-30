@@ -162,7 +162,7 @@ public partial class MainWindow
         {
             var data = await Task.Run(() =>
             {
-                using var store = new ProjectStore(path);
+                using var store = ProjectStore.OpenReadOnly(path);
                 var service = new ProjectService(store);
                 var files = service.ScannedFiles();
                 return (Summaries: files, AesNotice: service.GetUnrealAesScanNotice(),

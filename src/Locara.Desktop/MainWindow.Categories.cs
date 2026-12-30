@@ -107,7 +107,7 @@ public partial class MainWindow
         {
             var data = await Task.Run(() =>
             {
-                using var project = new ProjectStore(path);
+                using var project = ProjectStore.OpenReadOnly(path);
                 var projSettings = new ProjectSettings(project);
                 ContentCategory saved = projSettings.SelectedContentCategories;
                 string engine = projSettings.ScannedEngine;

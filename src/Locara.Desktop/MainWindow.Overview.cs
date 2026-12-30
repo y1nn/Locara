@@ -69,10 +69,9 @@ public partial class MainWindow
 
     private static OverviewData ReadOverview(string path, bool includeSections)
     {
-        using var store = new ProjectStore(path);
+        using var store = ProjectStore.OpenReadOnly(path);
         var projSettings = new ProjectSettings(store);
         var svc = new ProjectService(store);
-        svc.EnsureCatalogSelected();
         var info = store.Info;
         var version = projSettings.ScanVersion;
         var engine = projSettings.ScannedEngine;
