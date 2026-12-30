@@ -1,6 +1,9 @@
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using Locara.Core;
+using Locara.Desktop;
 using Xunit;
 
 namespace Locara.Checks;
@@ -344,16 +347,134 @@ public sealed class StudioUiHelpersTests
     public void StudioXamlDefinesDarkSafeTemplatesAndAvoidsInvertedRtlDockPanels()
     {
         string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
-        string stylesXaml = File.ReadAllText(Path.Combine(repoRoot, "src", "Locara.Desktop", "Styles", "StudioStyles.xaml"));
+        string stylesDir = Path.Combine(repoRoot, "src", "Locara.Desktop", "Styles");
+        string[] styleFiles = Directory.GetFiles(stylesDir, "*.xaml", SearchOption.TopDirectoryOnly)
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        Assert.True(styleFiles.Length >= 7, "Expected StudioStyles.xaml plus the 6 modular style dictionaries.");
+        string allStylesXaml = string.Join(Environment.NewLine, styleFiles.Select(File.ReadAllText));
         string mainXaml = File.ReadAllText(Path.Combine(repoRoot, "src", "Locara.Desktop", "MainWindow.xaml"));
 
-        Assert.Contains("TargetType=\"DataGridColumnHeader\"", stylesXaml);
-        Assert.Contains("ControlTemplate TargetType=\"DataGridColumnHeader\"", stylesXaml);
-        Assert.Contains("ControlTemplate TargetType=\"MenuItem\"", stylesXaml);
-        Assert.Contains("TargetType=\"ContextMenu\"", stylesXaml);
+        Assert.Contains("TargetType=\"DataGridColumnHeader\"", allStylesXaml);
+        Assert.Contains("ControlTemplate TargetType=\"DataGridColumnHeader\"", allStylesXaml);
+        Assert.Contains("ControlTemplate TargetType=\"MenuItem\"", allStylesXaml);
+        Assert.Contains("TargetType=\"ContextMenu\"", allStylesXaml);
 
         // No horizontal DockPanel.Dock="Left" or "Right" inside MainWindow.xaml (which invert under RTL)
         Assert.DoesNotContain("DockPanel.Dock=\"Right\"", mainXaml);
         Assert.DoesNotContain("DockPanel.Dock=\"Left\"", mainXaml);
+    }
+
+    [Fact]
+    public void StudioStylesAggregatorMergesAllSixDictionariesAndResolvesStaticAndDynamicResources()
+    {
+        string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        string stylesDir = Path.Combine(repoRoot, "src", "Locara.Desktop", "Styles");
+        XNamespace wp = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+
+        var aggregator = XDocument.Load(Path.Combine(stylesDir, "StudioStyles.xaml"));
+        string[] expectedSources = ["Palette.xaml", "Buttons.xaml", "Navigation.xaml", "Inputs.xaml", "DataViews.xaml", "Menus.xaml"];
+        string[] actualSources = aggregator.Descendants(wp + "ResourceDictionary")
+            .Where(el => el.Attribute("Source") != null)
+            .Select(el => el.Attribute("Source")!.Value)
+            .ToArray();
+        Assert.Equal(expectedSources, actualSources);
+
+        var allKeys = new HashSet<string>(StringComparer.Ordinal);
+        var allImplicitTypes = new HashSet<string>(StringComparer.Ordinal);
+        var darkKeys = ThemePalette.Dark.Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
+        var lightKeys = ThemePalette.Light.Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
+        var staticRefRx = new Regex(@"\{StaticResource\s+(?:\{x:Type\s+([^}]+)\}|([^},\s]+))", RegexOptions.Compiled);
+        var dynamicRefRx = new Regex(@"\{DynamicResource\s+([^},\s]+)\}", RegexOptions.Compiled);
+
+        foreach (string fileName in expectedSources)
+        {
+            string filePath = Path.Combine(stylesDir, fileName);
+            Assert.True(File.Exists(filePath), $"Missing style dictionary: {fileName}");
+            var doc = XDocument.Load(filePath);
+            var localKeys = new HashSet<string>(StringComparer.Ordinal);
+            var localImplicitTypes = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var child in doc.Root!.Elements())
+            {
+                // Every StaticResource referenced inside a dictionary element must already be declared earlier in the SAME dictionary.
+                foreach (var attr in child.DescendantsAndSelf().Attributes())
+                {
+                    foreach (Match m in staticRefRx.Matches(attr.Value))
+                    {
+                        if (m.Groups[1].Success)
+                        {
+                            string targetType = m.Groups[1].Value.Trim();
+                            Assert.True(localImplicitTypes.Contains(targetType),
+                                $"{fileName}: StaticResource {{x:Type {targetType}}} must be defined earlier in the same dictionary.");
+                        }
+                        else
+                        {
+                            string key = m.Groups[2].Value.Trim();
+                            Assert.True(localKeys.Contains(key),
+                                $"{fileName}: StaticResource '{key}' must be defined earlier in the same dictionary.");
+                        }
+                    }
+
+                    foreach (Match m in dynamicRefRx.Matches(attr.Value))
+                    {
+                        string key = m.Groups[1].Value.Trim();
+                        bool inBothThemes = darkKeys.Contains(key) && lightKeys.Contains(key);
+                        bool isFont = key is "StudioFont" or "MonoFont";
+                        Assert.True(inBothThemes || isFont,
+                            $"{fileName}: DynamicResource '{key}' is missing from ThemePalette.Dark/Light or font resources.");
+                    }
+                }
+
+                string? xKey = child.Attribute(x + "Key")?.Value;
+                if (xKey != null)
+                {
+                    Assert.True(allKeys.Add(xKey), $"Duplicate resource key '{xKey}' found in {fileName}.");
+                    localKeys.Add(xKey);
+                }
+                else if (child.Name == wp + "Style" && child.Attribute("TargetType")?.Value is { Length: > 0 } targetType)
+                {
+                    Assert.True(allImplicitTypes.Add(targetType), $"Duplicate implicit Style TargetType='{targetType}' found in {fileName}.");
+                    localImplicitTypes.Add(targetType);
+                }
+            }
+        }
+
+        // Verify Palette.xaml fallback brushes stay 100% synced with ThemePalette.Dark.
+        var paletteDoc = XDocument.Load(Path.Combine(stylesDir, "Palette.xaml"));
+        var xamlBrushes = paletteDoc.Root!.Elements(wp + "SolidColorBrush")
+            .ToDictionary(el => el.Attribute(x + "Key")!.Value, el => el.Attribute("Color")!.Value, StringComparer.Ordinal);
+        Assert.Equal(ThemePalette.Dark.Count, xamlBrushes.Count);
+        foreach (var (key, expectedHex) in ThemePalette.Dark)
+        {
+            Assert.True(xamlBrushes.TryGetValue(key, out string? actualHex), $"Palette.xaml missing brush '{key}'.");
+            Assert.Equal(expectedHex, actualHex, ignoreCase: true);
+        }
+
+        // Verify every StaticResource referenced by MainWindow.xaml and ExtractionWindow.xaml resolves.
+        foreach (string windowFile in new[] { "MainWindow.xaml", "ExtractionWindow.xaml" })
+        {
+            var winDoc = XDocument.Load(Path.Combine(repoRoot, "src", "Locara.Desktop", windowFile));
+            var winLocalKeys = winDoc.Descendants().Attributes(x + "Key").Select(a => a.Value).ToHashSet(StringComparer.Ordinal);
+            foreach (var attr in winDoc.Descendants().Attributes())
+            {
+                foreach (Match m in staticRefRx.Matches(attr.Value))
+                {
+                    if (m.Groups[1].Success)
+                    {
+                        string targetType = m.Groups[1].Value.Trim();
+                        Assert.True(allImplicitTypes.Contains(targetType),
+                            $"{windowFile}: StaticResource {{x:Type {targetType}}} not found in merged Styles/*.xaml.");
+                    }
+                    else
+                    {
+                        string key = m.Groups[2].Value.Trim();
+                        Assert.True(allKeys.Contains(key) || winLocalKeys.Contains(key),
+                            $"{windowFile}: StaticResource '{key}' not found in merged Styles/*.xaml or local resources.");
+                    }
+                }
+            }
+        }
     }
 }

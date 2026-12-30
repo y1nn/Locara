@@ -1,0 +1,150 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:local="clr-namespace:Locara.Desktop"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+ <local:StageStatusConverter x:Key="StageStatus"/>
+
+ <!-- Atlas stage navigation -->
+ <Style x:Key="AtlasDockButton" TargetType="RadioButton">
+  <Setter Property="Background" Value="Transparent"/>
+  <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
+  <Setter Property="Padding" Value="11,6"/>
+  <Setter Property="Margin" Value="1,0"/>
+  <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+  <Setter Property="AutomationProperties.ItemStatus" Value="{Binding Tag, RelativeSource={RelativeSource Self}}"/>
+  <Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="FontSize" Value="12.5"/>
+  <Setter Property="FontWeight" Value="Medium"/>
+  <Setter Property="HorizontalContentAlignment" Value="Center"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="RadioButton">
+     <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="8" BorderThickness="1" BorderBrush="Transparent">
+      <Grid>
+       <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+       <Ellipse x:Name="StageDot" Width="6" Height="6" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,1,1,0" IsHitTestVisible="False" Visibility="Collapsed"
+                Tag="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource StageStatus}}"/>
+      </Grid>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger SourceName="StageDot" Property="Tag" Value="Active">
+       <Setter TargetName="StageDot" Property="Visibility" Value="Visible"/>
+       <Setter TargetName="StageDot" Property="Fill" Value="{DynamicResource AccentIndicator}"/>
+      </Trigger>
+      <Trigger SourceName="StageDot" Property="Tag" Value="Resume">
+       <Setter TargetName="StageDot" Property="Visibility" Value="Visible"/>
+       <Setter TargetName="StageDot" Property="Fill" Value="{DynamicResource InfoFg}"/>
+      </Trigger>
+      <Trigger SourceName="StageDot" Property="Tag" Value="Warning">
+       <Setter TargetName="StageDot" Property="Visibility" Value="Visible"/>
+       <Setter TargetName="StageDot" Property="Fill" Value="{DynamicResource WarningFg}"/>
+      </Trigger>
+      <Trigger SourceName="StageDot" Property="Tag" Value="Success">
+       <Setter TargetName="StageDot" Property="Visibility" Value="Visible"/>
+       <Setter TargetName="StageDot" Property="Fill" Value="{DynamicResource SuccessFg}"/>
+      </Trigger>
+      <MultiDataTrigger>
+       <MultiDataTrigger.Conditions>
+        <Condition Binding="{Binding Tag, ElementName=StageDot}" Value="Active"/>
+        <Condition Binding="{Binding Source={x:Static SystemParameters.ClientAreaAnimation}}" Value="True"/>
+       </MultiDataTrigger.Conditions>
+       <MultiDataTrigger.EnterActions>
+        <BeginStoryboard x:Name="StagePulse">
+         <Storyboard><DoubleAnimation Storyboard.TargetName="StageDot" Storyboard.TargetProperty="Opacity" From="1" To="0.45" Duration="0:0:1.2" AutoReverse="True" RepeatBehavior="Forever"/></Storyboard>
+        </BeginStoryboard>
+       </MultiDataTrigger.EnterActions>
+       <MultiDataTrigger.ExitActions><RemoveStoryboard BeginStoryboardName="StagePulse"/></MultiDataTrigger.ExitActions>
+      </MultiDataTrigger>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="Surface" Property="Background" Value="{DynamicResource NavHoverBg}"/>
+       <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+      </Trigger>
+      <Trigger Property="IsChecked" Value="True">
+       <Setter TargetName="Surface" Property="Background" Value="{DynamicResource NavActiveBg}"/>
+       <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource BorderStrong}"/>
+       <Setter Property="Foreground" Value="{DynamicResource AccentIndicator}"/>
+       <Setter Property="FontWeight" Value="Bold"/>
+      </Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True">
+       <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource FocusRing}"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+       <Setter Property="Foreground" Value="{DynamicResource TextMuted}"/>
+       <Setter TargetName="Surface" Property="Opacity" Value="0.68"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <Style x:Key="AtlasIndexButton" TargetType="RadioButton" BasedOn="{StaticResource AtlasDockButton}">
+  <Setter Property="HorizontalContentAlignment" Value="Left"/>
+  <Setter Property="Padding" Value="12,11"/>
+  <Setter Property="Margin" Value="0,2"/>
+ </Style>
+
+ <!-- Segmented Sub-Tab Pill (Used inside Bot Studio & Settings) -->
+ <Style x:Key="SegmentedRadioStyle" TargetType="RadioButton">
+  <Setter Property="Background" Value="Transparent"/>
+  <Setter Property="BorderBrush" Value="Transparent"/>
+  <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
+  <Setter Property="Padding" Value="15,7"/>
+  <Setter Property="Margin" Value="2"/>
+  <Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="FontWeight" Value="Medium"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="RadioButton">
+     <Border x:Name="Pill" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="7" Padding="{TemplateBinding Padding}">
+      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     </Border>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+  <Style.Triggers>
+   <Trigger Property="IsMouseOver" Value="True">
+    <Setter Property="Background" Value="{DynamicResource BgHover}"/>
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+   </Trigger>
+   <Trigger Property="IsChecked" Value="True">
+    <Setter Property="Background" Value="{DynamicResource AccentSoft}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentIndicator}"/>
+    <Setter Property="Foreground" Value="{DynamicResource AccentIndicator}"/>
+    <Setter Property="FontWeight" Value="Bold"/>
+   </Trigger>
+  </Style.Triggers>
+ </Style>
+
+ <!-- Compact Filter Chip Radio (Editor & Files) -->
+ <Style x:Key="FilterChipRadioStyle" TargetType="RadioButton">
+  <Setter Property="Background" Value="{DynamicResource BgElevated}"/>
+  <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
+  <Setter Property="Padding" Value="12,5"/>
+  <Setter Property="Margin" Value="0,2,5,2"/>
+  <Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="FontSize" Value="12.5"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="RadioButton">
+     <Border x:Name="Chip" Background="{TemplateBinding Background}" BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1" CornerRadius="14" Padding="{TemplateBinding Padding}">
+      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="Chip" Property="Background" Value="{DynamicResource BgHover}"/>
+       <Setter TargetName="Chip" Property="BorderBrush" Value="{DynamicResource AccentIndicator}"/>
+       <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+      </Trigger>
+      <Trigger Property="IsChecked" Value="True">
+       <Setter TargetName="Chip" Property="Background" Value="{DynamicResource AccentSoft}"/>
+       <Setter TargetName="Chip" Property="BorderBrush" Value="{DynamicResource AccentIndicator}"/>
+       <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+       <Setter Property="FontWeight" Value="Bold"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+</ResourceDictionary>
