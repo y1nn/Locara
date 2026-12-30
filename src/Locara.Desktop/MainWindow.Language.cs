@@ -36,7 +36,7 @@ public partial class MainWindow
         foreach (var label in StudioStrings.Labels)
             Application.Current.Resources[label.Key] = English ? label.English : label.Arabic;
         FlowDirection = English ? FlowDirection.LeftToRight : FlowDirection.RightToLeft;
-        LanguageToggle.Content = English ? "العربية" : "English";
+        SetLanguageToggleContent(English ? "العربية" : "English");
         Title = L("Locara — استوديو التعريب", "Locara — Localization Studio");
         UpdateAtlasMaximizedMargin();
         ApplyStudioMode();

@@ -7,11 +7,27 @@ namespace Locara.Checks;
 
 public sealed class StudioRemediationTests
 {
-    private static string Source(string file)
+    private static string DesktopDir()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root != null && !File.Exists(Path.Combine(root.FullName, "Locara.slnx"))) root = root.Parent;
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", "Locara.Desktop", file));
+        return Path.Combine(root!.FullName, "src", "Locara.Desktop");
+    }
+
+    private static string Source(string file) =>
+        File.ReadAllText(Path.Combine(DesktopDir(), file));
+
+    private static IEnumerable<string> MainAndViewXamlFiles()
+    {
+        string desktop = DesktopDir();
+        yield return Path.Combine(desktop, "MainWindow.xaml");
+        string viewsDir = Path.Combine(desktop, "Views");
+        if (Directory.Exists(viewsDir))
+        {
+            foreach (string file in Directory.GetFiles(viewsDir, "*.xaml", SearchOption.TopDirectoryOnly)
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+                yield return file;
+        }
     }
 
     [Fact]
@@ -51,7 +67,9 @@ public sealed class StudioRemediationTests
     public void H3_ArabicDataIsIndependentOfChromeDirection()
     {
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var nodes = XDocument.Parse(Source("MainWindow.xaml")).Descendants().ToList();
+        var nodes = MainAndViewXamlFiles()
+            .SelectMany(file => XDocument.Parse(File.ReadAllText(file)).Descendants())
+            .ToList();
         foreach (var node in nodes.Where(n => ((string?)n.Attribute(x + "Name"))?.StartsWith("FontPreview", StringComparison.Ordinal) == true
             || (string?)n.Attribute("Text") is "{Binding TargetPreview}" or "{Binding Value}" or "{Binding Target, UpdateSourceTrigger=PropertyChanged}"))
             Assert.Equal((string?)node.Attribute("Text") == "{Binding TargetPreview}" ? "{Binding TargetDirection}" : "RightToLeft", (string?)node.Attribute("FlowDirection"));
@@ -170,10 +188,11 @@ public sealed class StudioRemediationTests
     public void H2_AllDynamicLabelsResolveInBothLanguages()
     {
         var labels = StudioStrings.Labels.ToDictionary(label => label.Key);
-        foreach (var file in new[] { "MainWindow.xaml", "ExtractionWindow.xaml" })
+        var xamlFiles = MainAndViewXamlFiles().Append(Path.Combine(DesktopDir(), "ExtractionWindow.xaml"));
+        foreach (var file in xamlFiles)
         {
             foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
-                Source(file), @"\{DynamicResource (Ui\w+)\}"))
+                File.ReadAllText(file), @"\{DynamicResource (Ui\w+)\}"))
             {
                 var label = labels[match.Groups[1].Value];
                 Assert.False(string.IsNullOrWhiteSpace(label.Arabic));
@@ -388,7 +407,7 @@ public sealed class StudioRemediationTests
     [Fact]
     public void Wave1DiscoverabilityLinksExistInMainWindowAndGuidedWorkflow()
     {
-        string xaml = Source("MainWindow.xaml");
+        string xaml = string.Join(Environment.NewLine, MainAndViewXamlFiles().Select(File.ReadAllText));
         Assert.Contains("x:Name=\"RoutingRoleModelsButton\"", xaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"SetupRoleModelsButton\"", xaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"LoreWorldMemoryButton\"", xaml, StringComparison.Ordinal);

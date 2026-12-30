@@ -353,16 +353,24 @@ public sealed class StudioUiHelpersTests
             .ToArray();
         Assert.True(styleFiles.Length >= 7, "Expected StudioStyles.xaml plus the 6 modular style dictionaries.");
         string allStylesXaml = string.Join(Environment.NewLine, styleFiles.Select(File.ReadAllText));
-        string mainXaml = File.ReadAllText(Path.Combine(repoRoot, "src", "Locara.Desktop", "MainWindow.xaml"));
+        string desktopDir = Path.Combine(repoRoot, "src", "Locara.Desktop");
+        var layoutXamlFiles = new List<string> { Path.Combine(desktopDir, "MainWindow.xaml") };
+        string viewsDir = Path.Combine(desktopDir, "Views");
+        if (Directory.Exists(viewsDir))
+            layoutXamlFiles.AddRange(Directory.GetFiles(viewsDir, "*.xaml", SearchOption.TopDirectoryOnly).OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
 
         Assert.Contains("TargetType=\"DataGridColumnHeader\"", allStylesXaml);
         Assert.Contains("ControlTemplate TargetType=\"DataGridColumnHeader\"", allStylesXaml);
         Assert.Contains("ControlTemplate TargetType=\"MenuItem\"", allStylesXaml);
         Assert.Contains("TargetType=\"ContextMenu\"", allStylesXaml);
 
-        // No horizontal DockPanel.Dock="Left" or "Right" inside MainWindow.xaml (which invert under RTL)
-        Assert.DoesNotContain("DockPanel.Dock=\"Right\"", mainXaml);
-        Assert.DoesNotContain("DockPanel.Dock=\"Left\"", mainXaml);
+        // No horizontal DockPanel.Dock="Left" or "Right" inside MainWindow.xaml or Views/*.xaml (which invert under RTL)
+        foreach (string xamlFile in layoutXamlFiles)
+        {
+            string content = File.ReadAllText(xamlFile);
+            Assert.DoesNotContain("DockPanel.Dock=\"Right\"", content);
+            Assert.DoesNotContain("DockPanel.Dock=\"Left\"", content);
+        }
     }
 
     [Fact]
@@ -452,11 +460,24 @@ public sealed class StudioUiHelpersTests
             Assert.Equal(expectedHex, actualHex, ignoreCase: true);
         }
 
-        // Verify every StaticResource referenced by MainWindow.xaml and ExtractionWindow.xaml resolves.
-        foreach (string windowFile in new[] { "MainWindow.xaml", "ExtractionWindow.xaml" })
+        // Verify every StaticResource and ElementName referenced by MainWindow.xaml, ExtractionWindow.xaml, and Views/*.xaml resolves cleanly.
+        string desktopDir = Path.Combine(repoRoot, "src", "Locara.Desktop");
+        var xamlToCheck = new List<string>
         {
-            var winDoc = XDocument.Load(Path.Combine(repoRoot, "src", "Locara.Desktop", windowFile));
+            Path.Combine(desktopDir, "MainWindow.xaml"),
+            Path.Combine(desktopDir, "ExtractionWindow.xaml")
+        };
+        string viewsDir = Path.Combine(desktopDir, "Views");
+        if (Directory.Exists(viewsDir))
+            xamlToCheck.AddRange(Directory.GetFiles(viewsDir, "*.xaml", SearchOption.TopDirectoryOnly).OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
+
+        var elementNameRx = new Regex(@"ElementName\s*=\s*([A-Za-z_][A-Za-z0-9_]*)", RegexOptions.Compiled);
+        foreach (string xamlPath in xamlToCheck)
+        {
+            string relName = Path.GetRelativePath(desktopDir, xamlPath);
+            var winDoc = XDocument.Load(xamlPath);
             var winLocalKeys = winDoc.Descendants().Attributes(x + "Key").Select(a => a.Value).ToHashSet(StringComparer.Ordinal);
+            var winLocalNames = winDoc.Descendants().Attributes(x + "Name").Select(a => a.Value).ToHashSet(StringComparer.Ordinal);
             foreach (var attr in winDoc.Descendants().Attributes())
             {
                 foreach (Match m in staticRefRx.Matches(attr.Value))
@@ -465,14 +486,21 @@ public sealed class StudioUiHelpersTests
                     {
                         string targetType = m.Groups[1].Value.Trim();
                         Assert.True(allImplicitTypes.Contains(targetType),
-                            $"{windowFile}: StaticResource {{x:Type {targetType}}} not found in merged Styles/*.xaml.");
+                            $"{relName}: StaticResource {{x:Type {targetType}}} not found in merged Styles/*.xaml.");
                     }
                     else
                     {
                         string key = m.Groups[2].Value.Trim();
                         Assert.True(allKeys.Contains(key) || winLocalKeys.Contains(key),
-                            $"{windowFile}: StaticResource '{key}' not found in merged Styles/*.xaml or local resources.");
+                            $"{relName}: StaticResource '{key}' not found in merged Styles/*.xaml or local resources.");
                     }
+                }
+
+                foreach (Match m in elementNameRx.Matches(attr.Value))
+                {
+                    string targetName = m.Groups[1].Value;
+                    Assert.True(winLocalNames.Contains(targetName),
+                        $"{relName}: ElementName='{targetName}' does not resolve inside the same XAML NameScope.");
                 }
             }
         }

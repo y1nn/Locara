@@ -152,8 +152,9 @@ public partial class MainWindow
             SourcePath.Text = opened.Info.Source;
             ScanSummary.Text = StudioStrings.L("جارٍ تحميل حالة المشروع…", "Loading project…");
             Primary.IsEnabled = false;
-            OpenLatest.IsEnabled = DashboardPreview.IsEnabled = false;
-            PendingCount.Content = DraftCount.Content = IssueCount.Content = ApprovedCount.Content = "…";
+            OpenLatest.IsEnabled = false;
+            SetPreviewAvailable(false);
+            SetStatusPillCounts("…", "…", "…", "…");
             ApprovalPercent.Text = "0%";
             editorDraftCount = 0;
             UpdateEditorAttention();

@@ -114,8 +114,8 @@ public partial class MainWindow : Window
         string? operationProject = projectPath;
         work = new();
         StudioModeButton.IsEnabled = false;
-        StopTranslationButton.Content = drainTeamCts != null ? StudioStrings.L("إيقاف مؤقت آمن", "Pause after batch") : StudioStrings.L("إيقاف العملية", "Stop operation");
-        Busy.Visibility = Visibility.Visible;
+        SetStopActionContent(drainTeamCts != null ? StudioStrings.L("إيقاف مؤقت آمن", "Pause after batch") : StudioStrings.L("إيقاف العملية", "Stop operation"));
+        SetBusyVisible(true);
         UpdateHeaderPrimaryVisibility();
         if (keepTranslationInteractive)
         {
@@ -168,7 +168,7 @@ public partial class MainWindow : Window
                 work.Dispose();
                 work = null;
                 StudioModeButton.IsEnabled = true;
-                Busy.Visibility = Visibility.Collapsed;
+                SetBusyVisible(false);
                 UpdateHeaderPrimaryVisibility();
                 if (keepTranslationInteractive) SetTranslationRunLock(running: false);
                 else { Tabs.IsEnabled = true; SetStudioNavEnabled(enabled: true); }
@@ -230,7 +230,7 @@ public partial class MainWindow : Window
         if (EditorTrial != null) EditorTrial.IsEnabled = !running;
         if (DashboardTrial != null) DashboardTrial.IsEnabled = !running;
         if (PackageTrial != null) PackageTrial.IsEnabled = !running;
-        if (running && DashboardPreview != null) DashboardPreview.IsEnabled = false;
+        if (running) SetPreviewAvailable(false);
         editorRunLocked = running;
         UpdateEditorAttention();
         if (Primary != null) Primary.IsEnabled = !running && projectPath != null;
@@ -286,8 +286,7 @@ public partial class MainWindow : Window
         {
             isDrainingTeam = true;
             drainTeamCts.Cancel();
-            if (StopTranslationButton != null)
-                StopTranslationButton.Content = StudioStrings.L("فرض الإيقاف الفوري", "Force immediate stop");
+            SetStopActionContent(StudioStrings.L("فرض الإيقاف الفوري", "Force immediate stop"));
             if (LiveMonitorTitle != null)
                 LiveMonitorTitle.Text = StudioStrings.L("جارٍ إنهاء الدفعات الجارية وحفظها بأمان…", "Finishing and saving current batches…");
             Notify(StudioStrings.L("فُعّل الإيقاف اللطيف — ستكتمل الدفعات الجارية وتُحفظ دون هدر التوكنز (اضغط مرة أخرى للإيقاف الفوري).", "Graceful stop requested. Current batches will finish and save. Press again to stop immediately."));

@@ -270,7 +270,7 @@ public partial class MainWindow
         drainTeamCts?.Dispose();
         drainTeamCts = new CancellationTokenSource();
         isDrainingTeam = false;
-        if (StopTranslationButton != null) StopTranslationButton.Content = StudioStrings.L("إيقاف مؤقت آمن", "Pause after batch");
+        SetStopActionContent(StudioStrings.L("إيقاف مؤقت آمن", "Pause after batch"));
         var drainToken = drainTeamCts.Token;
 
         bool allowFailover = !simpleMode && EnablePerWorkerRouting.IsChecked == true && AllowAlternateWorker.IsChecked == true;
@@ -360,7 +360,7 @@ public partial class MainWindow
             drainTeamCts?.Dispose();
             drainTeamCts = null;
             isDrainingTeam = false;
-            if (StopTranslationButton != null) StopTranslationButton.Content = StudioStrings.L("إيقاف مؤقت آمن", "Pause after batch");
+            SetStopActionContent(StudioStrings.L("إيقاف مؤقت آمن", "Pause after batch"));
         }
 
         if (!finishedNormally && IsLoaded && projectPath == path)
