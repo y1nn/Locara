@@ -13,8 +13,6 @@ namespace Locara.Desktop;
 
 public partial class MainWindow
 {
-    private GridLength transcriptWidth;
-
     private void MinimizeAtlas(object sender, RoutedEventArgs e) => SystemCommands.MinimizeWindow(this);
 
     private void MaximizeAtlas(object sender, RoutedEventArgs e)
@@ -167,24 +165,6 @@ public partial class MainWindow
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
             if (HasOpenOverlay(VisualTreeHelper.GetChild(node, i))) return true;
         return false;
-    }
-
-    private void ToggleWritingFocus(object sender, RoutedEventArgs e)
-    {
-        bool focused = FocusWriting.IsChecked == true;
-        TranscriptPanel.Visibility = DeskSplitter.Visibility = focused ? Visibility.Collapsed : Visibility.Visible;
-        if (focused)
-        {
-            transcriptWidth = TranscriptColumn.Width;
-            TranscriptColumn.Width = new GridLength(0);
-            DeskDividerColumn.Width = new GridLength(0);
-            InspectorTargetBox.Focus();
-        }
-        else
-        {
-            TranscriptColumn.Width = transcriptWidth;
-            DeskDividerColumn.Width = new GridLength(10);
-        }
     }
 
     private void ReleaseViewChanged(object sender, RoutedEventArgs e)

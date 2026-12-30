@@ -1,13 +1,124 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
 using Locara.Core;
 using Microsoft.Win32;
 
 namespace Locara.Desktop;
 
-/// <summary>Glossary JSON/CSV exchange and light <c>.locara-patch.json</c> translation patch exchange.</summary>
+/// <summary>Glossary management/exchange, project backup, Review CSV, and <c>.locara-patch.json</c> exchange.</summary>
 public partial class MainWindow
 {
+    private void ReloadTerms()
+    {
+        if (projectPath == null) return;
+        using var project = new ProjectStore(projectPath);
+        var glossary = project.Glossary();
+        cachedManualGlossary = new Dictionary<string, string>(glossary, StringComparer.OrdinalIgnoreCase);
+        Terms.ItemsSource = glossary.OrderBy(pair => pair.Key).ToList();
+        PopulateEditorInspector(Rows.SelectedItem as Unit);
+    }
+
+    private void OpenTerm(object sender, SelectionChangedEventArgs e)
+    {
+        if (Terms.SelectedItem is not KeyValuePair<string, string> term || term.Key == null) return;
+        TermSource.Text = term.Key;
+        TermTarget.Text = term.Value;
+    }
+
+    private void SaveTerm(object sender, RoutedEventArgs e)
+    {
+        if (projectPath == null || string.IsNullOrWhiteSpace(TermSource.Text) || string.IsNullOrWhiteSpace(TermTarget.Text)) return;
+        try
+        {
+            using var project = new ProjectStore(projectPath);
+            project.Glossary(TermSource.Text.Trim(), TermTarget.Text.Trim());
+            ReloadTerms();
+            Notify(StudioStrings.L("حُفظ المصطلح.", "Term saved."), NoticeKind.Success);
+        }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
+    }
+
+    private void DeleteTerm(object sender, RoutedEventArgs e)
+    {
+        if (projectPath == null || Terms.SelectedItem is not KeyValuePair<string, string> term || term.Key == null) return;
+        try
+        {
+            using var project = new ProjectStore(projectPath);
+            project.RemoveTerm(term.Key);
+            TermSource.Clear();
+            TermTarget.Clear();
+            ReloadTerms();
+            Notify(StudioStrings.L("حُذف المصطلح المحدد.", "Deleted selected term."));
+        }
+        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
+    }
+
+    private async void BackupProject(object sender, RoutedEventArgs e)
+    {
+        if (projectPath == null || !SaveEdits()) return;
+        var dialog = new SaveFileDialog { Title = StudioStrings.L("حفظ نسخة مستقلة من المشروع", "Save a standalone project copy"), Filter = "Locara|*.locara", FileName = "Locara-backup.locara" };
+        if (dialog.ShowDialog(this) != true) return;
+        string path = projectPath, destination = dialog.FileName;
+        var choice = MessageBox.Show(this,
+            StudioStrings.L("هل تريد تضمين مفاتيح Unreal المحفوظة في النسخة؟ ستبقى قابلة للقراءة. اختر «لا» لإنشاء نسخة من دون المفاتيح. تحتفظ النسختان بالنصوص ومسارات المصدر.", "Include saved Unreal keys in this copy? They will be readable. Choose No to omit keys. Both copies contain text and source paths."),
+            StudioStrings.L("خصوصية نسخة المشروع", "Project copy privacy"), MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.No);
+        if (choice == MessageBoxResult.Cancel) return;
+        await Run(async cancellation =>
+        {
+            await Task.Run(() =>
+            {
+                using var store = new ProjectStore(path);
+                store.Backup(destination, includeSecrets: choice == MessageBoxResult.Yes);
+            }, cancellation);
+            MessageBox.Show(this, (StudioStrings.English ? $"Use Open project to restore this copy.\n{dialog.FileName}" : $"افتح هذه النسخة من «فتح مشروع» عند الاستعادة.\n{dialog.FileName}"), StudioStrings.L("نسخة المشروع", "Project copy"));
+        });
+    }
+
+    private async void ExportReview(object sender, RoutedEventArgs e)
+    {
+        if (projectPath == null || !SaveEdits()) return;
+        var dialog = new SaveFileDialog { Title = StudioStrings.L("تصدير نتائج البحث للمراجعة", "Export search results for review"), Filter = "CSV|*.csv", FileName = "Locara-review.csv" };
+        if (dialog.ShowDialog(this) != true) return;
+        string path = projectPath, search = Search.Text, status = ReviewStatus;
+        ContentCategory editorCategory = ReadEditorCategoryFilter();
+        HashSet<string>? editorFilterIds = CaptureEditorUnitIdFilter(status);
+        await Run(cancellation => Task.Run(() =>
+        {
+            using var project = new ProjectStore(path);
+            string engine = new ProjectSettings(project).ScannedEngine;
+            var rows = project.FilteredUnits(search, status, editorFilterIds, editorCategory, engine, offset: 0, limit: -1);
+            new ReviewExchange(project).Export(dialog.FileName, rows);
+        }, cancellation));
+    }
+
+    private async void ImportReview(object sender, RoutedEventArgs e)
+    {
+        if (projectPath == null || !SaveEdits()) return;
+        var dialog = new OpenFileDialog { Title = StudioStrings.L("اختر ملف مراجعة Locara", "Select a Locara review file"), Filter = "CSV|*.csv" };
+        if (dialog.ShowDialog(this) != true) return;
+        string path = projectPath;
+        await Run(async cancellation =>
+        {
+            var changes = await Task.Run(() =>
+            {
+                using var project = new ProjectStore(path);
+                return new ReviewExchange(project).Preview(dialog.FileName);
+            }, cancellation);
+            if (changes.Count == 0)
+            {
+                MessageBox.Show(this, StudioStrings.L("لا توجد تغييرات في هذا الملف.", "This file contains no changes."), StudioStrings.L("مراجعة CSV", "CSV review"));
+                return;
+            }
+            if (new ReviewExchangeWindow(changes) { Owner = this }.ShowDialog() != true) return;
+            await Task.Run(() =>
+            {
+                using var project = new ProjectStore(path);
+                new ReviewExchange(project).Apply(changes);
+            }, cancellation);
+        });
+    }
+
     private async void ExportGlossaryClick(object sender, RoutedEventArgs e)
     {
         if (projectPath is not { } path || work != null || !SaveEdits()) return;

@@ -17,7 +17,8 @@ public sealed class StudioRemediationTests
     [Fact]
     public void H1_StatusIsExplicitAndClearedOnNavigation()
     {
-        Assert.DoesNotContain("Status.Text ==", Source("MainWindow.xaml.cs"));
+        foreach (var file in new[] { "MainWindow.xaml.cs", "MainWindow.Project.cs", "MainWindow.Editor.cs", "MainWindow.Build.cs" })
+            Assert.DoesNotContain("Status.Text ==", Source(file));
         Assert.Contains("ClearNotification()", Source("MainWindow.Overview.cs"));
         Assert.Contains("NoticeKind.Warning", Source("MainWindow.xaml.cs"));
     }
@@ -55,7 +56,7 @@ public sealed class StudioRemediationTests
     [Fact]
     public void H5_SaveConnectionIsIndependentOfRunBudget()
     {
-        string code = Source("MainWindow.Translation.cs").Split("private void SaveProvider(")[1].Split("private ")[0];
+        string code = Source("MainWindow.Providers.cs").Split("private void SaveProvider(")[1].Split("private ")[0];
         Assert.Contains("ReadConnection(", code);
         Assert.DoesNotContain("ReadProvider(", code);
     }
@@ -63,7 +64,11 @@ public sealed class StudioRemediationTests
     [Theory]
     [InlineData("MainWindow.Games.cs")]
     [InlineData("MainWindow.Translation.cs")]
+    [InlineData("MainWindow.Providers.cs")]
+    [InlineData("MainWindow.Exchange.cs")]
     [InlineData("MainWindow.xaml.cs")]
+    [InlineData("MainWindow.Project.cs")]
+    [InlineData("MainWindow.Build.cs")]
     public void H6_DialogDeclinesAreDistinctFromTimeouts(string file)
     {
         Assert.DoesNotContain("throw new OperationCanceledException()", Source(file));
@@ -214,6 +219,8 @@ public sealed class StudioRemediationTests
             Assert.Equal("Launching Demo via Steam", StudioStrings.Diagnostic("جارٍ تشغيل Demo عبر Steam"));
             Assert.Contains("Restored", StudioStrings.Diagnostic("استُعيدت ملفات Demo الأصلية بعد التجربة السابقة."));
             Assert.DoesNotContain("TrialRecoveryStatus.Text = message", Source("MainWindow.xaml.cs"));
+            Assert.DoesNotContain("TrialRecoveryStatus.Text = message", Source("MainWindow.Build.cs"));
+            Assert.Contains("TrialRecoveryStatus.Text = StudioStrings.Diagnostic(message);", Source("MainWindow.Build.cs"));
         }
         finally { StudioStrings.English = previous; }
     }
