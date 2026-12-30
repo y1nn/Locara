@@ -1,0 +1,117 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+
+namespace Locara.Desktop.Views;
+
+public partial class BotStudioView : UserControl
+{
+    public BotStudioView()
+    {
+        InitializeComponent();
+    }
+
+    public event RoutedEventHandler? BotSubTabChanged;
+    public event RoutedEventHandler? ToggleConnectionPanelRequested;
+    public event RoutedEventHandler? ApplyOllamaPresetRequested;
+    public event RoutedEventHandler? ApplyLmStudioPresetRequested;
+    public event RoutedEventHandler? ToggleRoutingPanelRequested;
+    public event RoutedEventHandler? ToggleBotSetupCardRequested;
+    public event RoutedEventHandler? ManualTranslationRequested;
+    public event RoutedEventHandler? OpenChatBridgeRequested;
+    public event SelectionChangedEventHandler? ArabicStyleChanged;
+    public event SelectionChangedEventHandler? TranslationModeChanged;
+    public event SelectionChangedEventHandler? SpeedModeChanged;
+    public event RoutedEventHandler? SelectAllCategoriesRequested;
+    public event RoutedEventHandler? SelectDialogueOnlyCategoriesRequested;
+    public event RoutedEventHandler? ContentCategoryChanged;
+    public event SelectionChangedEventHandler? WorkersCountChanged;
+    public event SelectionChangedEventHandler? BatchSizeChoiceChanged;
+    public event RoutedEventHandler? QualityToolRequested;
+    public event RoutedEventHandler? AutoApproveReviewedChanged;
+    public event RoutedEventHandler? UseSharedMemoryPrefillChanged;
+    public event RoutedEventHandler? OpenUsagePanelRequested;
+    public event MouseButtonEventHandler? UsageCardClicked;
+    public event RoutedEventHandler? RetryMissingRequested;
+    public event RoutedEventHandler? PreviewSavedDraftsRequested;
+    public event RoutedEventHandler? ResumeTeamQuickRequested;
+    public event RoutedEventHandler? StartUnifiedTranslationRequested;
+    public event RoutedEventHandler? PreviewBotSampleRequested;
+    public event RoutedEventHandler? ScoutLoreOnlyRequested;
+    public event RoutedEventHandler? ShowWorldBriefRequested;
+    public event RoutedEventHandler? FilterGlossaryViolationsRequested;
+    public event RoutedEventHandler? ApplyExactGlossaryFixesRequested;
+    public event RoutedEventHandler? RetranslateGlossaryViolationsRequested;
+    public event RoutedEventHandler? DismissBotGlossaryBannerRequested;
+    public event RoutedEventHandler? RunGlossaryAuditRequested;
+    public event RoutedEventHandler? ShowTeamNotesRequested;
+    public event RoutedEventHandler? OpenLiveLogRequested;
+    public event RoutedEventHandler? ApproveAllDraftsRequested;
+    public event RoutedEventHandler? GoFilesRequested;
+    public event RoutedEventHandler? ReviewExceptionsRequested;
+    public event RoutedEventHandler? CancelWorkRequested;
+    public event SelectionChangedEventHandler? PlayerAddressChanged;
+    public event RoutedEventHandler? SaveWorldBriefRequested;
+    public event TextChangedEventHandler? WorldBriefTextChanged;
+    public event RoutedEventHandler? ClearBotGlossaryRequested;
+    public event RoutedEventHandler? PromoteBotTermRequested;
+    public event RoutedEventHandler? RemoveBotTermRequested;
+    public event SelectionChangedEventHandler? OpenTermChanged;
+    public event RoutedEventHandler? SaveTermRequested;
+    public event RoutedEventHandler? DeleteTermRequested;
+    public event RoutedEventHandler? ExportGlossaryRequested;
+    public event RoutedEventHandler? ImportGlossaryRequested;
+    public event RoutedEventHandler? ShowBotSectionsExpanded;
+
+    private void OnBotSubTabChanged(object sender, RoutedEventArgs e) => BotSubTabChanged?.Invoke(sender, e);
+    private void OnToggleConnectionPanel(object sender, RoutedEventArgs e) => ToggleConnectionPanelRequested?.Invoke(sender, e);
+    private void OnApplyOllamaPreset(object sender, RoutedEventArgs e) => ApplyOllamaPresetRequested?.Invoke(sender, e);
+    private void OnApplyLmStudioPreset(object sender, RoutedEventArgs e) => ApplyLmStudioPresetRequested?.Invoke(sender, e);
+    private void OnToggleRoutingPanel(object sender, RoutedEventArgs e) => ToggleRoutingPanelRequested?.Invoke(sender, e);
+    private void OnToggleBotSetupCard(object sender, RoutedEventArgs e) => ToggleBotSetupCardRequested?.Invoke(sender, e);
+    private void OnManualTranslation(object sender, RoutedEventArgs e) => ManualTranslationRequested?.Invoke(sender, e);
+    private void OnOpenChatBridge(object sender, RoutedEventArgs e) => OpenChatBridgeRequested?.Invoke(sender, e);
+    private void OnChooseArabicStyle(object sender, SelectionChangedEventArgs e) => ArabicStyleChanged?.Invoke(sender, e);
+    private void OnTranslationModeChanged(object sender, SelectionChangedEventArgs e) => TranslationModeChanged?.Invoke(sender, e);
+    private void OnSpeedModeChanged(object sender, SelectionChangedEventArgs e) => SpeedModeChanged?.Invoke(sender, e);
+    private void OnSelectAllCategories(object sender, RoutedEventArgs e) => SelectAllCategoriesRequested?.Invoke(sender, e);
+    private void OnSelectDialogueOnlyCategories(object sender, RoutedEventArgs e) => SelectDialogueOnlyCategoriesRequested?.Invoke(sender, e);
+    private void OnContentCategoryCheckChanged(object sender, RoutedEventArgs e) => ContentCategoryChanged?.Invoke(sender, e);
+    private void OnWorkersCountChanged(object sender, SelectionChangedEventArgs e) => WorkersCountChanged?.Invoke(sender, e);
+    private void OnBatchSizeChoiceChanged(object sender, SelectionChangedEventArgs e) => BatchSizeChoiceChanged?.Invoke(sender, e);
+    private void OnQualityTool(object sender, RoutedEventArgs e) => QualityToolRequested?.Invoke(sender, e);
+    private void OnAutoApproveReviewedChanged(object sender, RoutedEventArgs e) => AutoApproveReviewedChanged?.Invoke(sender, e);
+    private void OnUseSharedMemoryPrefillChanged(object sender, RoutedEventArgs e) => UseSharedMemoryPrefillChanged?.Invoke(sender, e);
+    private void OnOpenUsagePanel(object sender, RoutedEventArgs e) => OpenUsagePanelRequested?.Invoke(sender, e);
+    private void OnUsageCardMouseUp(object sender, MouseButtonEventArgs e) => UsageCardClicked?.Invoke(sender, e);
+    private void OnRetryMissing(object sender, RoutedEventArgs e) => RetryMissingRequested?.Invoke(sender, e);
+    private void OnPreviewSavedDrafts(object sender, RoutedEventArgs e) => PreviewSavedDraftsRequested?.Invoke(sender, e);
+    private void OnResumeTeamQuick(object sender, RoutedEventArgs e) => ResumeTeamQuickRequested?.Invoke(sender, e);
+    private void OnStartUnifiedTranslation(object sender, RoutedEventArgs e) => StartUnifiedTranslationRequested?.Invoke(sender, e);
+    private void OnPreviewBotSample(object sender, RoutedEventArgs e) => PreviewBotSampleRequested?.Invoke(sender, e);
+    private void OnScoutLoreOnly(object sender, RoutedEventArgs e) => ScoutLoreOnlyRequested?.Invoke(sender, e);
+    private void OnShowWorldBrief(object sender, RoutedEventArgs e) => ShowWorldBriefRequested?.Invoke(sender, e);
+    private void OnFilterGlossaryViolations(object sender, RoutedEventArgs e) => FilterGlossaryViolationsRequested?.Invoke(sender, e);
+    private void OnApplyExactGlossaryFixes(object sender, RoutedEventArgs e) => ApplyExactGlossaryFixesRequested?.Invoke(sender, e);
+    private void OnRetranslateGlossaryViolations(object sender, RoutedEventArgs e) => RetranslateGlossaryViolationsRequested?.Invoke(sender, e);
+    private void OnDismissBotGlossaryBanner(object sender, RoutedEventArgs e) => DismissBotGlossaryBannerRequested?.Invoke(sender, e);
+    private void OnRunGlossaryAudit(object sender, RoutedEventArgs e) => RunGlossaryAuditRequested?.Invoke(sender, e);
+    private void OnShowTeamNotes(object sender, RoutedEventArgs e) => ShowTeamNotesRequested?.Invoke(sender, e);
+    private void OnOpenLiveLog(object sender, RoutedEventArgs e) => OpenLiveLogRequested?.Invoke(sender, e);
+    private void OnApproveAllDrafts(object sender, RoutedEventArgs e) => ApproveAllDraftsRequested?.Invoke(sender, e);
+    private void OnGoFiles(object sender, RoutedEventArgs e) => GoFilesRequested?.Invoke(sender, e);
+    private void OnReviewExceptions(object sender, RoutedEventArgs e) => ReviewExceptionsRequested?.Invoke(sender, e);
+    private void OnCancelWork(object sender, RoutedEventArgs e) => CancelWorkRequested?.Invoke(sender, e);
+    private void OnPlayerAddressChanged(object sender, SelectionChangedEventArgs e) => PlayerAddressChanged?.Invoke(sender, e);
+    private void OnSaveWorldBrief(object sender, RoutedEventArgs e) => SaveWorldBriefRequested?.Invoke(sender, e);
+    private void OnWorldBriefTextChanged(object sender, TextChangedEventArgs e) => WorldBriefTextChanged?.Invoke(sender, e);
+    private void OnClearBotGlossary(object sender, RoutedEventArgs e) => ClearBotGlossaryRequested?.Invoke(sender, e);
+    private void OnPromoteBotTerm(object sender, RoutedEventArgs e) => PromoteBotTermRequested?.Invoke(sender, e);
+    private void OnRemoveBotTerm(object sender, RoutedEventArgs e) => RemoveBotTermRequested?.Invoke(sender, e);
+    private void OnOpenTerm(object sender, SelectionChangedEventArgs e) => OpenTermChanged?.Invoke(sender, e);
+    private void OnSaveTerm(object sender, RoutedEventArgs e) => SaveTermRequested?.Invoke(sender, e);
+    private void OnDeleteTerm(object sender, RoutedEventArgs e) => DeleteTermRequested?.Invoke(sender, e);
+    private void OnExportGlossary(object sender, RoutedEventArgs e) => ExportGlossaryRequested?.Invoke(sender, e);
+    private void OnImportGlossary(object sender, RoutedEventArgs e) => ImportGlossaryRequested?.Invoke(sender, e);
+    private void OnShowBotSections(object sender, RoutedEventArgs e) => ShowBotSectionsExpanded?.Invoke(sender, e);
+}

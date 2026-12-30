@@ -18,6 +18,15 @@
     <Compile Include="../../src/Locara.Desktop/ProjectGuide.cs" Link="ProjectGuide.cs" />
     <Compile Include="../../src/Locara.Desktop/ThemePalette.cs" Link="ThemePalette.cs" />
     <Compile Include="../../src/Locara.Desktop/StudioViewFormatting.cs" Link="StudioViewFormatting.cs" />
+    <Compile Include="../../src/Locara.Desktop/Logic/ProviderProfileStore.cs" Link="Logic/ProviderProfileStore.cs" />
+    <Compile Include="../../src/Locara.Desktop/Logic/UsagePricingLogic.cs" Link="Logic/UsagePricingLogic.cs" />
+    <Compile Include="../../src/Locara.Desktop/Logic/TeamTelemetryFormatting.cs" Link="Logic/TeamTelemetryFormatting.cs" />
+    <Compile Include="../../src/Locara.Desktop/Logic/KeyboardShortcutRouter.cs" Link="Logic/KeyboardShortcutRouter.cs" />
+    <Compile Include="../../src/Locara.Desktop/Logic/EditorViewLogic.cs" Link="Logic/EditorViewLogic.cs" />
+    <Compile Include="../../src/Locara.Desktop/Logic/CostAndQaFormatting.cs" Link="Logic/CostAndQaFormatting.cs" />
+    <Compile Include="../../src/Locara.Desktop/Logic/FilesViewLogic.cs" Link="Logic/FilesViewLogic.cs" />
+    <Compile Include="../../src/Locara.Desktop/Logic/StudioCardFormatting.cs" Link="Logic/StudioCardFormatting.cs" />
+    <Compile Include="../../src/Locara.Desktop/Logic/ChatBridgeViewLogic.cs" Link="Logic/ChatBridgeViewLogic.cs" />
     <Compile Include="../../src/Locara.Cli/CliParser.cs" Link="CliParser.cs" />
     <ProjectReference Include="../../src/Locara.Core/Locara.Core.csproj" />
   </ItemGroup>

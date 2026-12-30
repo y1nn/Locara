@@ -1,14 +1,151 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using Locara.Core;
 
 namespace Locara.Desktop;
 
-/// <summary>Verified in-app self-updater (SHA-256) living beside the manual GitHub release link.</summary>
+/// <summary>Quiet GitHub Releases update checker and verified in-app self-updater (SHA-256).</summary>
 public partial class MainWindow
 {
+    private bool loadingUpdatePref;
+    private bool checkingUpdates;
+    private ReleaseCheckResult? latestUpdateResult;
     private CancellationTokenSource? selfUpdateCts;
     private bool selfUpdating;
+
+    private void InitializeUpdateCheckerUi()
+    {
+        var current = AppUpdateChecker.GetCurrentVersion();
+        if (AppCurrentVersionText != null)
+            AppCurrentVersionText.Text = current.ToTagString();
+
+        bool enabled = AppUpdateChecker.ReadAutoCheckEnabled();
+        loadingUpdatePref = true;
+        try
+        {
+            if (AutoCheckUpdatesCheckBox != null)
+                AutoCheckUpdatesCheckBox.IsChecked = enabled;
+        }
+        finally { loadingUpdatePref = false; }
+
+        if (UpdateCheckStatusText != null)
+        {
+            UpdateCheckStatusText.Text = enabled
+                ? (StudioStrings.English ? $"Current version {current.ToTagString()} · checks quietly at startup." : $"الإصدار الحالي {current.ToTagString()} — سيتحقّق البرنامج بهدوء عند التشغيل.")
+                : (StudioStrings.English ? $"Automatic checks disabled. Check manually anytime. Current version {current.ToTagString()}." : $"التحقق التلقائي متوقف — يمكنك التحقق يدوياً في أي وقت (الإصدار الحالي {current.ToTagString()}).");
+        }
+    }
+
+    private async Task CheckForUpdatesOnStartupAsync()
+    {
+        if (!AppUpdateChecker.ReadAutoCheckEnabled()) return;
+        await CheckForUpdatesCoreAsync(manual: false, recoveryLifetime.Token);
+    }
+
+    private void AutoCheckUpdatesChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || loadingUpdatePref) return;
+        bool enabled = AutoCheckUpdatesCheckBox?.IsChecked == true;
+        try { AppUpdateChecker.WriteAutoCheckEnabled(enabled); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+
+        if (!enabled)
+        {
+            if (UpdateAvailableBadge != null) UpdateAvailableBadge.Visibility = Visibility.Collapsed;
+            if (UpdateCheckStatusText != null)
+                UpdateCheckStatusText.Text = StudioStrings.L("أُوقف التحقق التلقائي من التحديثات — يمكنك التحقق يدوياً في أي وقت.", "Automatic checks disabled. Check manually anytime.");
+        }
+        else
+        {
+            if (UpdateCheckStatusText != null)
+                UpdateCheckStatusText.Text = StudioStrings.L("فُعّل التحقق الهادئ من التحديثات عند التشغيل.", "Quiet startup checks enabled.");
+            if (latestUpdateResult?.IsUpdateAvailable == true && UpdateAvailableBadge != null)
+                UpdateAvailableBadge.Visibility = Visibility.Visible;
+        }
+    }
+
+    private async void CheckUpdatesNowClick(object sender, RoutedEventArgs e)
+    {
+        await CheckForUpdatesCoreAsync(manual: true, recoveryLifetime.Token);
+    }
+
+    private async Task CheckForUpdatesCoreAsync(bool manual, CancellationToken cancellation)
+    {
+        if (checkingUpdates) return;
+        checkingUpdates = true;
+        if (manual)
+        {
+            if (CheckUpdatesNowButton != null) CheckUpdatesNowButton.IsEnabled = false;
+            if (UpdateCheckStatusText != null) UpdateCheckStatusText.Text = StudioStrings.L("جارٍ التحقق من أحدث إصدار رسمي على GitHub…", "Checking the latest official GitHub release…");
+        }
+
+        try
+        {
+            var result = await AppUpdateChecker.CheckForUpdatesAsync(cancellation: cancellation);
+            if (!IsLoaded || cancellation.IsCancellationRequested) return;
+
+            latestUpdateResult = result;
+            PresentUpdateResult(result, manual);
+        }
+        finally
+        {
+            checkingUpdates = false;
+            if (manual && IsLoaded && CheckUpdatesNowButton != null)
+                CheckUpdatesNowButton.IsEnabled = true;
+        }
+    }
+
+    private void PresentUpdateResult(ReleaseCheckResult result, bool manual)
+    {
+        ApplySelfUpdateUi();
+        if (result.IsUpdateAvailable)
+        {
+            string tag = result.LatestVersion!.Value.ToTagString();
+            UpdateAtlasBadge(tag);
+            if (UpdateAvailableBadge != null)
+            {
+                UpdateAvailableBadge.ToolTip = (StudioStrings.English ? $"Official update {tag} available · open release" : $"يتوفر إصدار رسمي أحدث ({tag}) — اضغط لفتح إعدادات التحديث (تحديث تلقائي موثّق أو صفحة GitHub)");
+                UpdateAvailableBadge.Visibility = Visibility.Visible;
+            }
+            if (UpdateCheckStatusText != null)
+                UpdateCheckStatusText.Text = (StudioStrings.English ? $"Official update {tag} available (current {result.CurrentVersion.ToTagString()})." : $"يتوفر إصدار رسمي أحدث: {tag} (الإصدار الحالي: {result.CurrentVersion.ToTagString()}).");
+            if (OpenUpdateReleaseButton != null)
+                OpenUpdateReleaseButton.Visibility = Visibility.Visible;
+            if (manual)
+                Notify((StudioStrings.English ? $"Locara update available ({tag})." : $"يتوفر إصدار رسمي أحدث من Locara ({tag})."));
+        }
+        else if (result.Status == ReleaseCheckStatus.UpToDate)
+        {
+            if (UpdateAvailableBadge != null) UpdateAvailableBadge.Visibility = Visibility.Collapsed;
+            if (OpenUpdateReleaseButton != null) OpenUpdateReleaseButton.Visibility = Visibility.Collapsed;
+            if (UpdateCheckStatusText != null)
+                UpdateCheckStatusText.Text = (StudioStrings.English ? $"You have the latest official version ({result.CurrentVersion.ToTagString()})." : $"أنت تستخدم أحدث إصدار رسمي ({result.CurrentVersion.ToTagString()}).");
+            if (manual)
+                Notify((StudioStrings.English ? $"Locara is up to date ({result.CurrentVersion.ToTagString()})." : $"Locara محدّث إلى أحدث إصدار ({result.CurrentVersion.ToTagString()})."));
+        }
+        else if (manual)
+        {
+            if (UpdateCheckStatusText != null)
+                UpdateCheckStatusText.Text = StudioStrings.L("تعذّر الوصول إلى GitHub Releases حالياً — تحقق من الاتصال أو حاول لاحقاً.", "GitHub Releases is currently unavailable. Try again later.");
+            Notify(StudioStrings.L("تعذّر التحقق من التحديثات حالياً.", "Cannot check for updates right now."), NoticeKind.Error);
+        }
+    }
+
+    private void OpenAvailableUpdateClick(object sender, RoutedEventArgs e)
+    {
+        Uri? url = latestUpdateResult?.ReleaseUrl;
+        if (!AppUpdateChecker.IsTrustedReleaseUrl(url))
+            url = AppUpdateChecker.OfficialReleasesPageUri;
+        try
+        {
+            Process.Start(new ProcessStartInfo(url!.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (Exception error)
+        {
+            Notify(StudioStrings.Error(error), NoticeKind.Error);
+        }
+    }
 
     private void UpdateBadgeClick(object sender, RoutedEventArgs e)
     {

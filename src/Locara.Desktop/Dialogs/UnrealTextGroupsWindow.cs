@@ -7,42 +7,6 @@ using static Locara.Desktop.StudioStrings;
 
 namespace Locara.Desktop;
 
-public partial class MainWindow
-{
-    private async void OpenUnrealTextGroups(object sender, RoutedEventArgs e)
-    {
-        if (projectPath is not { } path || openingProject || work != null || editorRunLocked) return;
-        bool fromEditor = sender == EditorUnrealGroups;
-        if (fromEditor && !Rows.IsEnabled) return;
-        var ids = fromEditor
-            ? Rows.SelectedItems.OfType<Unit>().Select(row => row.Id).ToHashSet(StringComparer.Ordinal)
-            : new HashSet<string>(StringComparer.Ordinal);
-
-        await Run(async token =>
-        {
-            var catalog = await Task.Run(() =>
-            {
-                using var project = new ProjectStore(path);
-                return UnrealDisplayCatalog.Read(project, token);
-            }, token);
-            token.ThrowIfCancellationRequested();
-            if (!IsLoaded || projectPath != path || openingProject) return;
-            var dialog = new UnrealTextGroupsWindow(catalog, ids) { Owner = this };
-            if (dialog.ShowDialog() != true || projectPath != path) return;
-            token.ThrowIfCancellationRequested();
-            var selected = dialog.SelectedIds;
-            var mode = dialog.Treatment;
-            await Task.Run(() =>
-            {
-                using var project = new ProjectStore(path);
-                catalog.Apply(project, selected, mode);
-            }, token);
-            Notify(L($"حُفظ إعداد العرض لـ {selected.Length:N0} نص. أعد البناء أو حدّث التثبيت لتطبيقه.",
-                $"Display settings saved for {selected.Length:N0} lines. Rebuild or update the installation to apply them."), NoticeKind.Success);
-        });
-    }
-}
-
 internal sealed class UnrealTextGroupsWindow : Window
 {
     private sealed record GroupOption(UnrealTextGroup Group, string Label);

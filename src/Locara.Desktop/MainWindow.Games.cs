@@ -109,15 +109,8 @@ public partial class MainWindow
         });
     }
 
-    private static string DescribeCapability(SourceCapability capability)
-    {
-        string engine = capability.Engine == "generic" ? StudioStrings.L("ملفات عامة", "General files") : capability.Engine;
-        if (capability.Version.Length > 0) engine += " " + capability.Version;
-        return (StudioStrings.English ? $"{engine}\nReading · {(capability.CanRead ? StudioStrings.L("متاحة", "Available") : StudioStrings.L("تحتاج مصدراً قابلاً للقراءة", "Needs a readable source"))}" : $"{engine}\nالقراءة — {(capability.CanRead ? StudioStrings.L("متاحة", "Available") : StudioStrings.L("تحتاج مصدراً قابلاً للقراءة", "Needs a readable source"))}")
-            + (StudioStrings.English ? $"\nRebuild · {(capability.CanBuild ? StudioStrings.L("متاحة للنصوص الممسوحة", "Available for scanned lines") : StudioStrings.L("تحتاج فحصاً بنصوص قابلة للتصدير", "Scan exportable lines first"))}" : $"\nإعادة البناء — {(capability.CanBuild ? StudioStrings.L("متاحة للنصوص الممسوحة", "Available for scanned lines") : StudioStrings.L("تحتاج فحصاً بنصوص قابلة للتصدير", "Scan exportable lines first"))}")
-            + (StudioStrings.English ? $"\nTrial from Locara · {(capability.Launch != GameLaunch.None ? StudioStrings.L("متاحة", "Available") : StudioStrings.L("راجع طريقة الإرجاع أدناه", "See restore instructions below"))}\n{StudioStrings.Diagnostic(capability.Deployment)}" : $"\nالتجربة من Locara — {(capability.Launch != GameLaunch.None ? StudioStrings.L("متاحة", "Available") : StudioStrings.L("راجع طريقة الإرجاع أدناه", "See restore instructions below"))}\n{StudioStrings.Diagnostic(capability.Deployment)}")
-            + (capability.Arabic.Length == 0 ? "" : "\n" + StudioStrings.Diagnostic(capability.Arabic));
-    }
+    private static string DescribeCapability(SourceCapability capability) =>
+        StudioCardFormatting.FormatCapabilitySummary(capability, StudioStrings.English);
 
     private async void GenerateRenpy(object sender, RoutedEventArgs e) => await GenerateRenpyCore();
 

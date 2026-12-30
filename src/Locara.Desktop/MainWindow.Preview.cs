@@ -25,7 +25,7 @@ public partial class MainWindow
         if (string.IsNullOrWhiteSpace(text))
         {
             InspectorLivePreviewText.Text = "";
-            InspectorLivePreviewSummary.Text = English ? "Type Arabic text to preview it in game." : StudioStrings.L("اكتب الترجمة العربية لرؤية شكلها داخل صندوق اللعبة.", "Enter Arabic text to preview it in the game text box.");
+            InspectorLivePreviewSummary.Text = L("اكتب الترجمة العربية لرؤية شكلها داخل صندوق اللعبة.", "Type Arabic text to preview it in game.");
             InspectorLivePreviewSummary.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
             return;
         }

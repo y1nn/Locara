@@ -9,12 +9,11 @@ public partial class MainWindow
     private bool updatingTargetLanguageSlot;
     private IReadOnlyList<TargetLanguageSlot> currentTargetLanguageSlots = [TargetLanguageSlot.DefaultOriginal];
 
-    private static string InstalledLanguageName(string? locale) => locale == null
-        ? L("غير مسجّلة (تثبيت سابق)", "Unknown (older installation)")
-        : PlayerLanguageWindow.NameFor(locale);
+    private static string InstalledLanguageName(string? locale) =>
+        StudioCardFormatting.FormatInstalledLanguageName(locale, English);
 
     private static bool IsInstallLanguageChange(string? installedLocale, string selectedLocale) =>
-        !string.Equals(installedLocale, selectedLocale, StringComparison.OrdinalIgnoreCase);
+        StudioCardFormatting.IsInstallLanguageChange(installedLocale, selectedLocale);
 
     private void ResetTargetLanguageSlotUi()
     {
@@ -65,24 +64,8 @@ public partial class MainWindow
     private void UpdateTargetLanguageSlotHint(TargetLanguageSlot? slot)
     {
         if (TargetLanguageSlotHint == null) return;
-        if (slot == null || slot.IsDefault)
-        {
-            TargetLanguageSlotHint.Text =
-                L("يحلّ التعريب محل اللغة الأصلية، ويحفظ Locara ملفاتها للاستعادة.", "Arabic replaces the original language. Locara backs up its files for restoration.");
-            if (currentTargetLanguageSlots.Count == 1)
-                TargetLanguageSlotHint.Text += L("\nلم يجد Locara ملفات لغة أخرى مطابقة في المصدر المفحوص.",
-                    "\nLocara found no matching files for other languages in the scanned source.");
-        }
-        else
-        {
-            string hint = L($"اختر «{slot.DisplayLabel}» داخل اللعبة لعرض التعريب بعد التثبيت.",
-                $"After installation, select {slot.DisplayLabel} in the game to display Arabic.");
-            if (slot.TotalActiveResourceCount > 0 && slot.MatchedResourceCount < slot.TotalActiveResourceCount)
-            {
-                hint += (StudioStrings.English ? $"\nCovers {slot.MatchedResourceCount:N0} of {slot.TotalActiveResourceCount:N0} active files. Shared files without a matching language path will be excluded to protect originals." : $"\nيغطي {slot.MatchedResourceCount:N0} من {slot.TotalActiveResourceCount:N0} ملفات نشطة — الملفات المشتركة بدون مسار لغة مقابل ستُستثنى تلقائياً لحماية الأصل.");
-            }
-            TargetLanguageSlotHint.Text = hint;
-        }
+        TargetLanguageSlotHint.Text = StudioCardFormatting.FormatTargetLanguageSlotHint(
+            slot, currentTargetLanguageSlots.Count, English);
     }
 
     private void SelectTargetLanguageSlot(object sender, SelectionChangedEventArgs e)

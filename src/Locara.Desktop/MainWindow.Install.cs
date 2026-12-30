@@ -7,11 +7,6 @@ namespace Locara.Desktop;
 
 public partial class MainWindow
 {
-    private bool updatingGettextTarget;
-    private bool updatingRtlPluginOption;
-    private bool updatingGameMakerShape;
-    private bool updatingUnrealDisplay;
-    private int unrealDisplayRevision;
     private IReadOnlyList<string> orphanedLocaraPatches = [];
     private int directInstallRefreshRequest;
 
@@ -107,15 +102,7 @@ public partial class MainWindow
         PopulateTargetLanguageSlotSelector(languageSlots, savedLanguageSlot);
         PopulateGettextPoTargetSelector(hasActivePot, siblingPos, savedPoTarget);
         if (NavPackages != null)
-        {
-            NavPackages.Tag = inspection.Health switch
-            {
-                InPlaceInstallHealth.RecoveryRequired or InPlaceInstallHealth.DifferentDestination => StudioStrings.L("استعادة !", "Restore !"),
-                InPlaceInstallHealth.ModifiedExternally => StudioStrings.L("تحديث !", "Update !"),
-                InPlaceInstallHealth.Installed => StudioStrings.L("مثبّت ✓", "Installed ✓"),
-                _ => ""
-            };
-        }
+            NavPackages.Tag = StudioCardFormatting.FormatDirectInstallNavTag(inspection.Health, StudioStrings.English);
         bool needsRecovery = inspection.Health is InPlaceInstallHealth.RecoveryRequired or InPlaceInstallHealth.DifferentDestination;
         if (needsRecovery)
         {
@@ -168,10 +155,7 @@ public partial class MainWindow
                 DirectInstallStatusBorder.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
                 DirectInstallStatusTitle.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
                 DirectInstallStatusTitle.Text = L("الحالة: اللعبة على ملفاتها الأصلية", "Original game files in place");
-                string engineLabel = string.IsNullOrWhiteSpace(engine) ? "" : L($" · المحرك: {engine}", $" · Engine {engine}");
-                DirectInstallStatusDetail.Text = string.IsNullOrWhiteSpace(destination)
-                    ? L("اختر مجلد اللعبة المصدر أولاً ليتم التعرّف على مسار التثبيت تلقائياً.", "Choose the source game folder to detect the destination.")
-                    : L($"المسار المكتشف تلقائياً: {destination}{engineLabel}", $"Detected folder · {destination}{engineLabel}");
+                DirectInstallStatusDetail.Text = StudioCardFormatting.FormatDirectInstallOriginalDetail(destination, engine, English);
                 DirectInstallButton.Content = L("ثبّت التعريب في اللعبة", "Install translation");
                 DirectRestoreButton.Visibility = Visibility.Collapsed;
                 if (RemoveOldPatchesButton != null) RemoveOldPatchesButton.Visibility = Visibility.Collapsed;
@@ -216,255 +200,6 @@ public partial class MainWindow
             DirectRestoreButton.Visibility = Visibility.Visible;
             if (RemoveOldPatchesButton != null) RemoveOldPatchesButton.Visibility = Visibility.Collapsed;
             AcceptGameUpdateButton.Visibility = Visibility.Collapsed;
-        }
-    }
-
-    private void ApplyGameMakerSettingsUi(string engine, bool shapeArabic)
-    {
-        if (GameMakerSettingsBorder == null || GameMakerShapeArabicToggle == null) return;
-        bool isGameMaker = engine.Equals("gamemaker", StringComparison.OrdinalIgnoreCase);
-        GameMakerSettingsBorder.Visibility = isGameMaker ? Visibility.Visible : Visibility.Collapsed;
-        updatingGameMakerShape = true;
-        try { GameMakerShapeArabicToggle.IsChecked = shapeArabic; }
-        finally { updatingGameMakerShape = false; }
-    }
-
-    private void SelectGameMakerShapeArabic(object sender, RoutedEventArgs e)
-    {
-        if (updatingGameMakerShape || projectPath == null) return;
-        bool shape = GameMakerShapeArabicToggle.IsChecked == true;
-        try
-        {
-            using var project = new ProjectStore(projectPath);
-            new ProjectSettings(project).GameMakerShapeArabic = shape;
-            Notify(shape
-                ? StudioStrings.L("سيُشكَّل النص العربي مسبقاً عند بناء data.win — فعّله فقط إذا كان خط اللعبة لا يدعم الربط.", "Pre-shape Arabic when building data files (visual RTL).")
-                : StudioStrings.L("سيُحفظ النص العربي منطقياً (UTF-8) في data.win — الوضع الافتراضي الموصى به.", "Save logical Arabic (UTF-8) in data files."));
-        }
-        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
-    }
-
-    private void ApplyUnrealSettingsUi(string engine, UnrealArabicDisplayOptions options)
-    {
-        if (UnrealSettingsBorder == null || UnrealArabicModeSelector == null || UnrealAnchorUiLeftToggle == null || UnrealAutoDetectToggle == null)
-            return;
-        bool isUnreal = engine.Equals("unreal", StringComparison.OrdinalIgnoreCase);
-        UnrealSettingsBorder.Visibility = isUnreal ? Visibility.Visible : Visibility.Collapsed;
-        updatingUnrealDisplay = true;
-        try
-        {
-            UnrealArabicModeSelector.SelectedItem = UnrealArabicModeSelector.Items.OfType<ComboBoxItem>()
-                .FirstOrDefault(i => string.Equals(i.Tag?.ToString(), options.Mode, StringComparison.OrdinalIgnoreCase))
-                ?? UnrealArabicModeSelector.Items.OfType<ComboBoxItem>().FirstOrDefault();
-            UnrealAnchorUiLeftToggle.IsChecked = options.AnchorUiLeft;
-            UnrealAutoDetectToggle.IsChecked = options.AutoDetect;
-            UnrealAutoDetectToggle.IsEnabled = isUnreal && options.Mode == UnrealArabicDisplayOptions.ModeSubtitles;
-        }
-        finally { updatingUnrealDisplay = false; }
-    }
-
-    private void SelectUnrealArabicSettings(object sender, RoutedEventArgs e)
-    {
-        if (updatingUnrealDisplay || projectPath == null || UnrealArabicModeSelector == null
-            || UnrealAnchorUiLeftToggle == null || UnrealAutoDetectToggle == null)
-            return;
-        string mode = (UnrealArabicModeSelector.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? UnrealArabicDisplayOptions.ModeLogical;
-        var opts = UnrealArabicDisplayOptions.Parse(mode, UnrealAnchorUiLeftToggle.IsChecked == true)
-            with { AutoDetect = UnrealAutoDetectToggle.IsChecked == true };
-        UnrealAutoDetectToggle.IsEnabled = opts.Mode == UnrealArabicDisplayOptions.ModeSubtitles;
-        try
-        {
-            using var project = new ProjectStore(projectPath);
-            new ProjectSettings(project).SaveUnrealDisplayOptions(opts);
-            unrealDisplayRevision++;
-            Notify(StudioStrings.L(
-                "تم حفظ إعدادات العرض العربي لمحرك Unreal — ستُطبّق عند بناء الحزمة أو التثبيت.",
-                "Saved Unreal Engine Arabic display settings. They will apply on the next build or install."),
-                NoticeKind.Success);
-        }
-        catch (Exception error)
-        {
-            if (sender == UnrealAutoDetectToggle)
-            {
-                updatingUnrealDisplay = true;
-                try { UnrealAutoDetectToggle.IsChecked = !opts.AutoDetect; }
-                finally { updatingUnrealDisplay = false; }
-            }
-            Notify(StudioStrings.Error(error), NoticeKind.Error);
-        }
-    }
-
-    private void ApplyUnityRtlPluginUi(bool isUnity, string destination, UnityRtlPluginInspection? inspection, bool includeInPackage)
-    {
-        if (UnityClassicRtlPluginBorder == null) return;
-        if (!isUnity || inspection == null || inspection.Status == UnityRtlPluginStatus.NotUnity)
-        {
-            UnityClassicRtlPluginBorder.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        UnityClassicRtlPluginBorder.Visibility = Visibility.Visible;
-        updatingRtlPluginOption = true;
-        try
-        {
-            IncludeClassicRtlPluginToggle.IsChecked = includeInPackage;
-            IncludeClassicRtlPluginToggle.IsEnabled = inspection.Status != UnityRtlPluginStatus.UnsupportedIl2Cpp;
-        }
-        finally { updatingRtlPluginOption = false; }
-
-        var (summary, guidance) = inspection.Status switch
-        {
-            UnityRtlPluginStatus.UnsupportedIl2Cpp => ("IL2CPP · unsupported", "The classic wrapping plugin requires a Unity Mono game."),
-            UnityRtlPluginStatus.BepInExMissing => ("BepInEx 5 missing", "Install BepInEx 5 in the game folder to activate the plugin."),
-            UnityRtlPluginStatus.InstalledStandalone => ("Standalone plugin installed", "Remove the standalone plugin here to restore its original files."),
-            UnityRtlPluginStatus.InstalledWithPackage => ("Included in the translation", "Restore the installed translation to remove the bundled plugin."),
-            UnityRtlPluginStatus.ModifiedExternally => ("Plugin files changed", "Review external changes and the backup before reinstalling."),
-            UnityRtlPluginStatus.RecoveryRequired => ("Recovery required", "Check the installation receipt and restore originals before retrying."),
-            _ => ("Ready to install", "The plugin corrects line wrapping in classic Unity text controls.")
-        };
-        UnityRtlPluginStatusBadge.Text = English ? $"{inspection.Backend} · {summary}" : inspection.Summary;
-        string badgeKey = inspection.Status switch
-        {
-            UnityRtlPluginStatus.InstalledStandalone or UnityRtlPluginStatus.InstalledWithPackage or UnityRtlPluginStatus.ReadyToInstall => "SuccessFg",
-            UnityRtlPluginStatus.BepInExMissing or UnityRtlPluginStatus.ModifiedExternally or UnityRtlPluginStatus.RecoveryRequired => "WarningFg",
-            _ => "TextMuted"
-        };
-        UnityRtlPluginStatusBadge.SetResourceReference(TextBlock.ForegroundProperty, badgeKey);
-        UnityRtlPluginDetailText.Text = !English ? inspection.Guidance : guidance
-            + (inspection.HasBepInEx ? " BepInEx 5 detected." : "");
-
-        bool canInstall = !string.IsNullOrWhiteSpace(destination)
-            && inspection.Status is UnityRtlPluginStatus.ReadyToInstall or UnityRtlPluginStatus.BepInExMissing or UnityRtlPluginStatus.ModifiedExternally;
-        InstallUnityRtlPluginBtn.Visibility = canInstall ? Visibility.Visible : Visibility.Collapsed;
-        InstallUnityRtlPluginBtn.Content = inspection.Status == UnityRtlPluginStatus.ModifiedExternally
-            ? StudioStrings.L("إعادة تثبيت ملحق الالتفاف", "Reinstall wrapping plugin")
-            : StudioStrings.L("تثبيت ملحق الالتفاف الآن (مع نسخة احتياطية)", "Install reflow plugin with backup");
-
-        RemoveUnityRtlPluginBtn.Visibility = inspection.Status is UnityRtlPluginStatus.InstalledStandalone or UnityRtlPluginStatus.ModifiedExternally
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-    }
-
-    private void SelectClassicRtlPluginOption(object sender, RoutedEventArgs e)
-    {
-        if (updatingRtlPluginOption || projectPath == null) return;
-        bool include = IncludeClassicRtlPluginToggle.IsChecked == true;
-        try
-        {
-            using var project = new ProjectStore(projectPath);
-            new ProjectSettings(project).IncludeClassicUnityRtlPlugin = include;
-            Notify(include
-                ? StudioStrings.L("سيُرفق ملحق إصلاح التفاف الأسطر (Locara.UnityRtlFix) تلقائياً عند بناء أو تثبيت حزمة التعريب.", "Include the Locara line wrapping plugin with builds.")
-                : StudioStrings.L("أُلغي الإرفاق التلقائي لملحق الالتفاف مع حزم البناء.", "Automatic inclusion of the wrapping plugin is off."), NoticeKind.Cancelled);
-        }
-        catch (Exception error) { Notify(StudioStrings.Error(error), NoticeKind.Error); }
-    }
-
-    private async void InstallUnityRtlPluginClick(object sender, RoutedEventArgs e)
-    {
-        if (projectPath is not { } path || work != null || !SaveEdits()) return;
-        if (MessageBox.Show(this, L("تثبيت ملحق الالتفاف في مجلد اللعبة مع نسخة احتياطية؟", "Install the line wrap plugin in the game folder with a backup?") + "\n" + SourcePath.Text,
-            "Locara", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
-        await Run(async ct =>
-        {
-            var (installed, inspection) = await Task.Run(() =>
-            {
-                using var project = new ProjectStore(path);
-                var res = UnityClassicRtlPlugin.InstallStandalone(project, ct);
-                return (res, UnityClassicRtlPlugin.Inspect(project, ct));
-            }, ct);
-            SetBuildDetails(() => (StudioStrings.English ? $"Installed wrapping plugin ({installed.Files} files) with SHA-256 backup\n" : $"ثُبّت ملحق إصلاح الالتفاف ({installed.Files} ملفات) مع نسخة احتياطية SHA-256:\n") +
-                $"• {UnityClassicRtlPlugin.PluginRelativePath}\n• {UnityClassicRtlPlugin.ConfigRelativePath}");
-            Notify(inspection.HasBepInEx
-                ? StudioStrings.L("✓ ثُبّت ملحق إصلاح الالتفاف بنجاح (BepInEx 5 مكتشف وجاهز).", "Wrapping plugin installed. BepInEx 5 detected and ready.")
-                : StudioStrings.L("ثُبّتت ملفات الملحق داخل BepInEx/plugins — تذكّر فك ضغط BepInEx 5 في مجلد اللعبة لتفعيله.", "Plugin files installed in BepInEx/plugins. Extract BepInEx 5 into the game folder to activate."));
-            RefreshDirectInstallStatus();
-        });
-    }
-
-    private async void RemoveUnityRtlPluginClick(object sender, RoutedEventArgs e)
-    {
-        if (projectPath is not { } path || work != null || !SaveEdits()) return;
-        if (MessageBox.Show(this, L("إزالة الملحق واستعادة الملفات الأصلية؟", "Remove the plugin and restore the original files?") + "\n" + SourcePath.Text,
-            "Locara", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
-        await Run(async ct =>
-        {
-            int restored = await Task.Run(() =>
-            {
-                using var project = new ProjectStore(path);
-                return UnityClassicRtlPlugin.UninstallStandalone(project, ct);
-            }, ct);
-            SetBuildDetails(() => (StudioStrings.English ? $"Removed plugin and restored {restored} original files." : $"أُزيل ملحق إصلاح الالتفاف واستُعيدت الحالة الأصلية ({restored} ملفات)."));
-            Notify(StudioStrings.L("أُزيل ملحق إصلاح الالتفاف واستُعيدت الملفات الأصلية.", "Removed wrapping plugin and restored original files."), NoticeKind.Success);
-            RefreshDirectInstallStatus();
-        });
-    }
-
-    private void PopulateGettextPoTargetSelector(bool hasActivePot, List<string> siblingPos, string savedTarget)
-    {
-        if (GettextPoTargetBorder == null || GettextPoTargetSelector == null) return;
-        if (!hasActivePot)
-        {
-            GettextPoTargetBorder.Visibility = Visibility.Collapsed;
-            return;
-        }
-        GettextPoTargetBorder.Visibility = Visibility.Visible;
-        updatingGettextTarget = true;
-        try
-        {
-            GettextPoTargetSelector.Items.Clear();
-            foreach (string poPath in siblingPos)
-            {
-                string fileName = System.IO.Path.GetFileName(poPath);
-                GettextPoTargetSelector.Items.Add(new System.Windows.Controls.ComboBoxItem
-                {
-                    Tag = poPath,
-                    Content = (StudioStrings.English ? $"Replace an installed language file (recommended) · {fileName}" : $"استبدال ملف لغة مثبّت داخل اللعبة (موصى به): {fileName}")
-                });
-            }
-            GettextPoTargetSelector.Items.Add(new System.Windows.Controls.ComboBoxItem
-            {
-                Tag = "export-ar",
-                Content = StudioStrings.L("تعديل القالب (.pot) + تصدير ملف عربي مستقل (*_ar.po)", "Edit template (.pot) and export a separate Arabic file (*_ar.po)")
-            });
-            GettextPoTargetSelector.Items.Add(new System.Windows.Controls.ComboBoxItem
-            {
-                Tag = "pot-only",
-                Content = StudioStrings.L("تعديل ملف القالب (.pot) فقط", "Edit template (.pot) only")
-            });
-
-            string effective = string.IsNullOrWhiteSpace(savedTarget) ? "export-ar" : savedTarget;
-            System.Windows.Controls.ComboBoxItem? match = null;
-            foreach (var obj in GettextPoTargetSelector.Items)
-            {
-                if (obj is System.Windows.Controls.ComboBoxItem item
-                    && string.Equals(item.Tag as string, effective, StringComparison.OrdinalIgnoreCase))
-                {
-                    match = item;
-                    break;
-                }
-            }
-            GettextPoTargetSelector.SelectedItem = match ?? GettextPoTargetSelector.Items[0];
-        }
-        finally { updatingGettextTarget = false; }
-    }
-
-    private void SelectGettextPoTarget(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
-    {
-        if (updatingGettextTarget || projectPath == null) return;
-        if (GettextPoTargetSelector.SelectedItem is not System.Windows.Controls.ComboBoxItem item) return;
-        string target = (item.Tag as string) ?? "";
-        try
-        {
-            using var project = new ProjectStore(projectPath);
-            new ProjectSettings(project).GettextPoTarget = target;
-            Notify(target is "export-ar" or "pot-only"
-                ? StudioStrings.L("تم حفظ خيار تصدير Gettext للمشروع.", "Saved Gettext export settings.")
-                : (StudioStrings.English ? $"Trials and builds will apply the translation to {System.IO.Path.GetFileName(target)}." : $"سيُطبّق التعريب على «{System.IO.Path.GetFileName(target)}» عند التجربة والتثبيت (مع نسخة احتياطية كاملة)."));
-        }
-        catch (Exception error)
-        {
-            Notify(StudioStrings.Error(error), NoticeKind.Error);
         }
     }
 
@@ -587,7 +322,7 @@ public partial class MainWindow
         if (precheck.Running != null)
         {
             MessageBox.Show(this,
-                English ? $"Close the game before installing ({precheck.Running})." : (StudioStrings.English ? $"Game running ({precheck.Running}).\nClose the game and retry installation." : $"اللعبة قيد التشغيل حالياً ({precheck.Running}).\nأغلق اللعبة أولاً ثم أعد الضغط على زر التثبيت."),
+                L($"اللعبة قيد التشغيل حالياً ({precheck.Running}).\nأغلق اللعبة أولاً ثم أعد الضغط على زر التثبيت.", $"Close the game before installing ({precheck.Running})."),
                 L("أغلق اللعبة أولاً", "Close the game first"), MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -600,8 +335,7 @@ public partial class MainWindow
         if (precheck.Existing.Health == InPlaceInstallHealth.ModifiedExternally)
         {
             MessageBox.Show(this,
-                English ? "Review the external update and rescan before installing." : StudioStrings.L("تغيّرت ملفات اللعبة خارجياً بعد التثبيت السابق (مثل تحديث من Steam).\n", "Game files changed outside Locara since installation, possibly due to a Steam update.\n") +
-                StudioStrings.L("اضغط «اعتماد تحديث اللعبة الجديد» ثم أعد فحص الملفات أولاً.", "Accept the game update and rescan first."),
+                L("تغيّرت ملفات اللعبة خارجياً بعد التثبيت السابق (مثل تحديث من Steam).\nاضغط «اعتماد تحديث اللعبة الجديد» ثم أعد فحص الملفات أولاً.", "Review the external update and rescan before installing."),
                 L("تحديث خارجي للعبة", "External game update"), MessageBoxButton.OK, MessageBoxImage.Warning);
             RefreshDirectInstallStatus();
             return;
@@ -614,9 +348,6 @@ public partial class MainWindow
         string heading = changeLanguage
             ? L("تأكيد تغيير لغة التعريب المثبّت", "Confirm installed language change")
             : isUpdate ? L("تأكيد تحديث التثبيت الدائم", "Confirm update") : L("تأكيد التثبيت النهائي داخل اللعبة", "Confirm installation");
-        string actionDesc = isUpdate
-            ? StudioStrings.L("سيستعيد Locara الملفات الأصلية تلقائياً ثم يعيد بناء الحزمة بأحدث ترجماتك وخطك المختار ويثبّتها مباشرة في اللعبة.", "Locara will restore the originals, rebuild with your latest translations and selected font, then install directly into the game.")
-            : StudioStrings.L("سيبني Locara الحزمة النهائية ويحفظ نسخة احتياطية مؤكدة من الملفات الأصلية داخل المشروع قبل تثبيت الترجمة مباشرة في اللعبة.", "Locara will build the final package and verify a backup of the originals in the project before installing directly into the game.");
         string unityLine = precheck.Engine.Equals("unity", StringComparison.OrdinalIgnoreCase)
             ? (StudioStrings.English ? $"\n• Unity TMP wrapping ({precheck.UnityDisplay.WrapMode}) · font size ({precheck.UnityDisplay.ScaleLabel})" : $"\n• إعدادات Unity TMP: التفاف الأسطر ({precheck.UnityDisplay.WrapLabel}) · حجم الخط ({precheck.UnityDisplay.ScaleLabel})")
             : "";
@@ -633,17 +364,24 @@ public partial class MainWindow
                 ? $"\n• {precheck.OrphanedPatches.Count} previous Locara patch file(s) will be permanently replaced or removed. Back them up first."
                 : $"\n• سيُستبدل أو يُحذف نهائيًا {precheck.OrphanedPatches.Count} من ملفات التعريب السابقة. احتفظ بنسخة منها أولًا.")
             : "";
-        string confirmText =
-            $"{actionDesc}\n\n" +
-            (StudioStrings.English ? $"• Detected game path\n{precheck.Destination}\n" : $"• مسار اللعبة التلقائي:\n{precheck.Destination}\n") +
-            (StudioStrings.English ? $"• Selected font if supported by the engine · {precheck.FontName}{unityLine}{targetSlotLine}{orphanLine}\n\n" : $"• الخط المختار (عند دعم المحرك): {precheck.FontName}{unityLine}{targetSlotLine}{orphanLine}\n\n") +
-            StudioStrings.L("يمكنك في أي وقت استعادة اللعبة الأصلية بضغطة واحدة من زر «إزالة التعريب واستعادة الأصل».", "Use Remove translation and restore originals to undo installation.");
+        string confirmText;
         if (English)
         {
             string operation = isUpdate ? "Restore originals, rebuild and install the new translation."
                 : "Back up and verify originals in this project, then install the translation.";
             confirmText = $"{operation}\n\n{precheck.Destination}{targetSlotLine}\nFont (where supported) · {precheck.FontName}{unityLine}{orphanLine}"
                 + "\nKeep this project to restore the originals.";
+        }
+        else
+        {
+            string actionDesc = isUpdate
+                ? "سيستعيد Locara الملفات الأصلية تلقائياً ثم يعيد بناء الحزمة بأحدث ترجماتك وخطك المختار ويثبّتها مباشرة في اللعبة."
+                : "سيبني Locara الحزمة النهائية ويحفظ نسخة احتياطية مؤكدة من الملفات الأصلية داخل المشروع قبل تثبيت الترجمة مباشرة في اللعبة.";
+            confirmText =
+                $"{actionDesc}\n\n" +
+                $"• مسار اللعبة التلقائي:\n{precheck.Destination}\n" +
+                $"• الخط المختار (عند دعم المحرك): {precheck.FontName}{unityLine}{targetSlotLine}{orphanLine}\n\n" +
+                "يمكنك في أي وقت استعادة اللعبة الأصلية بضغطة واحدة من زر «إزالة التعريب واستعادة الأصل».";
         }
         confirmText += BuildQaConfirmSection(precheck.Qa);
 
@@ -722,8 +460,8 @@ public partial class MainWindow
             return;
         }
         if (MessageBox.Show(this,
-                English ? $"{StudioStrings.Diagnostic(inspection.Diagnostic)}\nRestore originals only in this destination?\n{destination}" :
-                (StudioStrings.English ? $"{StudioStrings.Diagnostic(inspection.Diagnostic)}\nRestore originals only in this destination?\n{destination}" : $"{StudioStrings.Diagnostic(inspection.Diagnostic)}\nسيستعيد Locara الملفات الأصلية في هذه الوجهة فقط:\n{destination}\nهل تريد المتابعة؟"),
+                L($"{StudioStrings.Diagnostic(inspection.Diagnostic)}\nسيستعيد Locara الملفات الأصلية في هذه الوجهة فقط:\n{destination}\nهل تريد المتابعة؟",
+                    $"{StudioStrings.Diagnostic(inspection.Diagnostic)}\nRestore originals only in this destination?\n{destination}"),
                 L("استعادة ملفات اللعبة الأصلية", "Restore original game files"), MessageBoxButton.OKCancel,
                 MessageBoxImage.Question, MessageBoxResult.Cancel) != MessageBoxResult.OK)
         {
@@ -752,11 +490,8 @@ public partial class MainWindow
     {
         if (projectPath is not { } path || work != null || AcceptGameUpdateButton.Tag is not string destination) return;
         if (MessageBox.Show(this,
-                English ? $"Destination\n{destination}\n\nKeep external changes, restore files that still match the translation and remove unchanged additions. The receipt and originals will be archived in project backups. Continue?" :
-                (StudioStrings.English ? $"Installation destination\n{destination}\n\n" : $"وجهة التثبيت:\n{destination}\n\n") +
-                StudioStrings.L("ستبقى الملفات المعدّلة خارجياً كما هي. سيستعيد Locara أصول الملفات التي ما زالت مطابقة للتعريب، ", "Externally modified files will stay untouched. Locara restores files that still match the translation ") +
-                StudioStrings.L("ويزيل الملفات التي أضافها التعريب إذا لم تتغيّر.\n", "and removes unchanged files added by the translation.\n") +
-                StudioStrings.L("سيُحفظ الإيصال وجميع النسخ الأصلية داخل مجلد backups في المشروع. هل تريد المتابعة؟", "The receipt and originals will be archived under backups in the project. Continue?"),
+                L($"وجهة التثبيت:\n{destination}\n\nستبقى الملفات المعدّلة خارجياً كما هي. سيستعيد Locara أصول الملفات التي ما زالت مطابقة للتعريب، ويزيل الملفات التي أضافها التعريب إذا لم تتغيّر.\nسيُحفظ الإيصال وجميع النسخ الأصلية داخل مجلد backups في المشروع. هل تريد المتابعة؟",
+                    $"Destination\n{destination}\n\nKeep external changes, restore files that still match the translation and remove unchanged additions. The receipt and originals will be archived in project backups. Continue?"),
                 L("اعتماد تحديث اللعبة الجديد", "Accept external update"), MessageBoxButton.OKCancel,
                 MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK)
         {

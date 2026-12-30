@@ -7,17 +7,34 @@ namespace Locara.Checks;
 
 public sealed class StudioRemediationTests
 {
-    private static string Source(string file)
+    private static string DesktopDir()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root != null && !File.Exists(Path.Combine(root.FullName, "Locara.slnx"))) root = root.Parent;
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", "Locara.Desktop", file));
+        return Path.Combine(root!.FullName, "src", "Locara.Desktop");
+    }
+
+    private static string Source(string file) =>
+        File.ReadAllText(Path.Combine(DesktopDir(), file));
+
+    private static IEnumerable<string> MainAndViewXamlFiles()
+    {
+        string desktop = DesktopDir();
+        yield return Path.Combine(desktop, "MainWindow.xaml");
+        string viewsDir = Path.Combine(desktop, "Views");
+        if (Directory.Exists(viewsDir))
+        {
+            foreach (string file in Directory.GetFiles(viewsDir, "*.xaml", SearchOption.TopDirectoryOnly)
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+                yield return file;
+        }
     }
 
     [Fact]
     public void H1_StatusIsExplicitAndClearedOnNavigation()
     {
-        Assert.DoesNotContain("Status.Text ==", Source("MainWindow.xaml.cs"));
+        foreach (var file in new[] { "MainWindow.xaml.cs", "MainWindow.Project.cs", "MainWindow.Editor.cs", "MainWindow.Build.cs" })
+            Assert.DoesNotContain("Status.Text ==", Source(file));
         Assert.Contains("ClearNotification()", Source("MainWindow.Overview.cs"));
         Assert.Contains("NoticeKind.Warning", Source("MainWindow.xaml.cs"));
     }
@@ -27,6 +44,22 @@ public sealed class StudioRemediationTests
     {
         foreach (var name in new[] { "ChatBridge", "ReviewExchange", "PatchImport", "SourcePicker", "ScoutPlan", "TeamSetup" })
             Assert.Contains("StudioStrings", Source(name + "Window.cs"));
+        foreach (var file in new[]
+        {
+            "ChatBridgeWindow.CopyPaste.cs",
+            "ChatBridgeWindow.AgentPack.cs",
+            "PatchImportWindow.Glossary.cs",
+            "PatchImportWindow.Patch.cs",
+            "Dialogs/ArabicInspectionWindow.cs",
+            "Dialogs/DialogueReviewWindow.cs",
+            "Dialogs/ScanCoverageWindow.cs",
+            "Dialogs/OutputVerificationWindow.cs",
+            "Dialogs/RoleModelsWindow.cs",
+            "Dialogs/WorldMemoryWindow.cs",
+            "Dialogs/LocalBenchmarkWindow.cs",
+            "Dialogs/UnrealTextGroupsWindow.cs"
+        })
+            Assert.Contains("StudioStrings", Source(file));
         Assert.DoesNotMatch("[ء-ي]", Source("ExtractionWindow.xaml"));
     }
 
@@ -34,7 +67,9 @@ public sealed class StudioRemediationTests
     public void H3_ArabicDataIsIndependentOfChromeDirection()
     {
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var nodes = XDocument.Parse(Source("MainWindow.xaml")).Descendants().ToList();
+        var nodes = MainAndViewXamlFiles()
+            .SelectMany(file => XDocument.Parse(File.ReadAllText(file)).Descendants())
+            .ToList();
         foreach (var node in nodes.Where(n => ((string?)n.Attribute(x + "Name"))?.StartsWith("FontPreview", StringComparison.Ordinal) == true
             || (string?)n.Attribute("Text") is "{Binding TargetPreview}" or "{Binding Value}" or "{Binding Target, UpdateSourceTrigger=PropertyChanged}"))
             Assert.Equal((string?)node.Attribute("Text") == "{Binding TargetPreview}" ? "{Binding TargetDirection}" : "RightToLeft", (string?)node.Attribute("FlowDirection"));
@@ -44,8 +79,8 @@ public sealed class StudioRemediationTests
     [Fact]
     public void H4_ValidateBeforeAnyWriteOrReplacement()
     {
-        var team = Source("MainWindow.Team.cs");
-        var start = team[team.IndexOf("private async Task StartUnifiedTranslationCore()", StringComparison.Ordinal)..];
+        var teamRuns = Source("MainWindow.TeamRuns.cs");
+        var start = teamRuns[teamRuns.IndexOf("private async Task StartUnifiedTranslationCore()", StringComparison.Ordinal)..];
         int check = start.IndexOf("TryPrepareTeam(", StringComparison.Ordinal);
         Assert.True(check > 0);
         foreach (string step in new[] { "SaveEdits()", "ConfirmReplacingSession()", "PrefillProject(", "projSettings.UseSharedMemoryPrefill =" })
@@ -55,7 +90,7 @@ public sealed class StudioRemediationTests
     [Fact]
     public void H5_SaveConnectionIsIndependentOfRunBudget()
     {
-        string code = Source("MainWindow.Translation.cs").Split("private void SaveProvider(")[1].Split("private ")[0];
+        string code = Source("MainWindow.Providers.cs").Split("private void SaveProvider(")[1].Split("private ")[0];
         Assert.Contains("ReadConnection(", code);
         Assert.DoesNotContain("ReadProvider(", code);
     }
@@ -63,7 +98,11 @@ public sealed class StudioRemediationTests
     [Theory]
     [InlineData("MainWindow.Games.cs")]
     [InlineData("MainWindow.Translation.cs")]
+    [InlineData("MainWindow.Providers.cs")]
+    [InlineData("MainWindow.Exchange.cs")]
     [InlineData("MainWindow.xaml.cs")]
+    [InlineData("MainWindow.Project.cs")]
+    [InlineData("MainWindow.Build.cs")]
     public void H6_DialogDeclinesAreDistinctFromTimeouts(string file)
     {
         Assert.DoesNotContain("throw new OperationCanceledException()", Source(file));
@@ -149,10 +188,11 @@ public sealed class StudioRemediationTests
     public void H2_AllDynamicLabelsResolveInBothLanguages()
     {
         var labels = StudioStrings.Labels.ToDictionary(label => label.Key);
-        foreach (var file in new[] { "MainWindow.xaml", "ExtractionWindow.xaml" })
+        var xamlFiles = MainAndViewXamlFiles().Append(Path.Combine(DesktopDir(), "ExtractionWindow.xaml"));
+        foreach (var file in xamlFiles)
         {
             foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
-                Source(file), @"\{DynamicResource (Ui\w+)\}"))
+                File.ReadAllText(file), @"\{DynamicResource (Ui\w+)\}"))
             {
                 var label = labels[match.Groups[1].Value];
                 Assert.False(string.IsNullOrWhiteSpace(label.Arabic));
@@ -214,6 +254,8 @@ public sealed class StudioRemediationTests
             Assert.Equal("Launching Demo via Steam", StudioStrings.Diagnostic("جارٍ تشغيل Demo عبر Steam"));
             Assert.Contains("Restored", StudioStrings.Diagnostic("استُعيدت ملفات Demo الأصلية بعد التجربة السابقة."));
             Assert.DoesNotContain("TrialRecoveryStatus.Text = message", Source("MainWindow.xaml.cs"));
+            Assert.DoesNotContain("TrialRecoveryStatus.Text = message", Source("MainWindow.Build.cs"));
+            Assert.Contains("TrialRecoveryStatus.Text = StudioStrings.Diagnostic(message);", Source("MainWindow.Build.cs"));
         }
         finally { StudioStrings.English = previous; }
     }
@@ -221,11 +263,12 @@ public sealed class StudioRemediationTests
     [Fact]
     public void H4_ResumeAndMemoryPreflightGuardActualRequests()
     {
-        var team = Source("MainWindow.Team.cs");
-        Assert.Contains("RequiresSavedReviewer", team);
-        Assert.Contains("(plan with { Settings = effective }).UseSupervisor", team);
-        Assert.Contains("ProjectStore.OpenReadOnly(path)", team);
-        Assert.Contains("OpenExistingReadOnly()", team);
+        var runs = Source("MainWindow.TeamRuns.cs");
+        var monitor = Source("MainWindow.TeamMonitor.cs");
+        Assert.Contains("RequiresSavedReviewer", runs);
+        Assert.Contains("(plan with { Settings = effective }).UseSupervisor", monitor);
+        Assert.Contains("ProjectStore.OpenReadOnly(path)", runs);
+        Assert.Contains("OpenExistingReadOnly()", runs);
     }
 
     [Fact]
@@ -364,7 +407,7 @@ public sealed class StudioRemediationTests
     [Fact]
     public void Wave1DiscoverabilityLinksExistInMainWindowAndGuidedWorkflow()
     {
-        string xaml = Source("MainWindow.xaml");
+        string xaml = string.Join(Environment.NewLine, MainAndViewXamlFiles().Select(File.ReadAllText));
         Assert.Contains("x:Name=\"RoutingRoleModelsButton\"", xaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"SetupRoleModelsButton\"", xaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"LoreWorldMemoryButton\"", xaml, StringComparison.Ordinal);

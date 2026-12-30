@@ -57,16 +57,11 @@ public partial class MainWindow
         }
     }
 
-    private static ArabicFontChoice DisplayFont(ArabicFontChoice font) => English ? font with
-    {
-        DisplayName = font.IsCustom ? Path.GetFileNameWithoutExtension(font.FilePath) ?? font.DisplayName
-            : font.DisplayName.Split(" — ")[0] + (font.Id == ArabicFontCatalog.DefaultFontId ? " (default)" : ""),
-        Category = font.IsCustom ? "Custom" : font.ResourceName != null ? "Built-in" : "Windows"
-    } : font;
+    private static ArabicFontChoice DisplayFont(ArabicFontChoice font) =>
+        StudioCardFormatting.FormatDisplayFont(font, English);
 
-    private static string FontStatus(FontCompatibility result) => !English ? result.Summary :
-        !result.IsValidFont ? "Invalid TrueType or OpenType font." :
-        (result.FullyCompatible ? "Compatible" : "Limited support") + $" · {result.PresentationFormsCount}/141 Arabic forms";
+    private static string FontStatus(FontCompatibility result) =>
+        StudioCardFormatting.FormatFontStatus(result, English);
 
     private void LoadDisplayFontSelector(string? savedFontId, string? savedUnityWrap = null, string? savedUnityScale = null, string? savedUnityShaping = null, string? savedUnityContrast = null)
     {

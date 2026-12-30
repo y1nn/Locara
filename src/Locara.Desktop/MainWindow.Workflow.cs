@@ -66,16 +66,16 @@ public partial class MainWindow
     private void UpdateCostDisclosure()
     {
         if (PreRunCostCard != null && ApiUrl != null && Model != null)
-            PreRunCostCard.Visibility = simpleMode && string.IsNullOrWhiteSpace(Model.Text)
-                ? Visibility.Collapsed : Visibility.Visible;
+            PreRunCostCard.Visibility = StudioCardFormatting.ShouldShowPreRunCostCard(simpleMode, Model.Text)
+                ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateScopeDisclosure()
     {
         if (CategoryControls == null || MethodControls == null || SpeedMode == null || CatGeneralCheck == null) return;
         // Never conceal a previously narrowed scope or a nonstandard strategy.
-        CategoryControls.Visibility = simpleMode && ReadSelectedContentCategories() == ContentCategory.All
-            ? Visibility.Collapsed : Visibility.Visible;
+        CategoryControls.Visibility = StudioCardFormatting.ShouldShowCategoryControls(simpleMode, ReadSelectedContentCategories())
+            ? Visibility.Visible : Visibility.Collapsed;
         MethodControls.Visibility = Visibility.Visible;
         SpeedMode.IsEnabled = TranslationMode.SelectedValue as string != "review-drafts";
     }
@@ -142,53 +142,28 @@ public partial class MainWindow
     private void DisplayAnalysis(WorkflowAnalysis info)
     {
         workflowAnalysis = info;
-        DetectionPanel.Visibility = info.Engine.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        string evidence = info.SpecificEngine ? L("محرك محتمل", "Likely engine") : L("كشف عام · تحقّق من المحرك", "Generic detection · verify engine");
-        string locales = info.Locales.Length == 0 ? L("اللغة غير محددة", "Language unknown") : string.Join(", ", info.Locales.Take(6));
-        DetectionSummary.Text = $"{evidence} · {info.Engine} · {string.Join(", ", info.Formats.Take(5))} · {locales}";
-        if (info.Mixed + info.Diagnostics > 0)
-            DetectionSummary.Text += L($" · {info.Mixed} مختلط، {info.Diagnostics} ملاحظات فحص", $" · {info.Mixed} mixed, {info.Diagnostics} scan notices");
-        AnalysisDetails.Text = L($"{existingLineCount:N0} مترجم · {info.Duplicates:N0} مكرر · {info.Protected:N0} برموز محمية",
-            $"{existingLineCount:N0} translated · {info.Duplicates:N0} duplicates · {info.Protected:N0} with protected tokens");
-        if (info.RepeatedTerms.Length > 0)
-            AnalysisDetails.Text += L(" · للمعجم ", " · Glossary candidates ") + string.Join(" / ", info.RepeatedTerms);
-        if (info.Mixed + info.Diagnostics > 0)
-            AnalysisDetails.Text += L(" · راجع الملفات قبل البدء.", " · Check flagged files before starting.");
+        var view = StudioCardFormatting.FormatWorkflowAnalysis(info, existingLineCount, English);
+        DetectionPanel.Visibility = view.ShowPanel ? Visibility.Visible : Visibility.Collapsed;
+        DetectionSummary.Text = view.DetectionSummary;
+        AnalysisDetails.Text = view.AnalysisDetails;
     }
 
     private void ShowRecommendedRoute(PreRunCostEstimate estimate, TeamSettings settings)
     {
-        if (estimate.UnitsToProcess == 0)
-        {
-            PlanRecommendation.Text = L("تغطي الذاكرة كل النصوص. راجع النتائج كمسودات.", "Memory covers this scope. Review the matches as drafts.");
-            return;
-        }
-        if (NeedsModelSetup())
-        {
-            PlanRecommendation.Text = L("ابدأ يدويًا أو بالمحادثة. للترجمة الآلية أكمل إعداد الاتصال.", "Start manually or with chat. Complete setup for automatic translation.");
-            return;
-        }
-        var routes = estimate.Roles.Where(r => r.MaxCalls > 0)
-            .Select(r => $"{r.Provider} / {r.Model}").Distinct().ToArray();
-        string strategy = settings.ReviewDrafts ? L("مراجعة المسودات", "Draft review")
-            : settings.FastMode ? L("فحص محلي بعد الترجمة", "Local checks after translation")
-            : settings.SmartReview ? L("مراجعة ذكية مع السياق والمعجم", "Smart review with context and glossary")
-            : L("تدقيق كل سطر", "Review every line");
-        string reason = UseLocalDefaults ? L("دفعات صغيرة لتخفيف الحمل المحلي", "Small batches to limit local load")
-            : L("حسب مسارات المشروع", "Using configured routes");
-        PlanRecommendation.Text = $"{strategy} · {string.Join(" · ", routes)}\n{reason} · " +
-            L($"{settings.BatchSize} سطرًا للدفعة", $"{settings.BatchSize} lines per batch");
         // A sample measures request latency, not provider throughput under concurrent load.
-        if (sampleTiming is { } timing && timing.Path == projectPath && timing.Settings == settings
+        int? sequentialSeconds = null;
+        if (estimate.UnitsToProcess > 0 && !NeedsModelSetup()
+            && sampleTiming is { } timing && timing.Path == projectPath && timing.Settings == settings
             && TryReadConnectionForEstimate() is { } active && timing.Provider == active.Provider
             && timing.Model == active.Model && timing.Url == active.BaseUrl && settings.WorkerTargets == null
             && estimate.Roles.All(r => r.Model == active.Model && r.Provider == active.Provider)
             && settings.TranslatorProfile.Length == 0 && settings.ReviewerProfile.Length == 0 && settings.SupervisorProfile.Length == 0)
         {
-            int seconds = (int)Math.Ceiling(estimate.Roles.Sum(role => (double)role.MaxCalls) * timing.Seconds);
-            PlanRecommendation.Text += L($" · نحو {seconds:N0} ث بالتتابع وفق العينة", $" · ~{seconds:N0}s sequentially at sample speed");
+            sequentialSeconds = (int)Math.Ceiling(estimate.Roles.Sum(role => (double)role.MaxCalls) * timing.Seconds);
         }
-        else PlanRecommendation.Text += L(" · يتضح الوقت أثناء التشغيل", " · ETA during run");
+
+        PlanRecommendation.Text = StudioCardFormatting.FormatRecommendedRoute(
+            estimate, settings, NeedsModelSetup(), UseLocalDefaults, sequentialSeconds, English);
     }
 
     private IReadOnlyDictionary<string, ReviewReason> attentionReasons = new Dictionary<string, ReviewReason>();
@@ -233,22 +208,7 @@ public partial class MainWindow
     {
         ReviewReasonText.Visibility = Visibility.Collapsed;
         if (row == null || ReviewStatus != "attention" || !attentionReasons.TryGetValue(row.Id, out var reasons)) return;
-        var labels = new List<string>();
-        void Add(ReviewReason flag, string ar, string en)
-        {
-            if ((reasons & flag) != 0) labels.Add(L(ar, en));
-        }
-        Add(ReviewReason.Format, "رموز أو تنسيق أو تعارض", "Placeholders, formatting or conflict");
-        Add(ReviewReason.Untranslated, "النص فارغ أو مطابق للأصل", "Empty or unchanged text");
-        Add(ReviewReason.Glossary, "مخالفة المعجم", "Glossary mismatch");
-        Add(ReviewReason.Length, "تحقق من الطول", "Check length");
-        Add(ReviewReason.Reviewer, "ملاحظة من المراجع", "Reviewer note");
-        Add(ReviewReason.DifferentSources, "ترجمة واحدة لنصوص مختلفة", "Same translation for different sources");
-        Add(ReviewReason.Context, "ترجمات مختلفة للأصل نفسه، راجع السياق", "Different translations for the same source. Check context");
-        Add(ReviewReason.AddedDetails, "قد توجد تفاصيل مضافة", "Possible added details");
-        Add(ReviewReason.DialogueStructure, "خلل في بنية الحوار", "Dialogue structure");
-        Add(ReviewReason.DialogueMeaning, "تحقّق من الحوار في سياقه", "Check dialogue in context");
-        ReviewReasonText.Text = L("آخر فحص · ", "Last check · ") + string.Join(" · ", labels);
+        ReviewReasonText.Text = EditorViewLogic.FormatReviewReasons(reasons, English);
         ReviewReasonText.Visibility = Visibility.Visible;
     }
 
@@ -257,36 +217,22 @@ public partial class MainWindow
     private void UpdateDeliveryGuide()
     {
         if (DirectInstallButton == null || DeliveryHint == null) return;
-        bool recovery = DeliveryGuide.NeedsRecovery(deliveryHealth);
+        var guide = StudioCardFormatting.BuildDeliveryGuide(simpleMode, deliveryHealth, lastQaReport, English);
         RetryInspection.Content = L("إعادة فحص التثبيت", "Recheck installation");
-        RetryInspection.Visibility = recovery ? Visibility.Visible : Visibility.Collapsed;
-        PreviewDelivery.Visibility = recovery ? Visibility.Collapsed : Visibility.Visible;
-        DirectInstallButton.IsEnabled = !recovery && deliveryHealth != null;
-        bool guided = simpleMode && deliveryHealth != null && lastQaReport != null;
-        var step = recovery ? DeliveryStep.Recovery : guided ? DeliveryGuide.Next(deliveryHealth!.Value, lastQaReport!.ApprovedInScope,
-            lastQaReport.BlockingScanErrors.Count != 0) : (DeliveryStep?)null;
-        ResolveDelivery.Visibility = step is DeliveryStep.Review or DeliveryStep.Files ? Visibility.Visible : Visibility.Collapsed;
-        ResolveDelivery.Content = step == DeliveryStep.Files ? L("حل أخطاء الفحص", "Resolve scan errors")
-            : lastQaReport is { DraftUnits: 0, TokenErrors.Count: 0 } ? L("ترجمة النصوص", "Translate text")
-            : L("مراجعة الترجمة", "Review translations");
-        DirectInstallButton.Visibility = step is DeliveryStep.Review or DeliveryStep.Files or DeliveryStep.Recovery
-            ? Visibility.Collapsed : Visibility.Visible;
-        PreviewDelivery.SetResourceReference(StyleProperty, step == DeliveryStep.Preview ? "PrimaryButtonStyle" : typeof(System.Windows.Controls.Button));
-        DirectInstallButton.SetResourceReference(StyleProperty, guided ? typeof(System.Windows.Controls.Button) : "PrimaryButtonStyle");
-        if (!guided && !recovery)
+        RetryInspection.Visibility = guide.ShowRetryInspection ? Visibility.Visible : Visibility.Collapsed;
+        PreviewDelivery.Visibility = guide.ShowPreviewDelivery ? Visibility.Visible : Visibility.Collapsed;
+        DirectInstallButton.IsEnabled = guide.CanDirectInstall;
+        ResolveDelivery.Visibility = guide.ShowResolveDelivery ? Visibility.Visible : Visibility.Collapsed;
+        ResolveDelivery.Content = guide.ResolveDeliveryLabel;
+        DirectInstallButton.Visibility = guide.ShowDirectInstall ? Visibility.Visible : Visibility.Collapsed;
+        PreviewDelivery.SetResourceReference(StyleProperty, guide.EmphasizePreview ? "PrimaryButtonStyle" : typeof(System.Windows.Controls.Button));
+        DirectInstallButton.SetResourceReference(StyleProperty, guide.EmphasizeDirectInstall ? "PrimaryButtonStyle" : typeof(System.Windows.Controls.Button));
+        if (guide.UseDefaultHintResource)
         {
             DeliveryHint.SetResourceReference(System.Windows.Controls.TextBlock.TextProperty, "UiWritesTranslationAndFontsToThe");
             return;
         }
-        DeliveryHint.Text = step switch
-        {
-            DeliveryStep.Recovery => L("تحقق من حالة النسخة الأصلية قبل أي تثبيت جديد.", "Check the original files and recovery options before reinstalling."),
-            DeliveryStep.Installed => L("احتفظ بالمشروع ونسخه الاحتياطية لاستعادة الملفات متى احتجت إليها.", "Keep this project and its backups to restore original files at any time."),
-            DeliveryStep.Files => L("أصلح مشكلات الفحص في الملفات أولًا.", "Resolve scan errors in Files first."),
-            DeliveryStep.Review => L("يمكن معاينة المسودات. اعتمد النصوص المطلوبة قبل التثبيت.", "Preview drafts now. Approve the lines to install first."),
-            _ => L($"عاين الحزمة ثم أكّد تثبيت {lastQaReport!.ApprovedInScope:N0} سطرًا معتمدًا. سيتحقق البرنامج من النسخة الاحتياطية.",
-                $"Preview the package, then confirm installation. {lastQaReport!.ApprovedInScope:N0} approved lines are in scope. Locara verifies the backup.")
-        };
+        DeliveryHint.Text = guide.HintText;
     }
 
     private async void ResolveDeliveryClick(object sender, RoutedEventArgs e)

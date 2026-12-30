@@ -69,10 +69,9 @@ public partial class MainWindow
 
     private static OverviewData ReadOverview(string path, bool includeSections)
     {
-        using var store = new ProjectStore(path);
+        using var store = ProjectStore.OpenReadOnly(path);
         var projSettings = new ProjectSettings(store);
         var svc = new ProjectService(store);
-        svc.EnsureCatalogSelected();
         var info = store.Info;
         var version = projSettings.ScanVersion;
         var engine = projSettings.ScannedEngine;
@@ -153,10 +152,11 @@ public partial class MainWindow
         int total = counts["total"], approved = counts["approved"], issues = counts["issues"],
             drafts = counts["review"], pending = counts["pending"];
         DashboardName.Text = data.Info.Name;
-        PendingCount.Content = $"{L("معلّق", "Pending")} {pending:N0}";
-        DraftCount.Content = $"{L("مسودات", "Drafts")} {drafts:N0}";
-        IssueCount.Content = $"{(simpleMode ? L("أخطاء", "Errors") : L("تنبيهات", "Issues"))} {issues:N0}";
-        ApprovedCount.Content = $"{L("معتمدة", "Approved")} {approved:N0}";
+        SetStatusPillCounts(
+            $"{L("معلّق", "Pending")} {pending:N0}",
+            $"{L("مسودات", "Drafts")} {drafts:N0}",
+            $"{(simpleMode ? L("أخطاء", "Errors") : L("تنبيهات", "Issues"))} {issues:N0}",
+            $"{L("معتمدة", "Approved")} {approved:N0}");
 
         double pct = total == 0 ? 0 : approved * 100.0 / total;
         ApprovalProgress.Value = pct;
@@ -191,7 +191,7 @@ public partial class MainWindow
             : (StudioStrings.English ? $"{total:N0} translatable lines" : $"{total:N0} نص قابل للتعريب");
         packagePath = data.Output;
         OpenLatest.IsEnabled = packagePath != null;
-        DashboardPreview.IsEnabled = work == null && data.Scanned && !data.Errors && (drafts > 0 || approved > 0);
+        SetPreviewAvailable(work == null && data.Scanned && !data.Errors && (drafts > 0 || approved > 0));
         OutputSummary.Text = packagePath == null ? StudioStrings.L("لم تُبنَ حزمة لهذا المصدر بعد.", "No package built for this source yet.") : StudioStrings.L("آخر حزمة محفوظة:  ", "Last saved package · ") + Path.GetFileName(packagePath);
         SectionList.ItemsSource = data.Sections ?? Array.Empty<string>();
         RefreshProviderSummary();
@@ -357,7 +357,6 @@ public partial class MainWindow
             await OpenEditorFilter(nextAction is NextAction.Translate or NextAction.Scope ? "pending" : "");
     }
 
-    private sealed record EditorView(string Search, string Filter, int Offset);
 
     private static EditorView ReadEditorView(ProjectStore project, string source)
     {

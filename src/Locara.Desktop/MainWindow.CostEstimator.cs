@@ -43,69 +43,25 @@ public partial class MainWindow
     private ProviderOptions? TryReadConnectionForEstimate()
     {
         if (Provider?.SelectedItem == null) return null;
-        int timeoutSeconds = 0;
-        if (RequestTimeoutInput != null
-            && int.TryParse((RequestTimeoutInput.Text ?? "").Trim(), out int parsedTimeout)
-            && parsedTimeout > 0)
-        {
-            timeoutSeconds = Math.Clamp(parsedTimeout, ApiProvider.MinTimeoutSeconds, ApiProvider.MaxTimeoutSeconds);
-        }
-
-        int requests = int.MaxValue;
-        int characters = int.MaxValue;
-        if (UnlimitedBudget?.IsChecked != true &&
-            (!int.TryParse(RequestBudget?.Text, out requests) || requests <= 0 ||
-             !int.TryParse(CharacterBudget?.Text, out characters) || characters <= 0))
-            return null;
-
-        var options = new ProviderOptions(
-            MaxRequests: requests,
-            MaxCharacters: characters,
-            Provider: Selected(Provider),
-            Model: (Model?.Text ?? "").Trim(),
-            ApiKey: "",
-            BaseUrl: string.IsNullOrWhiteSpace(ApiUrl?.Text) ? null : ApiUrl.Text.Trim(),
-            Region: (Region?.Text ?? "").Trim(),
-            BatchSize: SelectedBatchSize(),
-            CertificateSha256: (CertificateSha256?.Text ?? "").Trim(),
-            JsonMode: JsonMode?.IsChecked == true,
-            TimeoutSeconds: timeoutSeconds);
-        try
-        {
-            ApiProvider.ResolveBaseAddress(options);
-            return options;
-        }
-        catch
-        {
-            return null;
-        }
+        var input = new ProviderConnectionInput(
+            Selected(Provider),
+            Model?.Text ?? "",
+            "",
+            ApiUrl?.Text,
+            Region?.Text ?? "",
+            CertificateSha256?.Text ?? "",
+            JsonMode?.IsChecked == true,
+            RequestTimeoutInput?.Text);
+        return ProviderProfileStore.TryBuildEstimateOptions(
+            input,
+            UnlimitedBudget?.IsChecked == true,
+            CharacterBudget?.Text,
+            RequestBudget?.Text,
+            SelectedBatchSize());
     }
 
-    private Dictionary<string, ProviderOptions> BuildProviderProfilesForEstimate(ProviderOptions primary)
-    {
-        var map = new Dictionary<string, ProviderOptions>(StringComparer.OrdinalIgnoreCase);
-        foreach (var profile in savedProfiles)
-        {
-            if (profile.Id == activeProfileId)
-            {
-                map[profile.Name] = primary;
-                continue;
-            }
-            map[profile.Name] = new ProviderOptions(
-                profile.Provider,
-                profile.Model,
-                "",
-                profile.BaseUrl,
-                profile.Region,
-                BatchSize: primary.BatchSize,
-                MaxCharacters: primary.MaxCharacters,
-                MaxRequests: primary.MaxRequests,
-                CertificateSha256: profile.CertificateSha256,
-                JsonMode: profile.JsonMode,
-                TimeoutSeconds: profile.TimeoutSeconds);
-        }
-        return map;
-    }
+    private Dictionary<string, ProviderOptions> BuildProviderProfilesForEstimate(ProviderOptions primary) =>
+        ProviderProfileStore.BuildOptionsMap(savedProfiles, activeProfileId, primary);
 
     private void ResetPreRunCostEstimateUi(string headline, string detail, string scopeBadge = "")
     {
@@ -230,129 +186,37 @@ public partial class MainWindow
 
     private void ApplyPreRunCostEstimateUi(PreRunCostEstimate est)
     {
-        if (est.TotalScopeUnits == 0)
+        var view = CostAndQaFormatting.BuildPreRunCostPresentation(est, English);
+        if (view.IsEmptyScope)
         {
-            ResetPreRunCostEstimateUi("$0.00", StudioStrings.L("لا توجد نصوص معلّقة في النطاق والفئات المختارة حالياً.", "No pending lines in the selected scope and categories."), StudioStrings.L("· 0 نص", "· 0 lines"));
+            ResetPreRunCostEstimateUi(view.Headline, view.TokensText, view.ScopeBadge);
             return;
         }
 
-        if (est.UnitsToProcess == 0 && est.SharedTmMatchedUnits > 0)
-        {
-            CostEstimateScopeBadge.Text = (StudioStrings.English ? $"· {est.TotalScopeUnits:N0} lines (all in shared memory)" : $"· {est.TotalScopeUnits:N0} نص (الكل في الذاكرة المشتركة)");
-            CostEstimateHeadline.Text = "$0.00";
-            CostEstimateHeadline.SetResourceReference(TextBlock.ForegroundProperty, "SuccessFg");
-            CostEstimateTokensText.Text = (StudioStrings.English ? $"Shared memory covers all {est.SharedTmMatchedUnits:N0} lines without using tokens." : $"جميع النصوص ({est.SharedTmMatchedUnits:N0}) ستُعبَّأ من الذاكرة المشتركة دون استهلاك توكنز.");
-            ApplySavingsPills(est);
-            CostEstimateSetPriceBtn.Visibility = Visibility.Collapsed;
-            CostEstimateRolesList.ItemsSource = null;
-            CostEstimateFooterNote.Text = StudioStrings.L("تقدير محلي فوري بدون إرسال أي بيانات أو قياس عن بُعد.", "Estimated locally. No data or telemetry sent.");
-            return;
-        }
-
-        string modeLabel = est.Mode switch
-        {
-            "fast" => StudioStrings.L("سريع", "Fast"),
-            "team" => StudioStrings.L("مراجعة شاملة", "Full review"),
-            "review-drafts" => StudioStrings.L("تدقيق مسودات", "Draft review"),
-            _ => StudioStrings.L("ذكي", "Smart")
-        };
-        CostEstimateScopeBadge.Text = (StudioStrings.English ? $"· {est.UnitsToProcess:N0} lines · {est.EstimatedBatches:N0} batches · {modeLabel} mode" : $"· {est.UnitsToProcess:N0} نص · {est.EstimatedBatches:N0} دفعة · وضع {modeLabel}");
-
-        CostEstimateTokensText.Text = est.IsRange
-            ? (StudioStrings.English ? $"Estimated tokens {est.MinTotalTokens:N0}–{est.MaxTotalTokens:N0} (input {est.MinInputTokens:N0}–{est.MaxInputTokens:N0} · output {est.MinOutputTokens:N0}–{est.MaxOutputTokens:N0})" : $"تقدير التوكنز: {est.MinTotalTokens:N0} – {est.MaxTotalTokens:N0} (دخل {est.MinInputTokens:N0}–{est.MaxInputTokens:N0} · خرج {est.MinOutputTokens:N0}–{est.MaxOutputTokens:N0})")
-            : (StudioStrings.English ? $"Estimated tokens ~{est.MaxTotalTokens:N0} (input {est.MaxInputTokens:N0} · output {est.MaxOutputTokens:N0})" : $"تقدير التوكنز: ~{est.MaxTotalTokens:N0} (دخل {est.MaxInputTokens:N0} · خرج {est.MaxOutputTokens:N0})");
-
-        if (English)
-        {
-            CostEstimateScopeBadge.Text = $"· {est.UnitsToProcess:N0} lines · {est.EstimatedBatches:N0} batches · {est.Mode}";
-            CostEstimateTokensText.Text = est.IsRange
-                ? $"Estimated tokens · {est.MinTotalTokens:N0}–{est.MaxTotalTokens:N0}"
-                : $"Estimated tokens · {est.MaxTotalTokens:N0} ({est.MaxInputTokens:N0} in · {est.MaxOutputTokens:N0} out)";
-        }
-
-        if (est.IsAllLocalFree)
-        {
-            CostEstimateHeadline.Text = L("$0.00 (محلي)", "$0.00 (local)");
-            CostEstimateHeadline.SetResourceReference(TextBlock.ForegroundProperty, "SuccessFg");
-        }
-        else if (est.HasUnknownPrice && est.MaxCostUsd <= 0)
-        {
-            CostEstimateHeadline.Text = L("حدّد السعر", "Set price");
-            CostEstimateHeadline.SetResourceReference(TextBlock.ForegroundProperty, "WarningFg");
-        }
-        else
-        {
-            string plus = est.HasUnknownPrice ? "+" : "";
-            CostEstimateHeadline.Text = est.IsRange
-                ? $"~{FormatUsd(est.MinCostUsd)} – {FormatUsd(est.MaxCostUsd)}{plus}"
-                : $"~{FormatUsd(est.MaxCostUsd)}{plus}";
-            CostEstimateHeadline.SetResourceReference(TextBlock.ForegroundProperty, est.HasUnknownPrice ? "WarningFg" : "AccentIndicator");
-        }
-
-        CostEstimateSetPriceBtn.Visibility = !est.IsAllLocalFree && est.HasUnknownPrice
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-
-        ApplySavingsPills(est);
-
-        var roleItems = new List<PreRunRoleDisplayItem>(est.Roles.Count);
-        foreach (var r in est.Roles)
-        {
-            string modelSummary = $"{r.Provider} · {(string.IsNullOrWhiteSpace(r.Model) ? StudioStrings.L("(بدون نموذج)", "(no model)") : r.Model)}";
-            long minTok = r.MinInputTokens + r.MinOutputTokens;
-            long maxTok = r.MaxInputTokens + r.MaxOutputTokens;
-            string callsTok = r.MinCalls == r.MaxCalls
-                ? (StudioStrings.English ? $"{r.MaxCalls:N0} requests · {maxTok:N0} tokens" : $"{r.MaxCalls:N0} طلب · {maxTok:N0} توكن")
-                : (StudioStrings.English ? $"{r.MinCalls:N0}–{r.MaxCalls:N0} requests · {minTok:N0}–{maxTok:N0} tokens" : $"{r.MinCalls:N0}–{r.MaxCalls:N0} طلب · {minTok:N0}–{maxTok:N0} توكن");
-            string costText = r.IsLocalFree
-                ? StudioStrings.L("محلي · $0.00", "Local · $0.00")
-                : !r.HasPrice
-                    ? StudioStrings.L("غير مسعّر", "Unpriced")
-                    : r.MaxCostUsd - r.MinCostUsd >= 0.0001
-                        ? $"~{FormatUsd(r.MinCostUsd)}–{FormatUsd(r.MaxCostUsd)}"
-                        : $"~{FormatUsd(r.MaxCostUsd)}";
-            Brush costBrush = r.IsLocalFree
-                ? ResBrush("SuccessFg")
-                : !r.HasPrice
-                    ? ResBrush("WarningFg")
-                    : ResBrush("TextPrimary");
-
-            roleItems.Add(new PreRunRoleDisplayItem(English ? r.Role : r.RoleLabel, modelSummary, callsTok, costText, costBrush));
-        }
-        CostEstimateRolesList.ItemsSource = roleItems;
-
-        var notes = new List<string>();
-        if (est.IsAllLocalFree)
-            notes.Add(StudioStrings.L("خادم محلي على localhost — مجاني بالكامل (التقدير لعدد التوكنز فقط).", "Localhost · no API charge. Only token volume is estimated."));
-        else if (est.HasUnknownPrice && est.UnknownPriceModels.Count > 0)
-            notes.Add((StudioStrings.English ? $"Missing local prices for {string.Join("، ", est.UnknownPriceModels)}. Add prices under Usage and cost." : $"نماذج بلا تسعير محلي: {string.Join("، ", est.UnknownPriceModels)} — أضف سعرها من «الاستهلاك والتكلفة»."));
-        if (est.IsRange)
-            notes.Add(StudioStrings.L("النطاق يعكس تدقيق الحوارات والشخصيات في الوضع الذكي مع تخطّي القوائم السليمة.", "The range includes optional dialogue and character review in smart mode."));
-        if (est.AnthropicCacheSavedUsd >= 0.0001)
-            notes.Add((StudioStrings.English ? $"Includes the Anthropic system prompt cache discount (~{FormatUsd(est.AnthropicCacheSavedUsd)})." : $"يتضمّن خصم التخزين المؤقت لتعليمات النظام في Anthropic (~{FormatUsd(est.AnthropicCacheSavedUsd)})."));
-        notes.Add(StudioStrings.L("تقدير محلي تقريبي دون أي إرسال خارجي؛ قد تختلف الأرقام الفعلية تبعاً لطول الردود أو إعادة المحاولات.", "Approximate local estimate. Actual usage may vary. No data sent."));
-        CostEstimateFooterNote.Text = string.Join(" · ", notes);
+        CostEstimateScopeBadge.Text = view.ScopeBadge;
+        CostEstimateHeadline.Text = view.Headline;
+        CostEstimateHeadline.SetResourceReference(TextBlock.ForegroundProperty, view.HeadlineBrushKey);
+        CostEstimateTokensText.Text = view.TokensText;
+        ApplySavingsPills(view.Savings);
+        CostEstimateSetPriceBtn.Visibility = view.ShowSetPriceButton ? Visibility.Visible : Visibility.Collapsed;
+        CostEstimateRolesList.ItemsSource = view.IsAllSharedTm
+            ? null
+            : view.Roles.Select(r => new PreRunRoleDisplayItem(
+                r.RoleLabel,
+                r.ModelSummary,
+                r.CallsAndTokensSummary,
+                r.CostSummary,
+                ResBrush(r.CostBrushKey))).ToList();
+        CostEstimateFooterNote.Text = view.FooterNote;
     }
 
-    private void ApplySavingsPills(PreRunCostEstimate est)
+    private void ApplySavingsPills(PreRunSavingsPresentation savings)
     {
-        bool showTm = est.SharedTmMatchedUnits > 0;
-        if (showTm)
-        {
-            string usdPart = est.IsAllLocalFree || est.SharedTmSavedMaxUsd <= 0
-                ? ""
-                : est.SharedTmSavedMaxUsd - est.SharedTmSavedMinUsd >= 0.0001
-                    ? $" (~{FormatUsd(est.SharedTmSavedMinUsd)}–{FormatUsd(est.SharedTmSavedMaxUsd)})"
-                    : $" (~{FormatUsd(est.SharedTmSavedMaxUsd)})";
-            CostEstimateTmText.Text = (StudioStrings.English ? $"Shared memory savings · -{est.SharedTmMatchedUnits:N0} lines{usdPart}" : $"توفير الذاكرة المشتركة: -{est.SharedTmMatchedUnits:N0} نص{usdPart}");
-        }
+        if (savings.ShowTm) CostEstimateTmText.Text = savings.TmText;
+        if (savings.ShowCache) CostEstimateCacheText.Text = savings.CacheText;
 
-        bool showCache = est.AnthropicCacheSavedUsd >= 0.0001;
-        if (showCache)
-            CostEstimateCacheText.Text = (StudioStrings.English ? $"Anthropic cache discount · -{FormatUsd(est.AnthropicCacheSavedUsd)}" : $"خصم كاش Anthropic: -{FormatUsd(est.AnthropicCacheSavedUsd)}");
-
-        CostEstimateTmPill.Visibility = showTm ? Visibility.Visible : Visibility.Collapsed;
-        CostEstimateCachePill.Visibility = showCache ? Visibility.Visible : Visibility.Collapsed;
-        CostEstimateSavingsPanel.Visibility = (showTm || showCache) ? Visibility.Visible : Visibility.Collapsed;
+        CostEstimateTmPill.Visibility = savings.ShowTm ? Visibility.Visible : Visibility.Collapsed;
+        CostEstimateCachePill.Visibility = savings.ShowCache ? Visibility.Visible : Visibility.Collapsed;
+        CostEstimateSavingsPanel.Visibility = savings.ShowPanel ? Visibility.Visible : Visibility.Collapsed;
     }
 }

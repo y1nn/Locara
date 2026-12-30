@@ -6,11 +6,24 @@ namespace Locara.Checks;
 
 public sealed class StudioWorkflowTests
 {
-    private static string Desktop(string name)
+    private static string DesktopDir()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root != null && !File.Exists(Path.Combine(root.FullName, "Locara.slnx"))) root = root.Parent;
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", "Locara.Desktop", name));
+        return Path.Combine(root!.FullName, "src", "Locara.Desktop");
+    }
+
+    private static string Desktop(string name) =>
+        File.ReadAllText(Path.Combine(DesktopDir(), name));
+
+    private static string DesktopMainAndViewsXaml()
+    {
+        string desktop = DesktopDir();
+        var files = new List<string> { Path.Combine(desktop, "MainWindow.xaml") };
+        string viewsDir = Path.Combine(desktop, "Views");
+        if (Directory.Exists(viewsDir))
+            files.AddRange(Directory.GetFiles(viewsDir, "*.xaml", SearchOption.TopDirectoryOnly).OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
+        return string.Join(Environment.NewLine, files.Select(File.ReadAllText));
     }
 
     [Fact]
@@ -42,7 +55,7 @@ public sealed class StudioWorkflowTests
     [Fact]
     public void OneShellExposesBothLevelsAndPreservesEscapes()
     {
-        var page = Desktop("MainWindow.xaml");
+        var page = DesktopMainAndViewsXaml();
         Assert.Contains("StudioModeButton", page);
         foreach (var name in new[] { "BotAdvancedOptionsExpander", "EditorToolsMenu", "ChatBridgeButton",
             "SourceAdvancedExpander", "DirectRestoreButton", "BudgetCapBadge", "HeaderCancelButton" })
