@@ -1,0 +1,443 @@
+<UserControl x:Class="Locara.Desktop.Views.EditorView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <Grid Margin="24,10">
+  <Grid.RowDefinitions>
+   <RowDefinition Height="Auto"/>
+   <RowDefinition Height="Auto"/>
+   <RowDefinition Height="*"/>
+  </Grid.RowDefinitions>
+  <StackPanel Grid.Row="0">
+   <Border x:Name="EditorReadOnlyRunBanner" Background="{DynamicResource AccentSoft}" BorderBrush="{DynamicResource AccentIndicator}" BorderThickness="1" CornerRadius="9" Padding="14,9" Margin="0,0,0,10" Visibility="Collapsed">
+    <Grid>
+     <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*"/>
+      <ColumnDefinition Width="Auto"/>
+     </Grid.ColumnDefinitions>
+     <TextBlock Grid.Column="0" Text="{DynamicResource UiReadOnlyPreviewWhileTranslationRuns}" FontSize="12.5" FontWeight="Medium" Foreground="{DynamicResource TextPrimary}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"/>
+     <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+      <Button Content="{DynamicResource UiRefreshRows}" Click="OnRefreshEditorWhileRunning" Padding="10,4" FontSize="12"/>
+      <Button Content="{DynamicResource UiBackToTranslation}" Click="OnGoTranslation" Style="{StaticResource GhostButtonStyle}" Padding="10,4" FontSize="12" Margin="0"/>
+     </WrapPanel>
+    </Grid>
+   </Border>
+   <Border x:Name="DraftsActionPanel" Background="{DynamicResource WarningBg}" BorderBrush="{DynamicResource WarningFg}" BorderThickness="1" CornerRadius="9" Padding="14,10" Margin="0,0,0,10" Visibility="Collapsed">
+    <Grid>
+     <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*"/>
+      <ColumnDefinition Width="Auto"/>
+     </Grid.ColumnDefinitions>
+     <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+      <TextBlock x:Name="DraftsActionTitle" FontWeight="Bold" Foreground="{DynamicResource WarningFg}"/>
+      <TextBlock x:Name="DraftReviewHint" TextWrapping="Wrap" Text="{DynamicResource UiReviewDraftsWithAiOrApprove}" FontSize="12" Foreground="{DynamicResource TextSecondary}"/>
+     </StackPanel>
+     <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+      <Button Content="{DynamicResource UiAiDraftReview}" Click="OnReviewDraftsWithAi"/>
+      <Button x:Name="ApproveDraftsAction" Content="{DynamicResource UiApproveAllValidDrafts}" Click="OnApproveAllDrafts" Margin="0"/>
+     </WrapPanel>
+    </Grid>
+   </Border>
+   <Border x:Name="GlossaryAuditBanner" Background="{DynamicResource WarningBg}" BorderBrush="{DynamicResource WarningFg}" BorderThickness="1" CornerRadius="9" Padding="14,10" Margin="0,0,0,10" Visibility="Collapsed">
+    <Grid>
+     <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*"/>
+      <ColumnDefinition Width="Auto"/>
+     </Grid.ColumnDefinitions>
+     <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+      <TextBlock x:Name="GlossaryAuditBannerTitle" FontWeight="Bold" Foreground="{DynamicResource WarningFg}" TextWrapping="Wrap"/>
+      <TextBlock x:Name="GlossaryAuditBannerDetail" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+     </StackPanel>
+     <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+      <Button x:Name="EditorGlossaryExactFixBtn" Content="{DynamicResource UiUpdateExactMatches}" Click="OnApplyExactGlossaryFixes" Visibility="Collapsed"/>
+      <Button Content="{DynamicResource UiReviewViolationsWithAi}" Click="OnRetranslateGlossaryViolations"/>
+      <Button Content="{DynamicResource UiClearFilter}" Click="OnExitGlossaryFilter" Style="{StaticResource GhostButtonStyle}" Margin="0"/>
+     </WrapPanel>
+    </Grid>
+   </Border>
+   <Border x:Name="LengthAuditBanner" Background="{DynamicResource WarningBg}" BorderBrush="{DynamicResource WarningFg}" BorderThickness="1" CornerRadius="9" Padding="14,10" Margin="0,0,0,10" Visibility="Collapsed">
+    <Grid>
+     <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*"/>
+      <ColumnDefinition Width="Auto"/>
+     </Grid.ColumnDefinitions>
+     <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+      <TextBlock x:Name="LengthAuditBannerTitle" FontWeight="Bold" Foreground="{DynamicResource WarningFg}" TextWrapping="Wrap"/>
+      <TextBlock x:Name="LengthAuditBannerDetail" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+     </StackPanel>
+     <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+      <Button x:Name="EditorShortenOverflowBtn" Content="{DynamicResource UiShortenCriticalOverflowWithAi}" Click="OnShortenLengthOverflowOnly" Visibility="Collapsed"/>
+      <Button x:Name="EditorShortenAllLengthBtn" Content="{DynamicResource UiShortenAllWithAi}" Click="OnShortenAllLengthWarnings"/>
+      <Button Content="{DynamicResource UiClearFilter}" Click="OnExitLengthFilter" Style="{StaticResource GhostButtonStyle}" Margin="0"/>
+     </WrapPanel>
+    </Grid>
+   </Border>
+   <Border x:Name="BotNotesAuditBanner" Background="{DynamicResource WarningBg}" BorderBrush="{DynamicResource WarningFg}" BorderThickness="1" CornerRadius="9" Padding="14,10" Margin="0,0,0,10" Visibility="Collapsed">
+    <Grid>
+     <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*"/>
+      <ColumnDefinition Width="Auto"/>
+     </Grid.ColumnDefinitions>
+     <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+      <TextBlock x:Name="BotNotesAuditBannerTitle" FontWeight="Bold" Foreground="{DynamicResource WarningFg}" TextWrapping="Wrap"/>
+      <TextBlock x:Name="BotNotesAuditBannerDetail" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+     </StackPanel>
+     <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+      <Button x:Name="EditorApplyBotNotesBtn" Content="{DynamicResource UiApplyValidSuggestions}" Click="OnApplyValidBotNoteSuggestions" Visibility="Collapsed"/>
+      <Button x:Name="EditorRetryBotNotesBtn" Content="{DynamicResource UiRetryFlaggedLinesWithAi}" Click="OnRetryBotNotesWithAi"/>
+      <Button Content="{DynamicResource UiClearFilter}" Click="OnExitBotNotesFilter" Style="{StaticResource GhostButtonStyle}" Margin="0"/>
+     </WrapPanel>
+    </Grid>
+   </Border>
+  </StackPanel>
+  <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="10,7" Margin="0,0,0,8">
+   <Grid>
+    <Grid.ColumnDefinitions>
+     <ColumnDefinition Width="*"/>
+     <ColumnDefinition Width="Auto"/>
+    </Grid.ColumnDefinitions>
+    <Grid>
+     <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="1*"/>
+      <ColumnDefinition Width="3*"/>
+      <ColumnDefinition Width="Auto"/>
+     </Grid.ColumnDefinitions>
+     <Grid Grid.Column="0" Margin="0,2,8,2" MinWidth="120" MaxWidth="235">
+      <TextBox x:Name="Search" Padding="8,5" FontSize="12.5" AutomationProperties.Name="{DynamicResource UiSearchText}" KeyDown="OnSearchKey" TextChanged="OnEditorSearchTextChanged" Margin="0" ToolTip="{DynamicResource UiSearchSourceArabicOrFilePath}"/>
+      <TextBlock Text="{DynamicResource UiSearchCtrlF}" FontSize="12" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="10,0" IsHitTestVisible="False">
+       <TextBlock.Style>
+        <Style TargetType="TextBlock">
+         <Setter Property="Visibility" Value="Collapsed"/>
+         <Style.Triggers>
+          <DataTrigger Binding="{Binding Text, ElementName=Search}" Value="">
+           <Setter Property="Visibility" Value="Visible"/>
+          </DataTrigger>
+         </Style.Triggers>
+        </Style>
+       </TextBlock.Style>
+      </TextBlock>
+     </Grid>
+     <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Focusable="False" Grid.Column="1">
+      <StackPanel Orientation="Horizontal">
+       <ComboBox x:Name="ReviewFilter" Visibility="Collapsed" SelectedIndex="0" SelectedValuePath="Tag" SelectionChanged="OnChangeReviewFilter" Padding="7,3">
+        <ComboBoxItem Content="{DynamicResource UiAllStatuses}" Tag=""/>
+        <ComboBoxItem Content="{DynamicResource UiPending}" Tag="pending"/>
+        <ComboBoxItem Content="{DynamicResource UiReview236}" Tag="review"/>
+        <ComboBoxItem Content="{DynamicResource UiNeedsAttention}" Tag="issues"/>
+        <ComboBoxItem Content="{DynamicResource UiApproved}" Tag="approved"/>
+        <ComboBoxItem Content="{DynamicResource UiDrafts}" Tag="translated"/>
+        <ComboBoxItem Content="{DynamicResource UiConflicts}" Tag="conflict"/>
+        <ComboBoxItem Content="{DynamicResource UiGlossaryIssues}" Tag="glossary"/>
+        <ComboBoxItem Content="{DynamicResource UiLengthWarnings}" Tag="length"/>
+        <ComboBoxItem Content="{DynamicResource UiReviewerNotes}" Tag="bot-notes"/>
+        <ComboBoxItem Content="{DynamicResource UiCheckExceptions}" Tag="attention"/>
+       </ComboBox>
+       <RadioButton x:Name="EditorChipAttention" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}"
+                    Padding="7,3" Margin="0,2,4,2" FontSize="12" Tag="attention" Click="OnReviewExceptions" Content="{DynamicResource UiCheckExceptions}"/>
+       <RadioButton x:Name="EditorChipAll" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Padding="7,3" Margin="0,2,4,2" FontSize="12" Tag="" IsChecked="True" Click="OnEditorFilterChip" Content="{DynamicResource UiAll}"/>
+       <RadioButton x:Name="EditorChipPending" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Padding="7,3" Margin="0,2,4,2" FontSize="12" Tag="pending" Click="OnEditorFilterChip" Content="{DynamicResource UiPending}"/>
+       <RadioButton x:Name="EditorChipReview" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Padding="7,3" Margin="0,2,4,2" FontSize="12" Tag="review" Click="OnEditorFilterChip" Content="{DynamicResource UiReview236}"/>
+       <RadioButton x:Name="EditorChipIssues" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Padding="7,3" Margin="0,2,4,2" FontSize="12" Tag="issues" Click="OnEditorFilterChip" Content="{DynamicResource UiIssues}"/>
+       <RadioButton x:Name="EditorChipApproved" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Padding="7,3" Margin="0,2,4,2" FontSize="12" Tag="approved" Click="OnEditorFilterChip" Content="{DynamicResource UiApproved}"/>
+       <RadioButton x:Name="EditorChipGlossary" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Padding="7,3" Margin="0,2,4,2" FontSize="12" Tag="glossary" Click="OnEditorFilterChip" Content="{DynamicResource UiGlossaryIssues}" Visibility="Collapsed"/>
+       <RadioButton x:Name="EditorChipLength" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Padding="7,3" Margin="0,2,4,2" FontSize="12" Tag="length" Click="OnEditorFilterChip" Content="{DynamicResource UiLengthWarnings}" Visibility="Collapsed"/>
+       <RadioButton x:Name="EditorChipBotNotes" GroupName="EditorFilterChips" Style="{StaticResource FilterChipRadioStyle}" Padding="7,3" Margin="0,2,4,2" FontSize="12" Tag="bot-notes" Click="OnEditorFilterChip" Content="{DynamicResource UiReviewerNotes}" Visibility="Collapsed"/>
+      </StackPanel>
+     </ScrollViewer>
+     <ComboBox x:Name="EditorCategoryFilter" Width="130" SelectedIndex="0" SelectedValuePath="Tag" SelectionChanged="OnChangeEditorCategoryFilter" Padding="8,4" FontSize="12" Margin="0,2,4,2" AutomationProperties.Name="{DynamicResource UiCategoryFilter}" ToolTip="{DynamicResource UiFilterByContentCategory}" Grid.Column="2">
+      <ComboBoxItem Content="{DynamicResource UiAllCategories}" Tag="all"/>
+      <ComboBoxItem Content="{DynamicResource UiDialogue}" Tag="dialogue"/>
+      <ComboBoxItem Content="{DynamicResource UiMenus}" Tag="ui"/>
+      <ComboBoxItem Content="{DynamicResource UiQuestsAndItems}" Tag="lore"/>
+      <ComboBoxItem Content="{DynamicResource UiGeneral}" Tag="general"/>
+     </ComboBox>
+    </Grid>
+    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+     <CheckBox x:Name="FocusWriting" Content="{DynamicResource UiFocus}" Click="OnToggleWritingFocus" Margin="4,0,10,0" ToolTip="{DynamicResource UiShowOrHideTheLineList}"/>
+     <Menu x:Name="EditorToolsMenu" VerticalAlignment="Center">
+      <MenuItem Header="{DynamicResource UiTools}" Padding="8,5" FontSize="12">
+       <MenuItem x:Name="EditorClearFiltersBtn" Click="OnClearEditorFilters" Visibility="Collapsed" ToolTip="{DynamicResource UiClearSearchStatusAndCategory}" Header="{DynamicResource UiClearFilters}"/>
+       <MenuItem x:Name="EditorUnrealGroups" Header="{DynamicResource UiUnrealTextGroups}" Click="OnOpenUnrealTextGroups" Visibility="Collapsed"/>
+       <MenuItem x:Name="EditorGlossaryAuditBtn" Click="OnRunGlossaryAudit" ToolTip="{DynamicResource UiCompareTranslationsWithTheManualGlossary}" Header="{DynamicResource UiCheckGlossary}"/>
+       <MenuItem Click="OnQualityTool" Tag="preview" Header="{DynamicResource UiArabicInspection}"/>
+       <MenuItem Click="OnQualityTool" Tag="dialogue" Header="{DynamicResource UiDialogueReview}"/>
+       <MenuItem x:Name="EditorTrial" Click="OnTryGame" Visibility="Collapsed" Header="{DynamicResource UiTryInGame}"/>
+       <MenuItem Header="{DynamicResource UiTranslateSelectedRows}" Click="OnTranslateSelected"/>
+       <MenuItem Header="{DynamicResource UiApproveThisPage}" Click="OnApprovePage"/>
+       <MenuItem Header="{DynamicResource UiAiDraftReview}" Click="OnReviewDraftsWithAi"/>
+       <MenuItem x:Name="EditorApproveDrafts" Header="{DynamicResource UiApproveAllValidDrafts260}" Click="OnApproveAllDrafts"/>
+       <Separator/>
+       <MenuItem Header="{DynamicResource UiExportScopeToCsv}" Click="OnExportReview"/>
+       <MenuItem Header="{DynamicResource UiImportReviewCsv}" Click="OnImportReview"/>
+       <MenuItem Header="{DynamicResource UiBackUpProject}" Click="OnBackupProject"/>
+       <Separator/>
+       <MenuItem Header="{DynamicResource UiExportPatchLocaraPatchJson}" Click="OnExportPatch"/>
+       <MenuItem Header="{DynamicResource UiImportPatch}" Click="OnImportPatch"/>
+      </MenuItem>
+     </Menu>
+    </StackPanel>
+   </Grid>
+  </Border>
+  <Grid Grid.Row="2">
+   <Grid.ColumnDefinitions>
+    <ColumnDefinition Width="0.83*" MinWidth="0" x:Name="TranscriptColumn"/>
+    <ColumnDefinition Width="10" x:Name="DeskDividerColumn"/>
+    <ColumnDefinition Width="1.65*" MinWidth="305"/>
+   </Grid.ColumnDefinitions>
+   <Border x:Name="TranscriptPanel" Grid.Column="0" CornerRadius="10" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" ClipToBounds="True">
+    <Grid>
+     <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+     </Grid.RowDefinitions>
+     <Border Background="{DynamicResource BgElevated}" Padding="12,5">
+      <TextBlock Text="{DynamicResource UiLines}" FontSize="14" Foreground="{DynamicResource TextPrimary}" FontWeight="Medium"/>
+     </Border>
+     <DataGrid x:Name="Rows" BorderThickness="0" SelectionChanged="OnSelectEditorRow" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Extended" EnableRowVirtualization="True" EnableColumnVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" RowHeight="72" FontSize="13.5" HeadersVisibility="None" GridLinesVisibility="None" AutomationProperties.Name="{DynamicResource UiLines}" Grid.Row="1" IsReadOnly="True">
+      <DataGrid.Columns>
+       <DataGridTemplateColumn Width="*" SortMemberPath="Source">
+        <DataGridTemplateColumn.CellTemplate>
+         <DataTemplate>
+          <Border BorderThickness="3,0,0,0" Padding="10,6" Margin="0,1">
+           <Border.Style>
+            <Style TargetType="Border">
+             <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}"/>
+             <Style.Triggers>
+              <DataTrigger Binding="{Binding Status}" Value="translated">
+               <Setter Property="BorderBrush" Value="{DynamicResource WarningFg}"/>
+              </DataTrigger>
+              <DataTrigger Binding="{Binding Status}" Value="imported">
+               <Setter Property="BorderBrush" Value="{DynamicResource InfoFg}"/>
+              </DataTrigger>
+              <DataTrigger Binding="{Binding Status}" Value="approved">
+               <Setter Property="BorderBrush" Value="{DynamicResource SuccessFg}"/>
+              </DataTrigger>
+              <DataTrigger Binding="{Binding Status}" Value="conflict">
+               <Setter Property="BorderBrush" Value="{DynamicResource DangerFg}"/>
+              </DataTrigger>
+             </Style.Triggers>
+            </Style>
+           </Border.Style>
+           <Grid>
+            <Grid.RowDefinitions>
+             <RowDefinition Height="Auto"/>
+             <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+             <ColumnDefinition Width="*"/>
+             <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding Source}" FontSize="11.5" Foreground="{DynamicResource TextMuted}" FlowDirection="LeftToRight" TextAlignment="Left" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,8,2" ToolTip="{Binding Source}"/>
+            <TextBlock Grid.Row="0" Grid.Column="1" FontSize="10.5" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,0,2">
+             <TextBlock.Style>
+              <Style TargetType="TextBlock">
+               <Setter Property="Text" Value="{Binding Status}"/>
+               <Setter Property="Foreground" Value="{DynamicResource TextMuted}"/>
+               <Style.Triggers>
+                <DataTrigger Binding="{Binding Status}" Value="pending">
+                 <Setter Property="Text" Value="{DynamicResource UiPending}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="translated">
+                 <Setter Property="Text" Value="{DynamicResource UiDrafts}"/>
+                 <Setter Property="Foreground" Value="{DynamicResource WarningFg}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="imported">
+                 <Setter Property="Text" Value="{DynamicResource UiImported}"/>
+                 <Setter Property="Foreground" Value="{DynamicResource InfoFg}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="approved">
+                 <Setter Property="Text" Value="✓"/>
+                 <Setter Property="Foreground" Value="{DynamicResource SuccessFg}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="conflict">
+                 <Setter Property="Text" Value="{DynamicResource UiConflicts}"/>
+                 <Setter Property="Foreground" Value="{DynamicResource DangerFg}"/>
+                </DataTrigger>
+               </Style.Triggers>
+              </Style>
+             </TextBlock.Style>
+            </TextBlock>
+            <TextBlock Grid.Row="1" Grid.ColumnSpan="2" FlowDirection="RightToLeft" Text="{Binding Target}" FontSize="13.5" FontWeight="Medium" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+           </Grid>
+          </Border>
+         </DataTemplate>
+        </DataGridTemplateColumn.CellTemplate>
+       </DataGridTemplateColumn>
+      </DataGrid.Columns>
+     </DataGrid>
+     <Border Grid.Row="2" Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="0,1,0,0" Padding="8,5">
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+       <Button x:Name="EditorPrevBtn" Content="{DynamicResource UiPrevious}" Click="OnPrevious" IsEnabled="False" Padding="8,4" FontSize="11.5" Margin="0,0,6,0"/>
+       <TextBlock x:Name="PageInfo" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+       <Button x:Name="EditorNextBtn" Content="{DynamicResource UiNext}" Click="OnNext" IsEnabled="False" Padding="8,4" FontSize="11.5" Margin="0"/>
+      </StackPanel>
+     </Border>
+    </Grid>
+   </Border>
+   <GridSplitter x:Name="DeskSplitter" Grid.Column="1" Width="10" HorizontalAlignment="Stretch" Background="Transparent" Cursor="SizeWE"/>
+   <Border x:Name="EditorInspectorPanel" Grid.Column="2" Style="{StaticResource CardBorderStyle}" Padding="18,10">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+     <StackPanel Margin="0,0,10,0">
+      <Grid Margin="0,0,0,4">
+       <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
+       </Grid.ColumnDefinitions>
+       <TextBlock Grid.Column="0" Text="{DynamicResource UiReviewTranslation}" FontWeight="Bold" FontSize="21" Foreground="{DynamicResource TextPrimary}"/>
+       <TextBlock Grid.Column="1" x:Name="DeskRowPosition" Style="{StaticResource TabularMonoTextStyle}" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="8,0" ToolTip="{DynamicResource UiRowPosition}"/>
+       <TextBlock Grid.Column="2" x:Name="InspectorLengthText" Text="" FontSize="11.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+      </Grid>
+      <TextBlock x:Name="ReviewReasonText" Visibility="Collapsed" Foreground="{DynamicResource WarningFg}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,4"/>
+      <TextBlock x:Name="InspectorMetaText" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Text="{DynamicResource UiChooseARowToEditIt}" FontSize="11.5" Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis" Margin="0,0,0,6"/>
+      <Border Style="{StaticResource SubtleCardBorderStyle}" Padding="10,7" Margin="0,0,0,8">
+       <TextBox x:Name="InspectorSourceText" FlowDirection="LeftToRight" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Background="Transparent" Padding="0" MaxHeight="82" VerticalScrollBarVisibility="Auto" FontSize="15"/>
+      </Border>
+      <StackPanel x:Name="InspectorTokensContainer" Visibility="Collapsed" Margin="0,0,0,8">
+       <Grid Margin="0,0,0,5">
+        <Grid.ColumnDefinitions>
+         <ColumnDefinition Width="*"/>
+         <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <TextBlock Grid.Column="0" Text="{DynamicResource UiProtectedTokensClickToInsert}" FontSize="11.5" Foreground="{DynamicResource TextSecondary}"/>
+        <TextBlock Grid.Column="1" x:Name="InspectorTokenStatusText" FontSize="11.5" FontWeight="Medium"/>
+       </Grid>
+       <ItemsControl x:Name="InspectorTokensList">
+        <ItemsControl.ItemsPanel>
+         <ItemsPanelTemplate>
+          <WrapPanel/>
+         </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+         <DataTemplate>
+          <Button Tag="{Binding Token}" Click="OnInsertTokenChip" Padding="9,4" Margin="0,0,5,4" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FlowDirection="LeftToRight" ToolTip="{DynamicResource UiInsertTokenAtCursor}">
+           <TextBlock Text="{Binding Label}" FontWeight="Medium">
+            <TextBlock.Style>
+             <Style TargetType="TextBlock">
+              <Setter Property="Foreground" Value="{DynamicResource WarningFg}"/>
+              <Style.Triggers>
+               <DataTrigger Binding="{Binding IsSatisfied}" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource SuccessFg}"/>
+               </DataTrigger>
+              </Style.Triggers>
+             </Style>
+            </TextBlock.Style>
+           </TextBlock>
+          </Button>
+         </DataTemplate>
+        </ItemsControl.ItemTemplate>
+       </ItemsControl>
+      </StackPanel>
+      <Border x:Name="InspectorGlossaryAlertBorder" Background="{DynamicResource WarningBg}" BorderBrush="{DynamicResource WarningFg}" BorderThickness="1" CornerRadius="7" Padding="10,7" Margin="0,0,0,8" Visibility="Collapsed">
+       <TextBlock x:Name="InspectorGlossaryAlertText" Foreground="{DynamicResource WarningFg}" FontSize="11.5" FontWeight="Medium" TextWrapping="Wrap"/>
+      </Border>
+      <TextBlock x:Name="InspectorWarningText" Foreground="{DynamicResource DangerFg}" FontSize="12" FontWeight="Medium" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,0,0,8"/>
+      <TextBlock Text="{DynamicResource UiArabicTranslationAutosavedCtrlEnterTo}" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,4"/>
+      <TextBox x:Name="InspectorTargetBox" AutomationProperties.Name="{DynamicResource UiArabicTarget}" FlowDirection="RightToLeft" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="76" MaxHeight="145" VerticalScrollBarVisibility="Auto" FontSize="18" TextChanged="OnInspectorTargetChanged" KeyDown="OnInspectorTargetKeyDown" LostFocus="OnInspectorTargetLostFocus" Padding="10,6"/>
+      <Border x:Name="InspectorLengthGuardPanel" Background="{DynamicResource BgSubtle}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="7" Padding="10,7" Margin="0,6,0,0" Visibility="Collapsed">
+       <StackPanel>
+        <Grid Margin="0,0,0,5">
+         <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+         </Grid.ColumnDefinitions>
+         <TextBlock Grid.Column="0" x:Name="InspectorLengthGuardStatusText" FontSize="11.5" FontWeight="Medium" TextWrapping="Wrap" Margin="0,0,8,0"/>
+         <TextBlock Grid.Column="1" x:Name="InspectorLengthGuardBudgetText" FontSize="11" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+        </Grid>
+        <ProgressBar x:Name="InspectorLengthBar" Height="5" Minimum="0" Maximum="100" Value="0"/>
+       </StackPanel>
+      </Border>
+      <WrapPanel x:Name="InspectorEditActionsPanel" Margin="0,8,0,10">
+       <Button ToolTip="{DynamicResource UiEditorShortcuts}" Content="{DynamicResource UiApproveSelected}" Click="OnApproveAndAdvance" Style="{StaticResource PrimaryButtonStyle}" Padding="13,7" Margin="0,0,6,4"/>
+       <Button Content="{DynamicResource UiRetranslateWithAi}" Click="OnRetranslate" Padding="10,7" Margin="0,0,6,4"/>
+       <Button x:Name="SuggestFromMemory" Content="{DynamicResource UiTranslationMemory}" Click="OnSuggestMemory" Padding="10,7" Margin="0,0,0,4"/>
+      </WrapPanel>
+      <Border Background="{DynamicResource BgSubtle}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="3" HorizontalAlignment="Left" Margin="0,0,0,8" Visibility="Collapsed">
+       <WrapPanel>
+        <RadioButton x:Name="InspectorTabPreview" GroupName="InspectorSubTabs" Style="{StaticResource SegmentedRadioStyle}" Padding="11,5" FontSize="12" IsChecked="True" Checked="OnInspectorSubTabChanged" Content="{DynamicResource UiLivePreview}"/>
+        <RadioButton x:Name="InspectorTabContext" GroupName="InspectorSubTabs" Style="{StaticResource SegmentedRadioStyle}" Padding="11,5" FontSize="12" Checked="OnInspectorSubTabChanged" Content="{DynamicResource UiSceneAndGlossary}"/>
+       </WrapPanel>
+      </Border>
+      <StackPanel x:Name="InspectorPreviewSubPanel">
+       <Border x:Name="InspectorLivePreviewCard" Background="{DynamicResource BgSubtle}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="7" Padding="10,8">
+        <StackPanel>
+         <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+          <TextBlock Text="{DynamicResource UiWidth}" FontSize="11.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,2,5,2" ToolTip="{DynamicResource UiTextBoxWidthInCharacters}"/>
+          <RadioButton x:Name="PreviewWidth30" GroupName="PreviewBoxWidth" Style="{StaticResource FilterChipRadioStyle}" Padding="8,3" FontSize="11.5" Margin="0,2,4,2" Tag="30" Content="30" FlowDirection="LeftToRight" Click="OnPreviewBoxWidth"/>
+          <RadioButton x:Name="PreviewWidth45" GroupName="PreviewBoxWidth" Style="{StaticResource FilterChipRadioStyle}" Padding="8,3" FontSize="11.5" Margin="0,2,4,2" Tag="45" Content="45" FlowDirection="LeftToRight" IsChecked="True" Click="OnPreviewBoxWidth"/>
+          <RadioButton x:Name="PreviewWidth60" GroupName="PreviewBoxWidth" Style="{StaticResource FilterChipRadioStyle}" Padding="8,3" FontSize="11.5" Margin="0,2,4,2" Tag="60" Content="60" FlowDirection="LeftToRight" Click="OnPreviewBoxWidth"/>
+          <Border Width="1" Height="16" Background="{DynamicResource BorderSubtle}" VerticalAlignment="Center" Margin="4,0,8,0"/>
+          <RadioButton x:Name="PreviewModeShaped" GroupName="PreviewMode" Style="{StaticResource FilterChipRadioStyle}" Padding="8,3" FontSize="11.5" Margin="0,2,4,2" Tag="shaped" Content="{DynamicResource UiPreShaped}" IsChecked="True" Click="OnPreviewMode"/>
+          <RadioButton x:Name="PreviewModeLogical" GroupName="PreviewMode" Style="{StaticResource FilterChipRadioStyle}" Padding="8,3" FontSize="11.5" Margin="0,2,0,2" Tag="logical" Content="{DynamicResource UiLogicalArabic}" Click="OnPreviewMode"/>
+         </WrapPanel>
+         <TextBlock x:Name="InspectorLivePreviewSummary" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+         <Border Background="{DynamicResource HudBg}" BorderBrush="{DynamicResource HudBorder}" BorderThickness="1.2" CornerRadius="8" Padding="12,9">
+          <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+           <TextBlock x:Name="InspectorLivePreviewText" FlowDirection="LeftToRight" TextAlignment="Right" TextWrapping="NoWrap" Foreground="{DynamicResource HudText}" FontSize="14.5" MinHeight="22"/>
+          </ScrollViewer>
+         </Border>
+        </StackPanel>
+       </Border>
+      </StackPanel>
+      <Expander x:Name="SceneContextExpander" Header="{DynamicResource UiSceneAndGlossary}" IsExpanded="False" Margin="0,8,0,0">
+       <StackPanel x:Name="InspectorContextSubPanel">
+        <TextBlock Text="{DynamicResource UiSceneContext}" FontWeight="Medium" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" Margin="0,2,0,6"/>
+        <ItemsControl x:Name="InspectorNeighborsList">
+         <ItemsControl.ItemTemplate>
+          <DataTemplate>
+           <Border BorderThickness="1" CornerRadius="7" Padding="10,6" Margin="0,0,0,5">
+            <Border.Style>
+             <Style TargetType="Border">
+              <Setter Property="Background" Value="{DynamicResource BgElevated}"/>
+              <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}"/>
+              <Style.Triggers>
+               <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                <Setter Property="Background" Value="{DynamicResource AccentSoft}"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource AccentIndicator}"/>
+               </DataTrigger>
+              </Style.Triggers>
+             </Style>
+            </Border.Style>
+            <StackPanel>
+             <TextBlock Text="{Binding Source}" FlowDirection="LeftToRight" FontSize="11" Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis"/>
+             <TextBlock Text="{Binding TargetPreview}" FlowDirection="{Binding TargetDirection}" FontSize="12.5" TextTrimming="CharacterEllipsis" Margin="0,2,0,0">
+              <TextBlock.Style>
+               <Style TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
+                <Style.Triggers>
+                 <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                  <Setter Property="Foreground" Value="{DynamicResource AccentIndicator}"/>
+                  <Setter Property="FontWeight" Value="Medium"/>
+                 </DataTrigger>
+                </Style.Triggers>
+               </Style>
+              </TextBlock.Style>
+             </TextBlock>
+            </StackPanel>
+           </Border>
+          </DataTemplate>
+         </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <Border x:Name="InspectorQuickGlossaryCard" Margin="0,8,0,0" Padding="11,9">
+         <StackPanel>
+          <TextBlock Text="{DynamicResource UiQuickGlossaryEntry}" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,6"/>
+          <Grid>
+           <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+           </Grid.ColumnDefinitions>
+           <TextBox Grid.Column="0" x:Name="QuickTermSource" FlowDirection="LeftToRight" FontSize="12" Margin="0,0,5,0" ToolTip="{DynamicResource UiSourceTerm}"/>
+           <TextBox Grid.Column="1" x:Name="QuickTermTarget" FlowDirection="RightToLeft" FontSize="12" Margin="2,0,6,0" ToolTip="{DynamicResource UiApprovedArabicTranslation}"/>
+           <Button Grid.Column="2" Content="{DynamicResource UiPinTerm}" Click="OnQuickPinGlossary" FontSize="11.5" Padding="11,6" Margin="0"/>
+          </Grid>
+         </StackPanel>
+        </Border>
+       </StackPanel>
+      </Expander>
+     </StackPanel>
+    </ScrollViewer>
+   </Border>
+  </Grid>
+ </Grid>
+</UserControl>
