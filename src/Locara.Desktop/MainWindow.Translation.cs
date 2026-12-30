@@ -11,18 +11,9 @@ namespace Locara.Desktop;
 
 public partial class MainWindow
 {
-    private static string ProviderSettingsPath => Path.Combine(UserData, "provider.json");
-    private static string ProviderProfilesPath => Path.Combine(UserData, "provider-profiles.json");
-
-    private sealed record ProviderSettings(string Provider, string Model, string? BaseUrl, string Region,
-        int MaxCharacters, int MaxRequests, string? CertificateSha256 = null, bool JsonMode = false, int TimeoutSeconds = 0);
-
     private static string DisplayProfileName(string name) => SavedProviderProfile.FormatDisplayName(name);
 
-    private sealed record ProviderProfilesFile(string ActiveProfileId, int MaxCharacters, int MaxRequests,
-        List<SavedProviderProfile> Profiles, bool UnlimitedBudget = true);
-
-    private (int Characters, int Requests, bool Unlimited) savedBudget = (500000, 500, true);
+    private ProviderBudget savedBudget = ProviderProfileStore.DefaultBudget;
     private bool loadingProfile;
     private List<SavedProviderProfile> savedProfiles = [];
     private string activeProfileId = "default";
@@ -34,39 +25,19 @@ public partial class MainWindow
     {
         try
         {
-            ProviderProfilesFile? loaded = null;
-            if (File.Exists(ProviderProfilesPath))
+            var loaded = ProviderProfileStore.Load(UserData);
+            savedProfiles = loaded.Profiles;
+            activeProfileId = loaded.ActiveProfileId;
+            if (loaded.HasLoadedBudget)
             {
-                loaded = JsonSerializer.Deserialize<ProviderProfilesFile>(File.ReadAllText(ProviderProfilesPath));
+                CharacterBudget.Text = loaded.Budget.Characters.ToString();
+                RequestBudget.Text = loaded.Budget.Requests.ToString();
+                savedBudget = loaded.Budget;
+                if (UnlimitedBudget != null) UnlimitedBudget.IsChecked = loaded.Budget.Unlimited;
             }
-            else if (File.Exists(ProviderSettingsPath))
+            else if (UnlimitedBudget != null)
             {
-                var legacy = JsonSerializer.Deserialize<ProviderSettings>(File.ReadAllText(ProviderSettingsPath));
-                if (legacy != null)
-                {
-                    loaded = new ProviderProfilesFile("default", legacy.MaxCharacters, legacy.MaxRequests,
-                    [
-                        new SavedProviderProfile("default", "الافتراضي", legacy.Provider, legacy.Model,
-                            legacy.BaseUrl, legacy.Region, legacy.CertificateSha256, legacy.JsonMode)
-                    ]);
-                }
-            }
-
-            if (loaded is { Profiles.Count: > 0 })
-            {
-                savedProfiles = loaded.Profiles;
-                activeProfileId = savedProfiles.Any(p => p.Id == loaded.ActiveProfileId)
-                    ? loaded.ActiveProfileId : savedProfiles[0].Id;
-                CharacterBudget.Text = (loaded.MaxCharacters > 0 ? loaded.MaxCharacters : 500000).ToString();
-                RequestBudget.Text = (loaded.MaxRequests > 0 ? loaded.MaxRequests : 500).ToString();
-                savedBudget = (int.Parse(CharacterBudget.Text), int.Parse(RequestBudget.Text), loaded.UnlimitedBudget);
-                if (UnlimitedBudget != null) UnlimitedBudget.IsChecked = loaded.UnlimitedBudget;
-            }
-            else
-            {
-                savedProfiles = [new SavedProviderProfile("default", "الافتراضي", "openai-compatible", "", null, "")];
-                activeProfileId = "default";
-                if (UnlimitedBudget != null) UnlimitedBudget.IsChecked = true;
+                UnlimitedBudget.IsChecked = true;
             }
 
             BindProfileSelector();
@@ -76,7 +47,7 @@ public partial class MainWindow
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
-            savedProfiles = [new SavedProviderProfile("default", "الافتراضي", "openai-compatible", "", null, "")];
+            savedProfiles = [ProviderProfileStore.DefaultProfile()];
             activeProfileId = "default";
             BindProfileSelector();
             ApplyProfileToUi(ActiveProfile);
@@ -155,10 +126,7 @@ public partial class MainWindow
 
     private void AddProviderProfile(object sender, RoutedEventArgs e)
     {
-        int n = savedProfiles.Count + 1;
-        string name = (StudioStrings.English ? $"Connection {n}" : $"اتصال {n}");
-        while (savedProfiles.Any(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
-            name = (StudioStrings.English ? $"Connection {++n}" : $"اتصال {++n}");
+        string name = ProviderProfileStore.NextUniqueProfileName(savedProfiles, StudioStrings.English);
         var created = new SavedProviderProfile(Guid.NewGuid().ToString("N"), name, "openai-compatible", "", null, "");
         savedProfiles.Add(created);
         activeProfileId = created.Id;
@@ -209,17 +177,10 @@ public partial class MainWindow
     {
         try
         {
-            var budget = savedBudget;
-            if (saveBudget)
-            {
-                budget.Unlimited = UnlimitedBudget.IsChecked == true;
-                if (int.TryParse(CharacterBudget.Text, out int c) && c > 0 &&
-                    int.TryParse(RequestBudget.Text, out int r) && r > 0)
-                    (budget.Characters, budget.Requests) = (c, r);
-                else if (!budget.Unlimited) return false;
-            }
-            var file = new ProviderProfilesFile(activeProfileId, budget.Characters, budget.Requests, savedProfiles, budget.Unlimited);
-            WriteProviderSetting(ProviderProfilesPath, JsonSerializer.Serialize(file));
+            if (!ProviderProfileStore.TryUpdateBudget(savedBudget, saveBudget, UnlimitedBudget.IsChecked == true,
+                CharacterBudget.Text, RequestBudget.Text, out var budget))
+                return false;
+            ProviderProfileStore.Save(UserData, activeProfileId, budget, savedProfiles);
             savedBudget = budget;
             return true;
         }
@@ -230,45 +191,11 @@ public partial class MainWindow
         }
     }
 
-    private Dictionary<string, ProviderOptions> BuildProviderProfiles(ProviderOptions primary)
-    {
-        var map = new Dictionary<string, ProviderOptions>(StringComparer.OrdinalIgnoreCase);
-        foreach (var profile in savedProfiles)
-        {
-            if (profile.Id == activeProfileId)
-            {
-                map[profile.Name] = primary;
-                continue;
-            }
-            var raw = new ProviderOptions(profile.Provider, profile.Model, "", profile.BaseUrl, profile.Region,
-                BatchSize: primary.BatchSize, MaxCharacters: primary.MaxCharacters, MaxRequests: primary.MaxRequests,
-                CertificateSha256: profile.CertificateSha256, JsonMode: profile.JsonMode, TimeoutSeconds: profile.TimeoutSeconds);
-            string key = "";
-            try { if (profile.RememberKey != false) key = ProviderCredentials.Read(raw, profile.Id); } catch { }
-            map[profile.Name] = raw with { ApiKey = key };
-        }
-        return map;
-    }
+    private Dictionary<string, ProviderOptions> BuildProviderProfiles(ProviderOptions primary) =>
+        ProviderProfileStore.BuildOptionsMap(savedProfiles, activeProfileId, primary, ProviderCredentials.Read);
 
-    private IReadOnlyList<string> GetModelsForProfile(string? profileName)
-    {
-        SavedProviderProfile? profile = string.IsNullOrWhiteSpace(profileName)
-            ? ActiveProfile
-            : savedProfiles.FirstOrDefault(p => p.Name.Equals(profileName.Trim(), StringComparison.OrdinalIgnoreCase));
-        var models = new List<string>();
-        if (profile == null) return models;
-        if (profile.Id == activeProfileId && !string.IsNullOrWhiteSpace(Model.Text))
-            models.Add(Model.Text.Trim());
-        else if (!string.IsNullOrWhiteSpace(profile.Model))
-            models.Add(profile.Model.Trim());
-        if (profile.CachedModels != null)
-        {
-            foreach (string m in profile.CachedModels)
-                if (!string.IsNullOrWhiteSpace(m) && !models.Contains(m, StringComparer.OrdinalIgnoreCase))
-                    models.Add(m);
-        }
-        return models;
-    }
+    private IReadOnlyList<string> GetModelsForProfile(string? profileName) =>
+        ProviderProfileStore.GetModelsForProfile(savedProfiles, activeProfileId, Model.Text, profileName);
 
     private void RefreshSavedKeyIndicator()
     {
@@ -276,51 +203,28 @@ public partial class MainWindow
         catch { KeepApiKey.IsChecked = false; }
     }
 
-    private ProviderOptions ReadConnection(bool useSavedKey = true, bool allowIncomplete = false)
-    {
-        int timeoutSeconds = 0;
-        if (RequestTimeoutInput != null
-            && int.TryParse((RequestTimeoutInput.Text ?? "").Trim(), out int parsedTimeout)
-            && parsedTimeout > 0)
-        {
-            timeoutSeconds = Math.Clamp(parsedTimeout, ApiProvider.MinTimeoutSeconds, ApiProvider.MaxTimeoutSeconds);
-        }
+    private ProviderConnectionInput ReadConnectionInput() => new(
+        Selected(Provider),
+        Model.Text,
+        ApiKey.Password,
+        ApiUrl.Text,
+        Region.Text,
+        CertificateSha256.Text,
+        JsonMode.IsChecked == true,
+        RequestTimeoutInput?.Text);
 
-        var options = new ProviderOptions(Selected(Provider), Model.Text.Trim(), ApiKey.Password,
-            string.IsNullOrWhiteSpace(ApiUrl.Text) ? null : ApiUrl.Text.Trim(), Region.Text.Trim(),
-            CertificateSha256: CertificateSha256.Text.Trim(), JsonMode: JsonMode.IsChecked == true,
-            TimeoutSeconds: timeoutSeconds);
-        if (allowIncomplete && (options.Provider == "azure" || (options.Provider == "openai-compatible" && string.IsNullOrWhiteSpace(options.BaseUrl))))
-            return options;
-        ApiProvider.ResolveBaseAddress(options);
-        return useSavedKey && options.ApiKey.Length == 0 && ActiveProfile.RememberKey != false
-            ? options with { ApiKey = ProviderCredentials.Read(options, activeProfileId) }
-            : options;
-    }
+    private ProviderOptions ReadConnection(bool useSavedKey = true, bool allowIncomplete = false) =>
+        ProviderProfileStore.BuildConnectionOptions(ReadConnectionInput(), ActiveProfile, useSavedKey, allowIncomplete, ProviderCredentials.Read);
 
-    private ProviderOptions ReadProvider(bool team = false)
-    {
-        var connection = ReadConnection(allowIncomplete: team);
-        if (!team) ProviderReadiness.RequireKey(connection);
-        if (!int.TryParse(RequestTimeoutInput.Text, out int timeout) || timeout < ApiProvider.MinTimeoutSeconds || timeout > ApiProvider.MaxTimeoutSeconds)
-            throw new ArgumentException((StudioStrings.English ? $"Enter a request timeout in seconds ({ApiProvider.MinTimeoutSeconds}–{ApiProvider.MaxTimeoutSeconds})." : $"أدخل مهلة طلب صالحة بالثواني ({ApiProvider.MinTimeoutSeconds}–{ApiProvider.MaxTimeoutSeconds})."));
-        int maxCharacters = int.MaxValue;
-        int maxRequests = int.MaxValue;
-        if (UnlimitedBudget.IsChecked != true)
-        {
-            if (!int.TryParse(CharacterBudget.Text, out maxCharacters) || maxCharacters <= 0
-                || !int.TryParse(RequestBudget.Text, out maxRequests) || maxRequests <= 0)
-                throw new SetupException(SetupPage.Budget, StudioStrings.L("أدخل حدّاً موجباً للأحرف والطلبات أو فعّل خيار «بلا سقف».", "Enter positive character and request limits or enable unlimited use."));
-        }
-        var options = connection with
-        {
-            BatchSize = SelectedBatchSize(),
-            MaxCharacters = maxCharacters,
-            MaxRequests = maxRequests
-        };
-        if (!team) ApiProvider.ResolveEndpoint(options);
-        return options;
-    }
+    private ProviderOptions ReadProvider(bool team = false) =>
+        ProviderProfileStore.BuildProviderOptions(
+            ReadConnection(allowIncomplete: team),
+            RequestTimeoutInput.Text,
+            UnlimitedBudget.IsChecked == true,
+            CharacterBudget.Text,
+            RequestBudget.Text,
+            SelectedBatchSize(),
+            team);
 
     private void ResetModelCatalog()
     {
@@ -330,16 +234,9 @@ public partial class MainWindow
         ModelListStatus.Visibility = Visibility.Collapsed;
     }
 
-    private static string CertificatePath(Uri address) => Path.Combine(UserData, "server-certificates",
-        Identity.Hash(Encoding.UTF8.GetBytes(address.GetLeftPart(UriPartial.Authority))) + ".sha256");
-
     private string ReadSavedCertificate()
     {
-        if (Selected(Provider) != "openai-compatible"
-            || !Uri.TryCreate(ApiUrl.Text.Trim(), UriKind.Absolute, out var address) || address.Scheme != Uri.UriSchemeHttps)
-            return "";
-        string path = CertificatePath(address);
-        try { return File.Exists(path) ? File.ReadAllText(path).Trim() : ""; }
+        try { return ProviderProfileStore.ReadSavedCertificate(UserData, Selected(Provider), ApiUrl.Text); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             Notify(StudioStrings.L("تعذّرت قراءة بصمة شهادة الخادم المحفوظة.", "Cannot read the saved server certificate fingerprint."), NoticeKind.Error);
@@ -347,28 +244,8 @@ public partial class MainWindow
         }
     }
 
-    private static void SaveCertificate(Uri address, string? fingerprint)
-    {
-        string path = CertificatePath(address);
-        if (string.IsNullOrWhiteSpace(fingerprint))
-        {
-            if (File.Exists(path)) File.Delete(path);
-            return;
-        }
-        WriteProviderSetting(path, fingerprint);
-    }
-
-    private static void WriteProviderSetting(string path, string content)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string staging = path + "." + Guid.NewGuid().ToString("N");
-        try
-        {
-            File.WriteAllText(staging, content);
-            File.Move(staging, path, overwrite: true);
-        }
-        finally { if (File.Exists(staging)) File.Delete(staging); }
-    }
+    private static void SaveCertificate(Uri address, string? fingerprint) =>
+        ProviderProfileStore.SaveCertificate(UserData, address, fingerprint);
 
     private async void FetchModels(object sender, RoutedEventArgs e)
     {
@@ -491,12 +368,10 @@ public partial class MainWindow
             }
 
             KeepApiKey.IsChecked = effectiveKeepKey;
-            var settings = new ProviderSettings(options.Provider, options.Model, options.BaseUrl, options.Region ?? "",
-                savedBudget.Characters, savedBudget.Requests, options.CertificateSha256, options.JsonMode, options.TimeoutSeconds);
             var address = ApiProvider.ResolveBaseAddress(options);
             if (options.Provider == "openai-compatible" && address.Scheme == Uri.UriSchemeHttps)
                 SaveCertificate(address, options.CertificateSha256);
-            WriteProviderSetting(ProviderSettingsPath, JsonSerializer.Serialize(settings));
+            ProviderProfileStore.SaveLegacySettings(UserData, options, savedBudget);
 
             BindProfileSelector();
             ProfileNameInput.Text = DisplayProfileName(profileName);

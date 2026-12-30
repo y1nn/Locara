@@ -47,8 +47,6 @@ public partial class MainWindow
         }
     }
 
-    private sealed record TokenChipItem(string Token, string Label, bool IsSatisfied);
-
     private sealed record NeighborRowItem(string Source, string TargetPreview, bool IsCurrent, FlowDirection TargetDirection);
 
     private readonly ObservableCollection<LiveSampleItem> liveSamples = [];
@@ -510,12 +508,20 @@ public partial class MainWindow
     private void UpdateEditorAttention()
     {
         if (BotNotesAuditBanner == null) return;
-        Border? active = editorRunLocked ? EditorReadOnlyRunBanner : ReviewStatus switch
+        var kind = EditorViewLogic.ResolveAttentionBanner(
+            editorRunLocked,
+            ReviewStatus,
+            lastGlossaryAudit is { ViolatingUnitCount: > 0 },
+            lastQaReport is { LengthWarnings.Count: > 0 },
+            botNoteUnitIds.Count > 0,
+            editorDraftCount);
+        Border? active = kind switch
         {
-            "glossary" when lastGlossaryAudit is { ViolatingUnitCount: > 0 } => GlossaryAuditBanner,
-            "length" when lastQaReport is { LengthWarnings.Count: > 0 } => LengthAuditBanner,
-            "bot-notes" when botNoteUnitIds.Count > 0 => BotNotesAuditBanner,
-            _ when editorDraftCount > 0 => DraftsActionPanel,
+            EditorAttentionBannerKind.ReadOnlyRun => EditorReadOnlyRunBanner,
+            EditorAttentionBannerKind.GlossaryAudit => GlossaryAuditBanner,
+            EditorAttentionBannerKind.LengthAudit => LengthAuditBanner,
+            EditorAttentionBannerKind.BotNotesAudit => BotNotesAuditBanner,
+            EditorAttentionBannerKind.Drafts => DraftsActionPanel,
             _ => null
         };
         foreach (var panel in new[] { EditorReadOnlyRunBanner, GlossaryAuditBanner, LengthAuditBanner, BotNotesAuditBanner, DraftsActionPanel })
@@ -567,7 +573,7 @@ public partial class MainWindow
         inspectorDebounceTimer?.Stop();
         if (InspectorSourceText == null) return;
         ShowReviewReason(row);
-        DeskRowPosition.Text = row == null ? "" : $"{offset + Rows.SelectedIndex + 1:N0} / {lastEditorTotalCount:N0}";
+        DeskRowPosition.Text = row == null ? "" : EditorViewLogic.FormatRowPosition(offset, Rows.SelectedIndex, lastEditorTotalCount);
         updatingInspector = true;
         try
         {
@@ -587,50 +593,16 @@ public partial class MainWindow
             }
 
             InspectorTargetBox.IsEnabled = work == null;
-            ContentCategory rowCat = ContentCategoryClassifier.ClassifyUnit(row, scannedEngine);
-            string catLabel = !English ? ContentCategoryClassifier.GetShortArabicLabel(rowCat) : rowCat switch
-            {
-                ContentCategory.DialogueAndSubtitles => "Dialogue",
-                ContentCategory.UiAndSettings => "Menus",
-                ContentCategory.LoreQuestsAndItems => "Quests and items",
-                _ => "General"
-            };
-            ContentCategory selectedStage2 = ReadSelectedContentCategories();
-            string excludedPart = selectedStage2 != ContentCategory.All
-                && (rowCat & selectedStage2) == ContentCategory.None
-                ? StudioStrings.L(" · خارج فئات التعريب المختارة", " · Outside selected categories")
-                : "";
-            string contextPart = string.IsNullOrWhiteSpace(row.Context) ? "" : $" · {row.Context}";
-            string state = row.Status switch
-            {
-                "approved" => L("معتمد", "Approved"),
-                "pending" => L("معلّق", "Pending"),
-                "conflict" => L("تعارض", "Conflict"),
-                _ => L("مسودة", "Draft")
-            };
-            InspectorMetaText.Text = $"{state} · [{catLabel}] · {row.Path} · {row.Locator}{contextPart}{excludedPart}";
+            InspectorMetaText.Text = EditorViewLogic.FormatInspectorMeta(row, scannedEngine, ReadSelectedContentCategories(), English);
             InspectorSourceText.Text = row.Source;
             InspectorTargetBox.Text = row.Target;
             UpdateInspectorTokenAndLengthState(row, row.Source, row.Target, row.Warning, includeGlossary: true);
 
             var pageUnits = Rows.Items.OfType<Unit>().ToList();
-            int idx = pageUnits.IndexOf(row);
-            var neighbors = new List<NeighborRowItem>();
-            if (idx >= 0)
-            {
-                int start = Math.Max(0, idx - 2);
-                int end = Math.Min(pageUnits.Count - 1, idx + 2);
-                for (int i = start; i <= end; i++)
-                {
-                    var u = pageUnits[i];
-                    if (i != idx && !string.Equals(u.Path, row.Path, StringComparison.Ordinal)) continue;
-                    bool isCurrent = i == idx;
-                    string tgt = string.IsNullOrWhiteSpace(u.Target) ? StudioStrings.L("(بانتظار الترجمة)", "(awaiting translation)") : u.Target;
-                    neighbors.Add(new NeighborRowItem(u.Source, tgt, isCurrent,
-                        English && string.IsNullOrWhiteSpace(u.Target) ? FlowDirection.LeftToRight : FlowDirection.RightToLeft));
-                }
-            }
-            InspectorNeighborsList.ItemsSource = neighbors;
+            InspectorNeighborsList.ItemsSource = EditorViewLogic.BuildNeighborSlice(pageUnits, row, English)
+                .Select(n => new NeighborRowItem(n.Source, n.TargetPreview, n.IsCurrent,
+                    n.UseRtlDirection ? FlowDirection.RightToLeft : FlowDirection.LeftToRight))
+                .ToList();
         }
         finally
         {
@@ -643,14 +615,14 @@ public partial class MainWindow
     {
         if (InspectorGlossaryAlertBorder == null) return;
         var glossaryViolations = GlossaryConsistencyChecker.CheckUnit(source, target, cachedManualGlossary, scannedEngine);
-        if (glossaryViolations.Count == 0)
+        string alert = EditorViewLogic.FormatGlossaryAlert(glossaryViolations, StudioStrings.English);
+        if (alert.Length == 0)
         {
             InspectorGlossaryAlertBorder.Visibility = Visibility.Collapsed;
         }
         else
         {
-            InspectorGlossaryAlertText.Text = StudioStrings.L("مخالفة معجم يدوي: ", "Manual glossary mismatch · ") + string.Join(" · ",
-                glossaryViolations.Select(v => (StudioStrings.English ? $"{v.TermSource} → expected {v.ExpectedArabic}" : $"«{v.TermSource}» ← المطلوب «{v.ExpectedArabic}»")));
+            InspectorGlossaryAlertText.Text = alert;
             InspectorGlossaryAlertBorder.Visibility = Visibility.Visible;
         }
     }
@@ -691,46 +663,25 @@ public partial class MainWindow
 
     private void UpdateInspectorTokenAndLengthState(Unit? row, string source, string target, string savedWarning, bool includeGlossary = true)
     {
-        var lengthEval = UiLengthGuard.Evaluate(source, target, row?.Context, row?.Locator, scannedEngine);
-        InspectorLengthText.Text = lengthEval.Severity != UiLengthSeverity.NotApplicable && lengthEval.RecommendedMaxLength > 0
-            ? $"{lengthEval.VisibleTargetLength:N0} / {lengthEval.VisibleSourceLength:N0} {L("حرف","chars")} (UI ≤{lengthEval.RecommendedMaxLength:N0})"
-            : $"{target.Length:N0} / {source.Length:N0} {L("حرف","chars")}";
+        var lengthGuard = EditorViewLogic.BuildLengthGuardPresentation(row, source, target, scannedEngine, English);
+        InspectorLengthText.Text = lengthGuard.LengthText;
 
         if (InspectorLengthGuardPanel != null)
         {
-            if (lengthEval.Severity == UiLengthSeverity.NotApplicable || string.IsNullOrWhiteSpace(target))
+            if (!lengthGuard.ShowPanel)
             {
                 InspectorLengthGuardPanel.Visibility = Visibility.Collapsed;
             }
             else
             {
                 InspectorLengthGuardPanel.Visibility = Visibility.Visible;
-                InspectorLengthBar.Value = lengthEval.FillPercent;
-                InspectorLengthGuardStatusText.Text = English ? $"UI length · {lengthEval.Severity}" : lengthEval.Summary;
-                InspectorLengthGuardBudgetText.Text = $"{lengthEval.VisibleTargetLength:N0} / ≤{lengthEval.RecommendedMaxLength:N0}";
-
-                string fgKey = lengthEval.Severity switch
-                {
-                    UiLengthSeverity.Overflow => "DangerFg",
-                    UiLengthSeverity.Warning => "WarningFg",
-                    _ => "SuccessFg"
-                };
-                string bgKey = lengthEval.Severity switch
-                {
-                    UiLengthSeverity.Overflow => "DangerBg",
-                    UiLengthSeverity.Warning => "WarningBg",
-                    _ => "BgSubtle"
-                };
-                string borderKey = lengthEval.Severity switch
-                {
-                    UiLengthSeverity.Overflow => "DangerFg",
-                    UiLengthSeverity.Warning => "WarningFg",
-                    _ => "BorderSubtle"
-                };
-                InspectorLengthGuardPanel.SetResourceReference(Border.BackgroundProperty, bgKey);
-                InspectorLengthGuardPanel.SetResourceReference(Border.BorderBrushProperty, borderKey);
-                InspectorLengthGuardStatusText.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
-                InspectorLengthBar.SetResourceReference(ProgressBar.ForegroundProperty, fgKey);
+                InspectorLengthBar.Value = lengthGuard.FillPercent;
+                InspectorLengthGuardStatusText.Text = lengthGuard.StatusText;
+                InspectorLengthGuardBudgetText.Text = lengthGuard.BudgetText;
+                InspectorLengthGuardPanel.SetResourceReference(Border.BackgroundProperty, lengthGuard.BackgroundKey);
+                InspectorLengthGuardPanel.SetResourceReference(Border.BorderBrushProperty, lengthGuard.BorderKey);
+                InspectorLengthGuardStatusText.SetResourceReference(TextBlock.ForegroundProperty, lengthGuard.ForegroundKey);
+                InspectorLengthBar.SetResourceReference(ProgressBar.ForegroundProperty, lengthGuard.ForegroundKey);
             }
         }
 
@@ -747,12 +698,7 @@ public partial class MainWindow
         else
         {
             InspectorTokensContainer.Visibility = Visibility.Visible;
-            var chips = inspections.Select(t =>
-            {
-                string countBadge = t.ExpectedCount > 1 ? $" ({t.PresentCount}/{t.ExpectedCount})" : (t.IsSatisfied ? " ✓" : "");
-                return new TokenChipItem(t.Token, t.Token + countBadge, t.IsSatisfied);
-            }).ToList();
-            InspectorTokensList.ItemsSource = chips;
+            InspectorTokensList.ItemsSource = EditorViewLogic.BuildTokenChips(inspections);
 
             bool allOk = liveValidation.Length == 0;
             InspectorTokenStatusText.Text = allOk ? StudioStrings.L("✓ الرموز سليمة", "✓ Placeholders valid") : StudioStrings.Diagnostic(liveValidation);
@@ -895,77 +841,149 @@ public partial class MainWindow
 
     private TabItem? lastNonSettingsStage;
 
+    private static StudioKey MapStudioKey(Key key) => key switch
+    {
+        Key.D0 => StudioKey.D0,
+        Key.D1 => StudioKey.D1,
+        Key.D2 => StudioKey.D2,
+        Key.D3 => StudioKey.D3,
+        Key.D4 => StudioKey.D4,
+        Key.D5 => StudioKey.D5,
+        Key.D6 => StudioKey.D6,
+        Key.D7 => StudioKey.D7,
+        Key.D8 => StudioKey.D8,
+        Key.D9 => StudioKey.D9,
+        Key.OemComma => StudioKey.OemComma,
+        Key.Escape => StudioKey.Escape,
+        Key.M => StudioKey.M,
+        Key.F => StudioKey.F,
+        Key.Enter => StudioKey.Enter,
+        Key.F2 => StudioKey.F2,
+        Key.Up => StudioKey.Up,
+        Key.Down => StudioKey.Down,
+        _ => StudioKey.Other
+    };
+
+    private static StudioModifiers MapStudioModifiers(ModifierKeys modifiers)
+    {
+        StudioModifiers result = StudioModifiers.None;
+        if ((modifiers & ModifierKeys.Control) != 0) result |= StudioModifiers.Control;
+        if ((modifiers & ModifierKeys.Alt) != 0) result |= StudioModifiers.Alt;
+        if ((modifiers & ModifierKeys.Shift) != 0) result |= StudioModifiers.Shift;
+        if ((modifiers & ModifierKeys.Windows) != 0) result |= StudioModifiers.Windows;
+        return result;
+    }
+
+    private StudioStage StageForTab(TabItem? tab) => tab == FilesPage ? StudioStage.Files
+        : tab == TranslationPage ? StudioStage.Translation
+        : tab == EditorPage ? StudioStage.Editor
+        : tab == PackagesPage ? StudioStage.Packages
+        : tab == SettingsPage ? StudioStage.Settings
+        : StudioStage.Library;
+
+    private TabItem TabForStage(StudioStage stage) => stage switch
+    {
+        StudioStage.Files => FilesPage,
+        StudioStage.Translation => TranslationPage,
+        StudioStage.Editor => EditorPage,
+        StudioStage.Packages => PackagesPage,
+        StudioStage.Settings => SettingsPage,
+        _ => LibraryPage
+    };
+
+    private bool IsStageNavEnabled(StudioStage stage) => stage switch
+    {
+        StudioStage.Library => NavLibrary.IsEnabled,
+        StudioStage.Files => NavFiles.IsEnabled,
+        StudioStage.Translation => NavTranslation.IsEnabled,
+        StudioStage.Editor => NavEditor.IsEnabled,
+        StudioStage.Packages => NavPackages.IsEnabled,
+        StudioStage.Settings => NavSettings.IsEnabled,
+        _ => false
+    };
+
     private void WindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
         Key key = e.Key == Key.System ? e.SystemKey : e.Key;
         ModifierKeys modifiers = Keyboard.Modifiers;
-        if (modifiers == ModifierKeys.Control && key is >= Key.D0 and <= Key.D4)
+        bool hasOverlay = modifiers == ModifierKeys.None && key == Key.Escape && Tabs.SelectedItem == SettingsPage
+            && (InputManager.Current.IsInMenuMode || HasOpenOverlay(AtlasHeader) || HasOpenOverlay(Tabs));
+        var context = new ShortcutContext(
+            ActiveStage: StageForTab(Tabs.SelectedItem as TabItem),
+            TabsEnabled: Tabs.IsEnabled,
+            IsStageEnabled: IsStageNavEnabled,
+            HasOpenOverlayOrMenu: hasOverlay,
+            IsRunning: work != null,
+            CanSuggestMemory: SuggestFromMemory.IsEnabled,
+            RowsHasKeyboardFocus: Rows.IsKeyboardFocusWithin,
+            InspectorTargetHasKeyboardFocus: InspectorTargetBox.IsKeyboardFocused);
+
+        var decision = KeyboardShortcutRouter.Resolve(MapStudioKey(key), MapStudioModifiers(modifiers), context);
+        if (!decision.Handled) return;
+
+        switch (decision.Action)
         {
-            (TabItem Page, RadioButton Button)[] stages =
-                [(LibraryPage, NavLibrary), (FilesPage, NavFiles), (TranslationPage, NavTranslation),
-                 (EditorPage, NavEditor), (PackagesPage, NavPackages)];
-            var stage = stages[key - Key.D0];
-            e.Handled = true;
-            if (Tabs.IsEnabled && stage.Button.IsEnabled) SelectStage(stage.Page);
-            return;
-        }
-        if (modifiers == ModifierKeys.Control && key == Key.OemComma)
-        {
-            e.Handled = true;
-            if (!Tabs.IsEnabled || !NavSettings.IsEnabled) return;
-            if (Tabs.SelectedItem == SettingsPage)
-                SelectStage(lastNonSettingsStage is { IsEnabled: true } prev ? prev : LibraryPage);
-            else
-            {
-                SelectStage(SettingsPage);
-            }
-            return;
-        }
-        if (modifiers == ModifierKeys.None && key == Key.Escape && Tabs.SelectedItem == SettingsPage)
-        {
-            if (InputManager.Current.IsInMenuMode || HasOpenOverlay(AtlasHeader) || HasOpenOverlay(Tabs)) return;
-            e.Handled = true;
-            SelectStage(lastNonSettingsStage is { IsEnabled: true } prev ? prev : LibraryPage);
-            return;
-        }
-        if (Tabs.SelectedItem != EditorPage) return;
-        if (modifiers == ModifierKeys.Control && key == Key.M && work == null && SuggestFromMemory.IsEnabled)
-        {
-            e.Handled = true;
-            SuggestMemory(SuggestFromMemory, new RoutedEventArgs());
-            return;
-        }
-        if (modifiers == ModifierKeys.Control && key == Key.F)
-        {
-            e.Handled = true;
-            Search.Focus();
-            Search.SelectAll();
-        }
-        else if (Rows.IsKeyboardFocusWithin && modifiers == ModifierKeys.None && key is Key.Enter or Key.F2)
-        {
-            e.Handled = InspectorTargetBox.Focus();
-        }
-        else if (InspectorTargetBox.IsKeyboardFocused)
-        {
-            if (modifiers == ModifierKeys.Control && key == Key.Enter)
-            {
+            case StudioShortcutAction.None:
+                e.Handled = true;
+                break;
+            case StudioShortcutAction.SelectStage:
+                e.Handled = true;
+                if (decision.TargetStage is { } target) SelectStage(TabForStage(target));
+                break;
+            case StudioShortcutAction.ToggleSettings:
+                e.Handled = true;
+                if (Tabs.SelectedItem == SettingsPage)
+                {
+                    var returnStage = KeyboardShortcutRouter.ResolveSettingsReturnStage(
+                        lastNonSettingsStage == null ? null : StageForTab(lastNonSettingsStage),
+                        lastNonSettingsStage?.IsEnabled == true);
+                    SelectStage(TabForStage(returnStage));
+                }
+                else
+                {
+                    SelectStage(SettingsPage);
+                }
+                break;
+            case StudioShortcutAction.CloseSettings:
+                e.Handled = true;
+                {
+                    var returnStage = KeyboardShortcutRouter.ResolveSettingsReturnStage(
+                        lastNonSettingsStage == null ? null : StageForTab(lastNonSettingsStage),
+                        lastNonSettingsStage?.IsEnabled == true);
+                    SelectStage(TabForStage(returnStage));
+                }
+                break;
+            case StudioShortcutAction.SuggestMemory:
+                e.Handled = true;
+                SuggestMemory(SuggestFromMemory, new RoutedEventArgs());
+                break;
+            case StudioShortcutAction.FocusSearch:
+                e.Handled = true;
+                Search.Focus();
+                Search.SelectAll();
+                break;
+            case StudioShortcutAction.FocusInspectorTarget:
+                e.Handled = InspectorTargetBox.Focus();
+                break;
+            case StudioShortcutAction.ApproveAndAdvance:
                 e.Handled = true;
                 ApproveSelectedAndAdvance();
-            }
-            else if (modifiers == ModifierKeys.Alt && key is Key.Up or Key.Down)
-            {
+                break;
+            case StudioShortcutAction.StepRowUp:
                 e.Handled = true;
-                StepInspectorRow(key == Key.Up ? -1 : 1);
-            }
-            else if (modifiers == ModifierKeys.Alt && key is >= Key.D1 and <= Key.D9)
-            {
-                int index = key - Key.D1;
+                StepInspectorRow(-1);
+                break;
+            case StudioShortcutAction.StepRowDown:
                 e.Handled = true;
-                if (index < InspectorTokensList.Items.Count && InspectorTokensList.Items[index] is TokenChipItem chip)
+                StepInspectorRow(1);
+                break;
+            case StudioShortcutAction.InsertTokenChip:
+                e.Handled = true;
+                if (decision.TokenChipIndex >= 0 && decision.TokenChipIndex < InspectorTokensList.Items.Count
+                    && InspectorTokensList.Items[decision.TokenChipIndex] is TokenChipItem chip)
                     InsertProtectedToken(chip.Token);
-            }
-            else if (modifiers == ModifierKeys.None && key == Key.Escape)
-            {
+                break;
+            case StudioShortcutAction.ExitInspectorFocus:
                 e.Handled = true;
                 if (FocusWriting.IsChecked == true)
                 {
@@ -973,7 +991,7 @@ public partial class MainWindow
                     ToggleWritingFocus(sender, e);
                 }
                 Rows.Focus();
-            }
+                break;
         }
     }
 

@@ -73,7 +73,9 @@ internal sealed record SavedProviderProfile(string Id, string Name, string Provi
 {
     public string DisplayName => FormatDisplayName(Name);
 
-    internal static string FormatDisplayName(string name) => !StudioStrings.English ? name : name switch
+    internal static string FormatDisplayName(string name) => FormatDisplayName(name, StudioStrings.English);
+
+    internal static string FormatDisplayName(string name, bool english) => !english ? name : name switch
     {
         "الافتراضي" => "Default",
         "Ollama (محلي)" => "Ollama (local)",

@@ -12,13 +12,8 @@ internal sealed class PlayerLanguageWindow : Window
 {
     internal string[] Locales { get; private set; } = [];
 
-    internal static string NameFor(string code)
-    {
-        if (code.Length == 0) return L("اللغة الأصلية (الإنجليزية عادةً)", "Original language (usually English)");
-        if (!English) return TargetLanguageSlotService.FormatSlotDisplayLabel(code);
-        try { return System.Globalization.CultureInfo.GetCultureInfo(code.Replace('_', '-')).EnglishName + " (" + code + ")"; }
-        catch (System.Globalization.CultureNotFoundException) { return code; }
-    }
+    internal static string NameFor(string code) =>
+        StudioCardFormatting.FormatLanguageSlotName(code, English);
 
     internal PlayerLanguageWindow(TargetLanguageSlotResolution choices)
     {

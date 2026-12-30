@@ -26,8 +26,13 @@ public partial class MainWindow
         public int HumanCount => summary.HumanCount;
         public int TechnicalCount => summary.TechnicalCount;
         public FileQualityVerdict Verdict => summary.Verdict;
-        public string Reason => English ? $"{VerdictLabel} · {HumanCount} human / {TechnicalCount} technical" : summary.Reason;
+        public string Reason => FilesViewLogic.FormatReason(summary.Verdict, summary.HumanCount, summary.TechnicalCount, summary.Reason, English);
         public IReadOnlyList<string> Samples => summary.Samples;
+
+        public ScannedFileSnapshot ToSnapshot() => new(
+            summary.Path, summary.Format, summary.TotalUnits, summary.PendingUnits, summary.ApprovedUnits,
+            summary.HumanCount, summary.TechnicalCount, summary.Verdict, summary.Reason, summary.Samples,
+            included, includedUnits, humanOnlyFilter);
 
         public bool Included
         {
@@ -65,43 +70,25 @@ public partial class MainWindow
             }
         }
 
-        public string UnitsSummary
-        {
-            get
-            {
-                if (!included && summary.TotalUnits == 0 && summary.Verdict is FileQualityVerdict.SecondaryLanguage or FileQualityVerdict.AuxiliaryData)
-                    return StudioStrings.L("مُتخطّى", "Skipped");
-                if (included && humanOnlyFilter && includedUnits < summary.TotalUnits)
-                    return (StudioStrings.English ? $"{includedUnits:N0}/{summary.TotalUnits:N0} (human text)" : $"{includedUnits:N0}/{summary.TotalUnits:N0} (بشري)");
-                return summary.ApprovedUnits > 0
-                    ? $"{summary.TotalUnits:N0} ({summary.ApprovedUnits:N0} {L("معتمد","approved")})"
-                    : $"{summary.TotalUnits:N0}";
-            }
-        }
+        public string UnitsSummary => FilesViewLogic.FormatUnitsSummary(
+            included, humanOnlyFilter, includedUnits, summary.TotalUnits, summary.ApprovedUnits, summary.Verdict, English);
 
-        public string VerdictLabel => summary.Verdict switch
-        {
-            FileQualityVerdict.Translatable => L("قابل للترجمة", "Translatable"),
-            FileQualityVerdict.Mixed => L("مختلط — راجع العينة", "Mixed · check sample"),
-            FileQualityVerdict.AuxiliaryData => L("بيانات جانبية", "Auxiliary data"),
-            FileQualityVerdict.SecondaryLanguage => L("لغة إضافية", "Other language"),
-            _ => L("تقني / برمجي", "Technical")
-        };
+        public string VerdictLabel => FilesViewLogic.FormatVerdictLabel(summary.Verdict, English);
 
         public void RefreshBrush() => PropertyChanged?.Invoke(this, new(nameof(VerdictBrush)));
 
-        public Brush VerdictBrush => summary.Verdict switch
-        {
-            FileQualityVerdict.Translatable => LookupThemeBrush("SuccessFg", Color.FromRgb(0x28, 0xCE, 0x9B)),
-            FileQualityVerdict.Mixed => LookupThemeBrush("WarningFg", Color.FromRgb(0xEA, 0xA8, 0x3B)),
-            FileQualityVerdict.AuxiliaryData => LookupThemeBrush("TextMuted", Color.FromRgb(0x66, 0x7B, 0x81)),
-            FileQualityVerdict.SecondaryLanguage => LookupThemeBrush("InfoFg", Color.FromRgb(0x47, 0xBD, 0xF8)),
-            _ => LookupThemeBrush("DangerFg", Color.FromRgb(0xF0, 0x6A, 0x6A))
-        };
+        public Brush VerdictBrush => LookupThemeBrush(
+            FilesViewLogic.VerdictBrushKey(summary.Verdict),
+            summary.Verdict switch
+            {
+                FileQualityVerdict.Translatable => Color.FromRgb(0x28, 0xCE, 0x9B),
+                FileQualityVerdict.Mixed => Color.FromRgb(0xEA, 0xA8, 0x3B),
+                FileQualityVerdict.AuxiliaryData => Color.FromRgb(0x66, 0x7B, 0x81),
+                FileQualityVerdict.SecondaryLanguage => Color.FromRgb(0x47, 0xBD, 0xF8),
+                _ => Color.FromRgb(0xF0, 0x6A, 0x6A)
+            });
 
-        public string SamplesPreview => summary.Samples.Count == 0
-            ? "—"
-            : string.Join("  ·  ", summary.Samples.Take(4));
+        public string SamplesPreview => FilesViewLogic.FormatSamplesPreview(summary.Samples);
     }
 
     private int filesRefreshRequest;
@@ -132,24 +119,9 @@ public partial class MainWindow
         string tag = ((FilesVerdictFilter?.SelectedItem as ComboBoxItem)?.Tag as string) ?? "all";
         string? selectedPath = preferredPath ?? (ScannedFilesGrid.SelectedItem as ScannedFileRow)?.Path;
 
-        var filtered = currentScannedFiles.Where(row =>
-        {
-            bool verdictOk = tag switch
-            {
-                "included" => row.Included,
-                "translatable" => row.Verdict == FileQualityVerdict.Translatable,
-                "mixed" => row.Verdict == FileQualityVerdict.Mixed,
-                "auxiliary" => row.Verdict == FileQualityVerdict.AuxiliaryData,
-                "secondary" => row.Verdict == FileQualityVerdict.SecondaryLanguage,
-                "technical" => row.Verdict == FileQualityVerdict.Technical,
-                _ => true
-            };
-            if (!verdictOk) return false;
-            if (query.Length == 0) return true;
-            return row.Path.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || row.Format.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || row.SamplesPreview.Contains(query, StringComparison.OrdinalIgnoreCase);
-        }).ToList();
+        var filtered = currentScannedFiles
+            .Where(row => FilesViewLogic.MatchesFilter(row.Included, row.Verdict, row.Path, row.Format, row.SamplesPreview, tag, query))
+            .ToList();
 
         updatingFileSelection = true;
         try
@@ -215,144 +187,36 @@ public partial class MainWindow
     private void UpdateUnrealAesBanner()
     {
         if (UnrealAesAlertBanner == null) return;
-        if (!currentUnrealAesNotice.HasIssues)
-        {
-            UnrealAesAlertBanner.Visibility = Visibility.Collapsed;
-            return;
-        }
+        var banner = FilesViewLogic.BuildUnrealAesBanner(currentUnrealAesNotice, StudioStrings.English);
+        UnrealAesAlertBanner.Visibility = banner.Visible ? Visibility.Visible : Visibility.Collapsed;
+        if (!banner.Visible) return;
 
-        UnrealAesAlertBanner.Visibility = Visibility.Visible;
-        int total = currentUnrealAesNotice.TotalEncryptedPakCount;
-        int missing = currentUnrealAesNotice.MissingKeyPakCount;
-        int invalid = currentUnrealAesNotice.InvalidKeyPakCount;
-        string sampleSuffix = currentUnrealAesNotice.SamplePaths.Count == 0
-            ? ""
-            : " (" + string.Join(StudioStrings.L("، ", ", "), currentUnrealAesNotice.SamplePaths)
-                + (total > currentUnrealAesNotice.SamplePaths.Count ? "…" : "") + ")";
-
-        if (invalid > 0 && missing == 0)
-        {
-            UnrealAesAlertTitle.Text = (StudioStrings.English ? $"Unreal AES key mismatch for {invalid:N0} .pak files" : $"مفتاح Unreal AES غير مطابق لـ {invalid:N0} حزمة (.pak)");
-            UnrealAesAlertDetail.Text = (StudioStrings.English ? $"Cannot decrypt the package index with this key{sampleSuffix}." : $"تعذّر فك فهرس الحزم بالمفتاح المُدخل{sampleSuffix}. تحقق من مفتاح AES-256 (64 حرف Hex بصيغة 0x... أو 44 حرف Base64) ثم أعد «فحص الملفات».");
-        }
-        else if (missing > 0 && invalid == 0)
-        {
-            UnrealAesAlertTitle.Text = (StudioStrings.English ? $"Game text is in {missing:N0} AES-256 encrypted Unreal packages" : $"نصوص اللعبة داخل {missing:N0} حزمة Unreal (.pak) مشفّرة بمفتاح AES-256");
-            UnrealAesAlertDetail.Text = (StudioStrings.English ? $"Locara cannot retrieve the key or decrypt these files automatically{sampleSuffix}. If you have the official AES-256 key, enter it under Unreal AES key and rescan." : $"لا يستطيع Locara استخراج أو كسر التشفير تلقائياً{sampleSuffix}. إذا كان لديك مفتاح AES-256 الرسمي للعبة فأدخله في حقل «مفتاح Unreal AES» أعلاه ثم اضغط «فحص الملفات».");
-        }
-        else
-        {
-            UnrealAesAlertTitle.Text = (StudioStrings.English ? $"Cannot read {total:N0} encrypted Unreal packages (AES-256)" : $"تعذّر قراءة {total:N0} حزمة Unreal (.pak) بسبب التشفير (AES-256)");
-            UnrealAesAlertDetail.Text = (StudioStrings.English ? $"Missing keys for {missing:N0} packages and mismatched keys for {invalid:N0}{sampleSuffix}. Enter the correct Unreal AES key and rescan." : $"توجد حزم بدون مفتاح ({missing:N0}) وحزم بمفتاح غير مطابق ({invalid:N0}){sampleSuffix}. أدخل المفتاح الصحيح في حقل «مفتاح Unreal AES» أعلاه ثم أعد «فحص الملفات».");
-        }
-
+        UnrealAesAlertTitle.Text = banner.Title;
+        UnrealAesAlertDetail.Text = banner.Detail;
         if (FocusUnrealAesKeyBtn != null)
-            FocusUnrealAesKeyBtn.Content = invalid > 0 ? StudioStrings.L("تعديل مفتاح AES", "Edit AES key") : StudioStrings.L("إدخال مفتاح AES", "Enter AES key");
+            FocusUnrealAesKeyBtn.Content = banner.ButtonText;
     }
 
     private void UpdateFilesSummaryAndGuards()
     {
         UpdateUnrealAesBanner();
-        if (currentScannedFiles.Count == 0)
+        var snapshots = currentScannedFiles.Select(f => f.ToSnapshot()).ToList();
+        var view = FilesViewLogic.BuildFilesSummary(snapshots, currentUnrealAesNotice, English);
+
+        FilesSelectionSummary.Text = view.SelectionSummary;
+        FilesGuardBanner.Visibility = view.ShowGuardBanner ? Visibility.Visible : Visibility.Collapsed;
+        if (view.ShowGuardBanner)
         {
-            if (currentUnrealAesNotice.HasIssues)
-            {
-                FilesSelectionSummary.Text = (StudioStrings.English ? $"Cannot open {currentUnrealAesNotice.TotalEncryptedPakCount:N0} Unreal packages without a matching AES-256 key." : $"تعذّر فتح {currentUnrealAesNotice.TotalEncryptedPakCount:N0} حزمة Unreal (.pak) لعدم توفّر مفتاح AES-256 مطابق.");
-                FilesGuardBanner.Visibility = Visibility.Collapsed;
-                TranslationFilesGuardText.Text = (StudioStrings.English ? $"Warning · {currentUnrealAesNotice.TotalEncryptedPakCount:N0} encrypted Unreal packages. Check the key and rescan." : $"تنبيه: توجد {currentUnrealAesNotice.TotalEncryptedPakCount:N0} حزمة Unreal (.pak) مشفّرة بمفتاح AES-256 وتحتاج مفتاحاً صالحاً قبل الفحص.");
-                if (NavFiles != null) NavFiles.Tag = "!";
-                if (ContinueToBotsBtn != null) ContinueToBotsBtn.Visibility = Visibility.Collapsed;
-                UpdateHeaderPrimaryVisibility();
-                return;
-            }
-            ContinueToBotsBtn.Visibility = Visibility.Collapsed;
-            FilesSelectionSummary.Text = StudioStrings.L("لا توجد ملفات مفحوصة بعد — اضغط «افحص ملفات اللعبة» لاستعراض الملفات ومعاينة نصوصها.", "No files scanned. Scan the game files to begin.");
-            FilesGuardBanner.Visibility = Visibility.Collapsed;
-            TranslationFilesGuardText.Text = "";
-            if (NavFiles != null) NavFiles.Tag = "";
-            return;
+            FilesGuardTitle.Text = view.GuardTitle;
+            FilesGuardTitle.SetResourceReference(TextBlock.ForegroundProperty, view.GuardTitleBrushKey);
+            FilesGuardDetail.Text = view.GuardDetail;
         }
-
-        int includedFiles = currentScannedFiles.Count(f => f.Included);
-        int includedUnits = currentScannedFiles.Where(f => f.Included).Sum(f => f.IncludedUnits);
-        int totalUnits = currentScannedFiles.Sum(f => f.TotalUnits);
-        int excludedFiles = currentScannedFiles.Count - includedFiles;
-        int excludedUnits = Math.Max(0, totalUnits - includedUnits);
-        int flaggedIncluded = currentScannedFiles.Count(f => f.Included && !f.HumanOnlyFilter
-            && f.Verdict is FileQualityVerdict.Mixed or FileQualityVerdict.Technical);
-        int technicalExcluded = currentScannedFiles.Count(f => !f.Included && f.Verdict == FileQualityVerdict.Technical);
-        int mixedExcluded = currentScannedFiles.Count(f => !f.Included && f.Verdict == FileQualityVerdict.Mixed);
-        int auxiliaryExcluded = currentScannedFiles.Count(f => !f.Included && f.Verdict == FileQualityVerdict.AuxiliaryData);
-        int secondaryExcluded = currentScannedFiles.Count(f => !f.Included && f.Verdict == FileQualityVerdict.SecondaryLanguage);
-        bool hasPotOnlyWithSiblingPo = currentScannedFiles.Any(f => f.Included && f.Format == "po" && ProjectService.IsGettextTemplate(f.Path))
-            && !currentScannedFiles.Any(f => f.Included && f.Format == "po" && !ProjectService.IsGettextTemplate(f.Path))
-            && currentScannedFiles.Any(f => !f.Included && f.Format == "po" && !ProjectService.IsGettextTemplate(f.Path));
-
-        if (NavFiles != null)
-            NavFiles.Tag = includedFiles > 0 ? $"{includedFiles}" : "!";
+        TranslationFilesGuardText.Text = view.TranslationGuardText;
+        if (NavFiles != null) NavFiles.Tag = view.NavTag;
         if (ContinueToBotsBtn != null)
-            ContinueToBotsBtn.Visibility = includedUnits > 0 ? Visibility.Visible : Visibility.Collapsed;
-
-        string includedLineLabel = includedUnits == 1 ? "line" : "lines";
-        string excludedFileLabel = excludedFiles == 1 ? "file" : "files";
-        FilesSelectionSummary.Text = English
-            ? $"{includedFiles:N0} included · {includedUnits:N0} {includedLineLabel} · {excludedFiles:N0} {excludedFileLabel} excluded"
-            : excludedFiles == 0 && excludedUnits == 0
-                ? $"المفعّل للترجمة: {includedFiles:N0} ملف ({includedUnits:N0} نص)"
-                : $"المفعّل للترجمة: {includedFiles:N0} ملف ({includedUnits:N0} نص)  ·  المستبعد: {excludedFiles:N0} ملف ({excludedUnits:N0} نص)";
-
-        FilesGuardBanner.Visibility = Visibility.Visible;
-        UpdateHeaderPrimaryVisibility();
-        if (includedFiles == 0 && excludedFiles > 0)
-        {
-            if (currentUnrealAesNotice.HasIssues)
-            {
-                FilesGuardTitle.Text = (StudioStrings.English ? $"Text is in {currentUnrealAesNotice.TotalEncryptedPakCount:N0} encrypted Unreal packages. Supply the official AES key to scan." : $"النصوص داخل حزم Unreal مشفّرة ({currentUnrealAesNotice.TotalEncryptedPakCount:N0} حزمة .pak بمفتاح AES-256) والملفات الظاهرة تقنية فقط");
-                FilesGuardTitle.SetResourceReference(TextBlock.ForegroundProperty, "WarningFg");
-                FilesGuardDetail.Text = (StudioStrings.English ? $"Excluded {excludedFiles:N0} technical files to conserve credits. Review the samples before enabling them." : $"استُبعد {excludedFiles:N0} ملف تقني لحماية رصيدك؛ لفحص نصوص اللعبة أدخل مفتاح AES في «إعدادات المصدر والاستخراج» أعلاه ثم أعد الفحص.");
-                TranslationFilesGuardText.Text = (StudioStrings.English ? $"Encrypted .pak files. No human text enabled ({excludedFiles:N0} technical files excluded)." : $"تنبيه: حزم اللعبة (.pak) مشفّرة بمفتاح AES-256 ولا توجد ملفات نصوص بشرية مفعّلة ({excludedFiles:N0} ملف تقني مستبعد).");
-            }
-            else
-            {
-                FilesGuardTitle.Text = (StudioStrings.English ? $"All {excludedFiles:N0} technical or mixed files excluded to protect your budget." : $"استُبعدت جميع الملفات المكتشفة ({excludedFiles:N0} ملف تقني/مختلط) لحماية رصيدك");
-                FilesGuardTitle.SetResourceReference(TextBlock.ForegroundProperty, "WarningFg");
-                FilesGuardDetail.Text = StudioStrings.L("شغّل «تحليل ذكي (AI Scout)» أو عاين العينات أدناه وفعّل النصوص البشرية فقط.", "Run AI Scout or review the samples before enabling files.");
-                TranslationFilesGuardText.Text = (StudioStrings.English ? $"No files enabled for translation ({excludedFiles:N0} excluded)." : $"تنبيه: لا توجد ملفات مفعّلة للترجمة حالياً ({excludedFiles:N0} ملف مستبعد).");
-            }
-        }
-        else if (flaggedIncluded > 0 || technicalExcluded > 0 || mixedExcluded > 0 || auxiliaryExcluded > 0 || secondaryExcluded > 0 || hasPotOnlyWithSiblingPo)
-        {
-            var parts = new List<string>();
-            if (auxiliaryExcluded > 0)
-                parts.Add((StudioStrings.English ? $"Excluded {auxiliaryExcluded:N0} sidecar files because official translation files exist" : $"استُبعد {auxiliaryExcluded:N0} ملف بيانات جانبي لوجود ملفات ترجمة رسمية"));
-            if (mixedExcluded > 0)
-                parts.Add((StudioStrings.English ? $"Excluded {mixedExcluded:N0} mixed files by default for safety" : $"استُبعد {mixedExcluded:N0} ملف مختلط افتراضياً لحماية اللعبة"));
-            if (technicalExcluded > 0)
-                parts.Add((StudioStrings.English ? $"Automatically excluded {technicalExcluded:N0} technical files" : $"استُبعد {technicalExcluded:N0} ملف تقني تلقائياً"));
-            if (secondaryExcluded > 0)
-                parts.Add((StudioStrings.English ? $"Excluded {secondaryExcluded:N0} additional language files to keep English" : $"استُبعد {secondaryExcluded:N0} ملف لغة إضافية للاكتفاء بالإنجليزية"));
-            if (flaggedIncluded > 0)
-                parts.Add((StudioStrings.English ? $"Review {flaggedIncluded:N0} enabled mixed or technical files before translating." : $"يوجد {flaggedIncluded:N0} ملف مفعّل بتصنيف مختلط أو تقني — يُنصح باستخدام «تحليل ذكي (AI Scout)» أو «تفعيل النصوص البشرية فقط»"));
-            if (hasPotOnlyWithSiblingPo)
-                parts.Add(StudioStrings.L("ملاحظة Gettext: النصوص الحالية في قالب (.pot) ومعظم الألعاب تقرأ ملف (.po) عند التثبيت", "Gettext uses a .pot template here. Most games load .po files."));
-            FilesGuardTitle.Text = (StudioStrings.English ? $"Source ready · {includedFiles:N0} files enabled ({includedUnits:N0} lines)" : $"المصدر جاهز للتعريب — {includedFiles:N0} ملف مفعّل ({includedUnits:N0} نص)");
-            FilesGuardTitle.SetResourceReference(TextBlock.ForegroundProperty, flaggedIncluded > 0 ? "WarningFg" : "AccentIndicator");
-            FilesGuardDetail.Text = string.Join(" · ", parts) + ".";
-            var brief = new List<string> { (StudioStrings.English ? $"Enabled files · {includedFiles:N0}/{currentScannedFiles.Count:N0} ({includedUnits:N0} lines)" : $"الملفات المفعّلة: {includedFiles:N0}/{currentScannedFiles.Count:N0} ({includedUnits:N0} نص)") };
-            if (flaggedIncluded > 0) brief.Add((StudioStrings.English ? $"Warning · {flaggedIncluded:N0} mixed or technical files enabled" : $"تنبيه: {flaggedIncluded:N0} ملف مختلط/تقني مفعّل"));
-            if (auxiliaryExcluded > 0) brief.Add((StudioStrings.English ? $"{auxiliaryExcluded:N0} sidecars excluded" : $"استُبعد {auxiliaryExcluded:N0} بيانات جانبية"));
-            if (mixedExcluded > 0) brief.Add((StudioStrings.English ? $"{mixedExcluded:N0} mixed excluded" : $"استُبعد {mixedExcluded:N0} مختلط"));
-            if (secondaryExcluded > 0) brief.Add((StudioStrings.English ? $"{secondaryExcluded:N0} other languages excluded" : $"استُبعد {secondaryExcluded:N0} لغة إضافية"));
-            if (technicalExcluded > 0) brief.Add((StudioStrings.English ? $"{technicalExcluded:N0} technical excluded" : $"استُبعد {technicalExcluded:N0} تقني"));
-            TranslationFilesGuardText.Text = string.Join(" · ", brief);
-        }
-        else
-        {
-            FilesGuardTitle.Text = English ? $"Ready · {includedFiles} files · {includedUnits} lines" : (StudioStrings.English ? $"Ready to translate ({includedFiles:N0} files · {includedUnits:N0} lines)" : $"الملفات صافية وجاهزة للتعريب ({includedFiles:N0} ملف · {includedUnits:N0} نص)");
-            FilesGuardTitle.SetResourceReference(TextBlock.ForegroundProperty, "SuccessFg");
-            FilesGuardDetail.Text = L("اختر طريقة الترجمة أو راجع عينات الملفات.", "Choose a translation method or review the samples.");
-            TranslationFilesGuardText.Text = English ? $"{includedFiles} of {currentScannedFiles.Count} files · {includedUnits} lines" : (StudioStrings.English ? $"Enabled {includedFiles:N0} of {currentScannedFiles.Count:N0} files ({includedUnits:N0} lines)." : $"الملفات المفعّلة للترجمة: {includedFiles:N0} من {currentScannedFiles.Count:N0} ({includedUnits:N0} نص).");
-        }
+            ContinueToBotsBtn.Visibility = view.ShowContinueButton ? Visibility.Visible : Visibility.Collapsed;
+        if (view.RefreshHeaderPrimary)
+            UpdateHeaderPrimaryVisibility();
     }
 
     private void SelectScannedFileRow(object sender, SelectionChangedEventArgs e)
@@ -363,33 +227,13 @@ public partial class MainWindow
 
     private void UpdateSelectedFilePreview(ScannedFileRow? row)
     {
-        if (row == null)
-        {
-            SelectedFilePathText.Text = StudioStrings.L("اختر ملفاً من الجدول أعلاه لمعاينة أول 5 نصوص فيه قبل الترجمة.", "Choose a file to preview up to five lines.");
-            SelectedFileReasonText.Text = "";
-            SelectedFileSamplesText.Text = "";
-            if (IncludeHumanOnlyButton != null) IncludeHumanOnlyButton.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        SelectedFilePathText.Text = $"{row.Path}  [{row.Format}]  ·  {row.UnitsSummary} {L("نص","lines")}";
-        SelectedFileReasonText.Text = English ? $"{row.VerdictLabel} · {row.IncludedUnits} of {row.TotalUnits} included" : row.HumanOnlyFilter
-            ? (StudioStrings.English ? $"{row.VerdictLabel} · Human text only ({row.IncludedUnits:N0} of {row.TotalUnits:N0} lines, technical values protected)." : $"التصنيف: {row.VerdictLabel} — مُفعّل بوضع «النصوص البشرية فقط» ({row.IncludedUnits:N0} من {row.TotalUnits:N0} نص، مع حماية القيم التقنية).")
-            : (StudioStrings.English ? $"Category · {row.VerdictLabel} — {row.Reason}" : $"التصنيف: {row.VerdictLabel} — {row.Reason}");
-        SelectedFileReasonText.Foreground = row.VerdictBrush;
-        SelectedFileSamplesText.Text = row.Samples.Count == 0
-            ? (row.Verdict == FileQualityVerdict.SecondaryLanguage && !row.Included
-                ? StudioStrings.L("(تم تخطي تحليل ملف اللغة الإضافية لتسريع الفحص وتوفير الذاكرة — فعّل الملف من مربع التضمين لاستخراج نصوصه فوراً)", "(Skipped extra language analysis for a faster scan.)")
-                : row.Verdict == FileQualityVerdict.AuxiliaryData && !row.Included
-                    ? StudioStrings.L("(تم تخطي تحليل الملف الجانبي لتسريع الفحص لوجود ملفات ترجمة رسمية — فعّل الملف من مربع التضمين لاستخراج نصوصه فوراً)", "(Skipped sidecar analysis for a faster scan.)")
-                    : StudioStrings.L("(لا توجد نصوص مستخرجة في هذا الملف)", "(No text extracted from this file)"))
-            : string.Join('\n', row.Samples.Select((s, i) => $"{i + 1}. {s}"));
-
+        var preview = FilesViewLogic.BuildSelectedFilePreview(row?.ToSnapshot(), English);
+        SelectedFilePathText.Text = preview.PathText;
+        SelectedFileReasonText.Text = preview.ReasonText;
+        if (row != null) SelectedFileReasonText.Foreground = row.VerdictBrush;
+        SelectedFileSamplesText.Text = preview.SamplesText;
         if (IncludeHumanOnlyButton != null)
-        {
-            bool canFilterHuman = row.HumanCount > 0 && row.TechnicalCount > 0 && (!row.Included || !row.HumanOnlyFilter);
-            IncludeHumanOnlyButton.Visibility = canFilterHuman ? Visibility.Visible : Visibility.Collapsed;
-        }
+            IncludeHumanOnlyButton.Visibility = preview.ShowHumanOnlyButton ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void IncludeHumanOnlySelectedFile(object sender, RoutedEventArgs e)

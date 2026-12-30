@@ -24,18 +24,8 @@ public partial class MainWindow
         return mask == ContentCategory.None ? ContentCategory.All : mask;
     }
 
-    private ContentCategory ReadEditorCategoryFilter()
-    {
-        string tag = EditorCategoryFilter?.SelectedValue as string ?? "all";
-        return tag switch
-        {
-            "dialogue" => ContentCategory.DialogueAndSubtitles,
-            "ui" => ContentCategory.UiAndSettings,
-            "lore" => ContentCategory.LoreQuestsAndItems,
-            "general" => ContentCategory.GeneralOther,
-            _ => ContentCategory.All
-        };
-    }
+    private ContentCategory ReadEditorCategoryFilter() =>
+        EditorViewLogic.ParseCategoryFilterTag(EditorCategoryFilter?.SelectedValue as string);
 
     private void ResetEditorCategoryFilterUi()
     {
@@ -51,9 +41,7 @@ public partial class MainWindow
         if (CatDialogueCheck == null || CatUiCheck == null || CatLoreCheck == null || CatGeneralCheck == null)
             return;
 
-        ContentCategory effective = (mask & ContentCategory.All) == ContentCategory.None
-            ? ContentCategory.All
-            : mask & ContentCategory.All;
+        ContentCategory effective = EditorViewLogic.NormalizeSelectedCategories(mask);
 
         updatingCategoryChecks = true;
         try
@@ -83,23 +71,11 @@ public partial class MainWindow
 
     private void UpdateCategoryScopeSummary()
     {
-        var counts = lastCategoryCounts;
-        ContentCategory selected = ReadSelectedContentCategories();
-        int included = 0;
-        if ((selected & ContentCategory.DialogueAndSubtitles) != ContentCategory.None) included += counts.DialogueAndSubtitles;
-        if ((selected & ContentCategory.UiAndSettings) != ContentCategory.None) included += counts.UiAndSettings;
-        if ((selected & ContentCategory.LoreQuestsAndItems) != ContentCategory.None) included += counts.LoreQuestsAndItems;
-        if ((selected & ContentCategory.GeneralOther) != ContentCategory.None) included += counts.GeneralOther;
-
-        string summary;
-        if (TranslationMode?.SelectedValue as string == "editor-scope")
-            summary = English ? "Using editor filters" : StudioStrings.L("نطاق المحرّر يعتمد فلاتر صفحة المحرّر (البحث، الحالة، وفئة المحرّر)", "Editor scope uses the search, status and category filters on the editor page.");
-        else if (counts.Total == 0)
-            summary = English ? "Scan for categories" : StudioStrings.L("افحص اللعبة لعرض توزيع الفئات", "Scan the game to see categories");
-        else if (selected == ContentCategory.All)
-            summary = English ? $"All categories ({counts.Total:N0} lines)" : (StudioStrings.English ? $"All categories selected ({counts.Total:N0} lines)" : $"جميع الفئات مشمولة ({counts.Total:N0} نص)");
-        else
-            summary = English ? $"{included:N0} of {counts.Total:N0} lines" : (StudioStrings.English ? $"Included {included:N0} of {counts.Total:N0} lines" : $"مشمول: {included:N0} من {counts.Total:N0} نص");
+        string summary = StudioCardFormatting.FormatCategoryScopeSummary(
+            lastCategoryCounts,
+            ReadSelectedContentCategories(),
+            TranslationMode?.SelectedValue as string,
+            English);
 
         if (CategoryScopeSummaryText != null)
             CategoryScopeSummaryText.Text = summary;

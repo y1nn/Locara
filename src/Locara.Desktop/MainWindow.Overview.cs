@@ -357,7 +357,6 @@ public partial class MainWindow
             await OpenEditorFilter(nextAction is NextAction.Translate or NextAction.Scope ? "pending" : "");
     }
 
-    private sealed record EditorView(string Search, string Filter, int Offset);
 
     private static EditorView ReadEditorView(ProjectStore project, string source)
     {

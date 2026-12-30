@@ -315,27 +315,6 @@ public partial class MainWindow:Window
     private readonly object recentLock = new();
     private List<RecentProject>? latestRecent;
 
-    private sealed record EditorCategoryCacheKey(
-        string ProjectPath,
-        string ScanVersion,
-        string Search,
-        string Filter,
-        ContentCategory CategoryFilter,
-        string IdsKey);
-
-    private sealed record EditorCategoryCacheEntry(
-        EditorCategoryCacheKey Key,
-        string Engine,
-        List<string> MatchedIds);
-
-    private sealed record EditorPageData(
-        List<Unit> Rows,
-        int TotalCount,
-        string Engine,
-        string ScanVersion,
-        List<string>? CachedCategoryIds = null,
-        EditorCategoryCacheKey? CategoryCacheKey = null);
-
     private void InvalidateEditorCategoryCache()
     {
         editorCategoryCacheGeneration++;
@@ -353,43 +332,16 @@ public partial class MainWindow:Window
         _ => null
     };
 
-    private static string BuildUnitIdFilterKey(IReadOnlySet<string>? ids)
-    {
-        if (ids == null || ids.Count == 0) return "";
-        var sorted = ids.OrderBy(id => id, StringComparer.Ordinal).ToArray();
-        return Identity.Hash(Encoding.UTF8.GetBytes(string.Join('\n', sorted)));
-    }
+    private static string BuildUnitIdFilterKey(IReadOnlySet<string>? ids) =>
+        EditorViewLogic.BuildUnitIdFilterKey(ids);
 
-    private static List<string> SlicePageIds(List<string> matchedIds, int pageOffset, int limit)
-    {
-        int safeOffset = Math.Max(0, pageOffset);
-        if (safeOffset >= matchedIds.Count || limit <= 0)
-            return [];
-        int count = Math.Min(limit, matchedIds.Count - safeOffset);
-        return matchedIds.GetRange(safeOffset, count);
-    }
+    private static List<string> SlicePageIds(List<string> matchedIds, int pageOffset, int limit) =>
+        EditorViewLogic.SlicePageIds(matchedIds, pageOffset, limit);
 
     private static EditorPageData ReadEditorPage(ProjectStore project, EditorView view,
         IReadOnlySet<string>? filterUnitIds = null, ContentCategory categoryFilter = ContentCategory.All,
-        string idsKey = "")
-    {
-        var projSettings = new ProjectSettings(project);
-        string engine = projSettings.ScannedEngine;
-        string scanVersion = projSettings.ScanVersion;
-        int safeOffset = Math.Max(0, view.Offset);
-
-        if (categoryFilter == ContentCategory.All)
-        {
-            var page = project.FilteredUnitsPage(view.Search, view.Filter, filterUnitIds, categoryFilter, engine, safeOffset, limit: 100);
-            return new(page.Rows, page.TotalCount, engine, scanVersion);
-        }
-
-        var matchedIds = project.FilteredUnitIds(view.Search, view.Filter, filterUnitIds, categoryFilter, engine);
-        var pageIds = SlicePageIds(matchedIds, safeOffset, limit: 100);
-        var rows = pageIds.Count == 0 ? [] : project.UnitsByExactIds(pageIds);
-        var cacheKey = new EditorCategoryCacheKey(project.DirectoryPath, scanVersion, view.Search, view.Filter, categoryFilter, idsKey);
-        return new(rows, matchedIds.Count, engine, scanVersion, matchedIds, cacheKey);
-    }
+        string idsKey = "") =>
+        EditorViewLogic.ReadEditorPage(project, view, filterUnitIds, categoryFilter, idsKey);
 
     private async Task RefreshRows(bool rememberView = false, bool useCategoryCache = false)
     {

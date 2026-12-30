@@ -107,15 +107,7 @@ public partial class MainWindow
         PopulateTargetLanguageSlotSelector(languageSlots, savedLanguageSlot);
         PopulateGettextPoTargetSelector(hasActivePot, siblingPos, savedPoTarget);
         if (NavPackages != null)
-        {
-            NavPackages.Tag = inspection.Health switch
-            {
-                InPlaceInstallHealth.RecoveryRequired or InPlaceInstallHealth.DifferentDestination => StudioStrings.L("استعادة !", "Restore !"),
-                InPlaceInstallHealth.ModifiedExternally => StudioStrings.L("تحديث !", "Update !"),
-                InPlaceInstallHealth.Installed => StudioStrings.L("مثبّت ✓", "Installed ✓"),
-                _ => ""
-            };
-        }
+            NavPackages.Tag = StudioCardFormatting.FormatDirectInstallNavTag(inspection.Health, StudioStrings.English);
         bool needsRecovery = inspection.Health is InPlaceInstallHealth.RecoveryRequired or InPlaceInstallHealth.DifferentDestination;
         if (needsRecovery)
         {
@@ -168,10 +160,7 @@ public partial class MainWindow
                 DirectInstallStatusBorder.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
                 DirectInstallStatusTitle.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
                 DirectInstallStatusTitle.Text = L("الحالة: اللعبة على ملفاتها الأصلية", "Original game files in place");
-                string engineLabel = string.IsNullOrWhiteSpace(engine) ? "" : L($" · المحرك: {engine}", $" · Engine {engine}");
-                DirectInstallStatusDetail.Text = string.IsNullOrWhiteSpace(destination)
-                    ? L("اختر مجلد اللعبة المصدر أولاً ليتم التعرّف على مسار التثبيت تلقائياً.", "Choose the source game folder to detect the destination.")
-                    : L($"المسار المكتشف تلقائياً: {destination}{engineLabel}", $"Detected folder · {destination}{engineLabel}");
+                DirectInstallStatusDetail.Text = StudioCardFormatting.FormatDirectInstallOriginalDetail(destination, engine, English);
                 DirectInstallButton.Content = L("ثبّت التعريب في اللعبة", "Install translation");
                 DirectRestoreButton.Visibility = Visibility.Collapsed;
                 if (RemoveOldPatchesButton != null) RemoveOldPatchesButton.Visibility = Visibility.Collapsed;
