@@ -284,248 +284,28 @@
                        StartSteamSourceRequested="StartSteamSource"/>
    </TabItem>
    <TabItem x:Name="FilesPage" Header="{DynamicResource UiSourceAndFiles}" IsEnabled="False">
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-    <Grid Margin="26,12">
-     <Grid.RowDefinitions>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="*" MinHeight="330" MaxHeight="600"/>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="Auto"/>
-     </Grid.RowDefinitions>
-     <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Padding="0,0,0,4" BorderThickness="0" Background="Transparent">
-      <StackPanel>
-       <TextBlock Text="{DynamicResource UiGameFiles}" FontSize="22" FontWeight="Bold" Margin="0,0,0,8"/>
-       <Grid Margin="0,0,0,8">
-        <Grid.ColumnDefinitions>
-         <ColumnDefinition Width="*"/>
-         <ColumnDefinition Width="Auto"/>
-         <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <TextBox x:Name="SourcePath" FlowDirection="LeftToRight" FontFamily="{StaticResource MonoFont}" FontSize="12" IsReadOnly="True" Margin="0,0,12,0" VerticalContentAlignment="Center" AutomationProperties.Name="{DynamicResource UiSourcePath}"/>
-        <Button x:Name="ScanFilesPrimaryBtn" Content="{DynamicResource UiScanFiles}" Click="Scan" Style="{StaticResource PrimaryButtonStyle}" Grid.Column="1"/>
-        <Menu Grid.Column="2" VerticalAlignment="Center">
-         <MenuItem x:Name="SourceMenu" Header="{DynamicResource UiSource}">
-          <MenuItem Click="QualityToolClick" Tag="coverage" Header="{DynamicResource UiScanCoverage}"/>
-          <MenuItem Click="ChooseFolder" Header="{DynamicResource UiChangeFolder}"/>
-          <MenuItem Click="ChooseFile" Header="{DynamicResource UiFileOrArchive57}"/>
-          <MenuItem x:Name="LanguageButton" Click="ChooseLanguage" Header="{DynamicResource UiSourceLanguage}"/>
-          <MenuItem x:Name="RenpyGenerateButton" Click="GenerateRenpy" Visibility="Collapsed" Header="{DynamicResource UiGenerateRenPyTemplates}"/>
-          <MenuItem x:Name="RunAiScoutButton" Click="RunAiScout" ToolTip="{DynamicResource UiSendSamplesForAiSuggestionsAbout}" Header="{DynamicResource UiAiScout}"/>
-          <MenuItem Header="{DynamicResource UiSourceAndExtractionOptions}" IsCheckable="True" IsChecked="{Binding IsExpanded, ElementName=SourceAdvancedExpander, Mode=TwoWay}"/>
-         </MenuItem>
-        </Menu>
-       </Grid>
-       <Grid x:Name="DetectionPanel" Margin="0,6,0,0" Visibility="Collapsed">
-        <Grid.ColumnDefinitions>
-         <ColumnDefinition Width="*"/>
-         <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <TextBlock x:Name="DetectionSummary" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" FontSize="12"/>
-        <Button Grid.Column="1" x:Name="CorrectDetection" Style="{StaticResource GhostButtonStyle}" Click="CorrectEngine" Padding="9,4" Margin="8,0,0,0"/>
-       </Grid>
-      </StackPanel>
-     </Border>
-     <Expander x:Name="SourceAdvancedExpander" Grid.Row="1" Header="{DynamicResource UiSourceAndExtractionOptions}">
-      <Expander.Style>
-       <Style TargetType="Expander" BasedOn="{StaticResource {x:Type Expander}}">
-        <Style.Triggers>
-         <Trigger Property="IsExpanded" Value="False">
-          <Setter Property="Visibility" Value="Collapsed"/>
-         </Trigger>
-        </Style.Triggers>
-       </Style>
-      </Expander.Style>
-      <StackPanel>
-       <WrapPanel Margin="0,0,0,6">
-        <TextBlock Text="{DynamicResource UiEngine}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" Margin="0,0,6,0"/>
-        <ComboBox x:Name="Engine" Width="135" SelectedIndex="0" Margin="0,0,14,0">
-         <ComboBoxItem Content="auto"/>
-         <ComboBoxItem Content="generic"/>
-         <ComboBoxItem Content="godot"/>
-         <ComboBoxItem Content="rpgmaker"/>
-         <ComboBoxItem Content="renpy"/>
-         <ComboBoxItem Content="unity"/>
-         <ComboBoxItem Content="unreal"/>
-         <ComboBoxItem Content="gamemaker"/>
-         <ComboBoxItem Content="source"/>
-         <ComboBoxItem Content="creation"/>
-        </ComboBox>
-        <TextBlock Text="{DynamicResource UiZipPassword}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" Margin="0,0,6,0"/>
-        <PasswordBox x:Name="ZipPassword" Width="145" Margin="0,0,14,0"/>
-        <TextBlock Text="{DynamicResource UiUnrealAesKey}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" Margin="0,0,6,0"/>
-        <PasswordBox x:Name="UnrealAesKey" Width="220" FlowDirection="LeftToRight" FontFamily="{StaticResource MonoFont}" Margin="0,0,10,0" ToolTip="{DynamicResource UiOptionalForEncryptedUnrealArchivesUse}"/>
-        <CheckBox x:Name="RememberUnrealKey" Content="{DynamicResource UiSaveKeyInProject}" VerticalAlignment="Center" Margin="0,0,10,0" ToolTip="{DynamicResource UiStoresTheKeyInTheProject}"/>
-        <Button Content="{DynamicResource UiExtractionFields}" Click="ConfigureExtraction"/>
-        <Button Content="{DynamicResource UiCheckCapabilities}" Click="ShowCapabilities"/>
-       </WrapPanel>
-       <WrapPanel>
-        <Button Content="{DynamicResource UiFindSubpackages}" Click="FindPackages"/>
-        <ComboBox x:Name="PackageChoices" MinWidth="320" MaxWidth="620" DisplayMemberPath="Label" Margin="0,0,8,0"/>
-        <Button Content="{DynamicResource UiUseSelectedPackage}" Click="UsePackage"/>
-       </WrapPanel>
-      </StackPanel>
-     </Expander>
-     <Border x:Name="UnrealAesAlertBanner" Grid.Row="2" Background="{DynamicResource WarningBg}" BorderBrush="{DynamicResource WarningFg}" BorderThickness="1" CornerRadius="9" Padding="14,10" Margin="0,6,0,4" Visibility="Collapsed">
-      <Grid>
-       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="Auto"/>
-       </Grid.ColumnDefinitions>
-       <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-        <TextBlock x:Name="UnrealAesAlertTitle" FontWeight="Bold" Foreground="{DynamicResource WarningFg}" TextWrapping="Wrap"/>
-        <TextBlock x:Name="UnrealAesAlertDetail" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
-       </StackPanel>
-       <Button Grid.Column="1" x:Name="FocusUnrealAesKeyBtn" Content="{DynamicResource UiEnterAesKey}" Click="FocusUnrealAesKeyClick" VerticalAlignment="Center" Margin="0"/>
-      </Grid>
-     </Border>
-     <Border Grid.Row="3" Style="{StaticResource CardBorderStyle}" Padding="12,9" Margin="0,5,0,0">
-      <Grid>
-       <Grid.RowDefinitions>
-        <RowDefinition Height="Auto"/>
-        <RowDefinition Height="Auto"/>
-        <RowDefinition Height="*"/>
-        <RowDefinition Height="Auto"/>
-       </Grid.RowDefinitions>
-       <Grid Margin="0,0,0,8">
-        <Grid.ColumnDefinitions>
-         <ColumnDefinition Width="*"/>
-         <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <StackPanel Grid.Column="0">
-         <TextBlock Text="{DynamicResource UiDetectedTextFiles}" FontSize="15.5" FontWeight="Medium"/>
-         <TextBlock x:Name="FilesSelectionSummary" Text="{DynamicResource UiScanFilesToSeeTextSamples}" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,2,0,0"/>
-        </StackPanel>
-       </Grid>
-       <Grid Grid.Row="1" Margin="0,0,0,8">
-        <Grid.ColumnDefinitions>
-         <ColumnDefinition Width="*"/>
-         <ColumnDefinition Width="Auto"/>
-         <ColumnDefinition Width="200"/>
-         <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <Grid Grid.Column="0" Margin="0,0,14,0">
-         <TextBox x:Name="FilesSearchBox" FontSize="12" TextChanged="FilterScannedFilesChanged" ToolTip="{DynamicResource UiSearchFilesFormatsOrSamples}"/>
-         <TextBlock Text="{DynamicResource UiFileFormatOrSample}" FontSize="12" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="12,0" IsHitTestVisible="False">
-          <TextBlock.Style>
-           <Style TargetType="TextBlock">
-            <Setter Property="Visibility" Value="Collapsed"/>
-            <Style.Triggers>
-             <DataTrigger Binding="{Binding Text, ElementName=FilesSearchBox}" Value="">
-              <Setter Property="Visibility" Value="Visible"/>
-             </DataTrigger>
-            </Style.Triggers>
-           </Style>
-          </TextBlock.Style>
-         </TextBlock>
-        </Grid>
-        <TextBlock Grid.Column="1" Text="{DynamicResource UiType}" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,0,8,0"/>
-        <ComboBox Grid.Column="2" x:Name="FilesVerdictFilter" FontSize="12" SelectionChanged="FilterScannedFilesChanged" SelectedIndex="0">
-         <ComboBoxItem Content="{DynamicResource UiAll}" Tag="all"/>
-         <ComboBoxItem Content="{DynamicResource UiIncludedOnly}" Tag="included"/>
-         <ComboBoxItem Content="{DynamicResource UiTranslatable}" Tag="translatable"/>
-         <ComboBoxItem Content="{DynamicResource UiMixedInspectSample}" Tag="mixed"/>
-         <ComboBoxItem Content="{DynamicResource UiAuxiliaryData}" Tag="auxiliary"/>
-         <ComboBoxItem Content="{DynamicResource UiOtherLanguage}" Tag="secondary"/>
-         <ComboBoxItem Content="{DynamicResource UiTechnical}" Tag="technical"/>
-        </ComboBox>
-        <Menu Grid.Column="3" VerticalAlignment="Center" Margin="10,0,0,0">
-         <MenuItem Header="{DynamicResource UiSelect}">
-          <MenuItem Click="SelectRecommendedScannedFiles" Header="{DynamicResource UiRecommendedOnly}"/>
-          <MenuItem Click="SelectAllScannedFiles" Header="{DynamicResource UiSelectAll}"/>
-          <MenuItem Click="DeselectAllScannedFiles" Header="{DynamicResource UiClearAll}"/>
-         </MenuItem>
-        </Menu>
-       </Grid>
-       <Grid Grid.Row="2">
-        <Grid.ColumnDefinitions>
-         <ColumnDefinition Width="1.9*"/>
-         <ColumnDefinition Width="12"/>
-         <ColumnDefinition Width="*"/>
-        </Grid.ColumnDefinitions>
-        <DataGrid Grid.Row="0" x:Name="ScannedFilesGrid" MinHeight="80" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Single" RowHeight="64" VirtualizingPanel.ScrollUnit="Pixel" FontSize="12.5" SelectionChanged="SelectScannedFileRow" HeadersVisibility="None" BorderThickness="0" GridLinesVisibility="None">
-         <DataGrid.Columns>
-          <DataGridTemplateColumn Header="{DynamicResource UiInclude}" Width="36">
-           <DataGridTemplateColumn.CellTemplate>
-            <DataTemplate>
-             <CheckBox IsChecked="{Binding Included, Mode=OneWay}" Click="ToggleScannedFile" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0"/>
-            </DataTemplate>
-           </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Width="*" IsReadOnly="True" SortMemberPath="Path">
-           <DataGridTemplateColumn.CellTemplate>
-            <DataTemplate>
-             <StackPanel VerticalAlignment="Center" Margin="7,0">
-              <TextBlock Text="{Binding Path}" FlowDirection="LeftToRight" TextAlignment="Left" FontFamily="{StaticResource MonoFont}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}" FontSize="12.5"/>
-              <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
-               <TextBlock Text="{Binding Format}" FontSize="10.5" Foreground="{DynamicResource TextMuted}" FontFamily="{StaticResource MonoFont}"/>
-               <TextBlock Text="·" Foreground="{DynamicResource TextMuted}" Margin="7,0"/>
-               <TextBlock Text="{Binding UnitsSummary}" FontSize="11" Foreground="{DynamicResource TextSecondary}"/>
-               <TextBlock Text="{DynamicResource UiStrings}" FontSize="11" Foreground="{DynamicResource TextSecondary}" Margin="4,0"/>
-              </StackPanel>
-             </StackPanel>
-            </DataTemplate>
-           </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Header="{DynamicResource UiClassification}" IsReadOnly="True" Width="Auto" MinWidth="168">
-           <DataGridTemplateColumn.CellTemplate>
-            <DataTemplate>
-             <Border Background="{DynamicResource BgElevated}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="8,2.5" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="6,0" ToolTip="{Binding Reason}">
-              <TextBlock Text="{Binding VerdictLabel}" Foreground="{Binding VerdictBrush}" FontSize="11.5" FontWeight="Medium" VerticalAlignment="Center"/>
-             </Border>
-            </DataTemplate>
-           </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-         </DataGrid.Columns>
-        </DataGrid>
-        <Border Grid.Row="0" Style="{StaticResource SubtleCardBorderStyle}" Margin="0" Grid.Column="2" Padding="13,10" Background="{DynamicResource BgSubtle}" BorderThickness="0">
-         <Grid>
-          <Grid.RowDefinitions>
-           <RowDefinition Height="Auto"/>
-           <RowDefinition Height="Auto"/>
-           <RowDefinition Height="Auto"/>
-           <RowDefinition Height="Auto"/>
-           <RowDefinition Height="*"/>
-          </Grid.RowDefinitions>
-          <TextBlock Text="{DynamicResource UiFileSample}" FontSize="16" Foreground="{DynamicResource AccentIndicator}" FontWeight="Bold" Margin="0,0,0,7"/>
-          <Grid Grid.Row="1" Margin="0,0,0,3">
-           <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*"/>
-            <ColumnDefinition Width="Auto"/>
-           </Grid.ColumnDefinitions>
-           <TextBlock Grid.Column="0" x:Name="SelectedFilePathText" Text="{DynamicResource UiChooseAFileToPreviewUp}" FontWeight="Medium" FontSize="12" TextTrimming="None" VerticalAlignment="Center" Margin="0,0,8,0" TextWrapping="Wrap"/>
-          </Grid>
-          <TextBlock Grid.Row="2" x:Name="SelectedFileReasonText" FontSize="12" TextWrapping="Wrap" Margin="0,1,0,4"/>
-          <Button Grid.Row="3" x:Name="IncludeHumanOnlyButton" Content="{DynamicResource UiOnlyHumanReadableTextInThis}" Click="IncludeHumanOnlySelectedFile" Visibility="Collapsed" FontSize="11.5" Padding="10,4" Margin="0" VerticalAlignment="Center" HorizontalAlignment="Left"/>
-          <TextBox Grid.Row="4" x:Name="SelectedFileSamplesText" FlowDirection="LeftToRight" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Background="Transparent" FontSize="13" Foreground="{DynamicResource TextSecondary}" VerticalScrollBarVisibility="Auto" Padding="0,8"/>
-         </Grid>
-        </Border>
-       </Grid>
-      </Grid>
-     </Border>
-     <Expander x:Name="ScanLogExpander" Grid.Row="5" Header="{DynamicResource UiScanLogAndDiagnostics}" IsExpanded="False" Margin="0,6,0,0">
-      <TextBox x:Name="ScanLog" BorderThickness="0" Height="84" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" FontFamily="{StaticResource MonoFont}" FontSize="11.5"/>
-     </Expander>
-     <Border x:Name="FilesGuardBanner" Style="{StaticResource SubtleCardBorderStyle}" Margin="0,10,0,0" Visibility="Collapsed" Padding="12,7" Grid.Row="4">
-      <Grid>
-       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="Auto"/>
-       </Grid.ColumnDefinitions>
-       <Grid Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-        <Grid.ColumnDefinitions>
-         <ColumnDefinition Width="Auto"/>
-         <ColumnDefinition Width="*"/>
-        </Grid.ColumnDefinitions>
-        <TextBlock x:Name="FilesGuardTitle" FontWeight="Medium" Foreground="{DynamicResource AccentIndicator}" TextWrapping="NoWrap" ToolTip="{Binding Text, ElementName=FilesGuardDetail}" TextTrimming="CharacterEllipsis"/>
-        <TextBlock x:Name="FilesGuardDetail" Foreground="{DynamicResource TextSecondary}" FontSize="12.5" TextWrapping="NoWrap" Margin="12,0,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" VerticalAlignment="Center" Grid.Column="1"/>
-       </Grid>
-       <Button Grid.Column="1" x:Name="ContinueToBotsBtn" Content="{DynamicResource UiChooseTranslationMethod}" Click="GoTranslation" Style="{StaticResource PrimaryButtonStyle}" VerticalAlignment="Center" Margin="0"/>
-      </Grid>
-     </Border>
-    </Grid>
-    </ScrollViewer>
+    <views:FilesView x:Name="FilesView"
+                     ScanRequested="Scan"
+                     QualityToolRequested="QualityToolClick"
+                     ChooseFolderRequested="ChooseFolder"
+                     ChooseFileRequested="ChooseFile"
+                     ChooseLanguageRequested="ChooseLanguage"
+                     GenerateRenpyRequested="GenerateRenpy"
+                     RunAiScoutRequested="RunAiScout"
+                     CorrectEngineRequested="CorrectEngine"
+                     ConfigureExtractionRequested="ConfigureExtraction"
+                     ShowCapabilitiesRequested="ShowCapabilities"
+                     FindPackagesRequested="FindPackages"
+                     UsePackageRequested="UsePackage"
+                     FocusUnrealAesKeyRequested="FocusUnrealAesKeyClick"
+                     FilterScannedFilesChanged="FilterScannedFilesChanged"
+                     SelectRecommendedScannedFilesRequested="SelectRecommendedScannedFiles"
+                     SelectAllScannedFilesRequested="SelectAllScannedFiles"
+                     DeselectAllScannedFilesRequested="DeselectAllScannedFiles"
+                     SelectScannedFileRowOccurred="SelectScannedFileRow"
+                     ToggleScannedFileRequested="ToggleScannedFile"
+                     IncludeHumanOnlySelectedFileRequested="IncludeHumanOnlySelectedFile"
+                     GoTranslationRequested="GoTranslation"/>
    </TabItem>
    <TabItem x:Name="TranslationPage" Header="{DynamicResource UiTranslation}" IsEnabled="False">
     <Grid Margin="26,14" MaxWidth="980">
@@ -1602,341 +1382,50 @@
     </Grid>
    </TabItem>
    <TabItem x:Name="PackagesPage" Header="{DynamicResource UiFontsAndInstallation}" IsEnabled="False">
-    <Grid Margin="26,14" MaxWidth="980">
-     <Grid.RowDefinitions>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="*"/>
-     </Grid.RowDefinitions>
-     <Grid Margin="0,0,0,12">
-      <Grid.ColumnDefinitions>
-       <ColumnDefinition Width="*"/>
-       <ColumnDefinition Width="Auto"/>
-      </Grid.ColumnDefinitions>
-      <TextBlock Text="{DynamicResource UiDelivery}" FontSize="24" Foreground="{DynamicResource TextPrimary}" FontWeight="Bold"/>
-      <Border Grid.Column="1" Background="{DynamicResource BgSubtle}" CornerRadius="9" Padding="4" VerticalAlignment="Center">
-       <StackPanel Orientation="Horizontal">
-       <RadioButton x:Name="ReleaseInstall" GroupName="ReleaseView" Content="{DynamicResource UiInstall}" Style="{StaticResource SegmentedRadioStyle}" Checked="ReleaseViewChanged" IsChecked="True"/>
-       <RadioButton x:Name="ReleaseFont" GroupName="ReleaseView" Content="{DynamicResource UiFontsAndDisplay}" Style="{StaticResource SegmentedRadioStyle}" Checked="ReleaseViewChanged" IsChecked="False"/>
-       <RadioButton x:Name="ReleaseExport" GroupName="ReleaseView" Content="{DynamicResource UiExport}" Style="{StaticResource SegmentedRadioStyle}" Checked="ReleaseViewChanged" IsChecked="False"/>
-      </StackPanel>
-      </Border>
-     </Grid>
-     <ScrollViewer Grid.Row="1" x:Name="ReleaseScroll" VerticalScrollBarVisibility="Auto">
-      <StackPanel>
-       <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Padding="18,15" VerticalAlignment="Top" x:Name="ReleaseFontPanel" Visibility="Collapsed" MaxWidth="980">
-        <StackPanel>
-         <TextBlock Text="{DynamicResource UiArabicDisplayFont}" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}"/>
-         <TextBlock Text="{DynamicResource UiChooseABundledFontOrAdd}" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,12"/>
-         <Grid>
-          <Grid.ColumnDefinitions>
-           <ColumnDefinition Width="1.1*"/>
-           <ColumnDefinition Width="20"/>
-           <ColumnDefinition Width="*"/>
-          </Grid.ColumnDefinitions>
-          <StackPanel VerticalAlignment="Center">
-           <Grid Margin="0,0,0,8">
-            <Grid.ColumnDefinitions>
-             <ColumnDefinition Width="*"/>
-             <ColumnDefinition Width="Auto"/>
-             <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <ComboBox Grid.Column="0" x:Name="DisplayFontSelector" DisplayMemberPath="DisplayName" SelectionChanged="SelectDisplayFont" Margin="0,0,8,0" AutomationProperties.Name="{DynamicResource UiArabicDisplayFont}"/>
-            <Button Grid.Column="1" Content="{DynamicResource UiAddFont}" Click="AddCustomFont" ToolTip="{DynamicResource UiAddTtfOrOtfFile}" Margin="0,0,6,0"/>
-            <Button Grid.Column="2" x:Name="DeleteCustomFontButton" Content="{DynamicResource UiDelete}" Click="DeleteCustomFont" IsEnabled="False" Style="{StaticResource GhostButtonStyle}" Margin="0" ToolTip="{DynamicResource UiDeleteSelectedCustomFont}"/>
-           </Grid>
-           <TextBlock x:Name="FontCompatibilityStatus" FontSize="12" FontWeight="Medium" Foreground="{DynamicResource SuccessFg}" Margin="0,0,0,10"/>
-          </StackPanel>
-          <Border Background="{DynamicResource HudBg}" BorderBrush="{DynamicResource HudBorder}" BorderThickness="1" CornerRadius="10" Padding="14" Grid.Column="2">
-           <StackPanel>
-            <TextBlock Text="{DynamicResource UiInGamePreview}" FontSize="10.5" Foreground="{DynamicResource HudSubtle}" Margin="0,0,0,5"/>
-            <TextBlock x:Name="FontPreviewTitle" FlowDirection="RightToLeft" Text="مهمة جديدة: استكشاف القلعة القديمة · استمرار · الإعدادات" Foreground="{DynamicResource HudTitle}" FontSize="18" TextWrapping="Wrap" Margin="0,0,0,6"/>
-            <TextBlock x:Name="FontPreviewBody" FlowDirection="RightToLeft" Text="" Foreground="{DynamicResource HudText}" FontSize="14.5" TextWrapping="Wrap" Margin="0,0,0,6" IsVisibleChanged="FontPreviewVisibilityChanged" MaxHeight="94" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-            <TextBlock x:Name="FontPreviewMenu" FlowDirection="RightToLeft" Text="[E] تفاعل   ·   [Tab] الخريطة والمهام   ·   حفظ التقدّم   ·   القائمة الرئيسية" Foreground="{DynamicResource HudSubtle}" FontSize="12.5" TextWrapping="Wrap"/>
-           </StackPanel>
-          </Border>
-         </Grid>
-         <Border Style="{StaticResource SubtleCardBorderStyle}" Margin="0,14,0,0" Padding="14">
-          <StackPanel>
-           <TextBlock Text="{DynamicResource UiCompatibility}" FontSize="15" FontWeight="SemiBold"/>
-           <TextBlock x:Name="CompatibilitySummary" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" Margin="0,4,0,8"/>
-           <WrapPanel>
-            <Button Content="{DynamicResource UiCompatibilityDetail}" Click="OpenCompatibility" Margin="0,0,6,4"/>
-            <Button Content="{DynamicResource UiDiagnosticBuild}" Click="CreateDiagnosticBuild" Margin="0,0,6,4"/>
-           </WrapPanel>
-          </StackPanel>
-         </Border>
-         <Expander x:Name="EngineFontOptions" Header="{DynamicResource UiEngineDisplaySettings}" IsExpanded="False" Margin="0,10,0,0">
-          <Expander.Style>
-           <Style TargetType="Expander" BasedOn="{StaticResource {x:Type Expander}}">
-            <Style.Triggers>
-             <MultiDataTrigger>
-              <MultiDataTrigger.Conditions>
-               <Condition Binding="{Binding Visibility, ElementName=UnityTmpSettingsBorder}" Value="Collapsed"/>
-               <Condition Binding="{Binding Visibility, ElementName=UnityClassicRtlPluginBorder}" Value="Collapsed"/>
-               <Condition Binding="{Binding Visibility, ElementName=GameMakerSettingsBorder}" Value="Collapsed"/>
-               <Condition Binding="{Binding Visibility, ElementName=UnrealSettingsBorder}" Value="Collapsed"/>
-               <Condition Binding="{Binding Visibility, ElementName=GettextPoTargetBorder}" Value="Collapsed"/>
-              </MultiDataTrigger.Conditions>
-              <Setter Property="Visibility" Value="Collapsed"/>
-             </MultiDataTrigger>
-            </Style.Triggers>
-           </Style>
-          </Expander.Style>
-          <StackPanel>
-           <Border x:Name="UnityTmpSettingsBorder" Visibility="Collapsed" Margin="0,12,0,0">
-            <StackPanel>
-             <TextBlock Text="{DynamicResource UiUnityTextmeshproArabicDisplay}" FontWeight="Medium" Foreground="{DynamicResource AccentIndicator}" FontSize="13" Margin="0,0,0,8"/>
-             <Grid Margin="0,0,0,8">
-              <Grid.ColumnDefinitions>
-               <ColumnDefinition Width="1.45*"/>
-               <ColumnDefinition Width="12"/>
-               <ColumnDefinition Width="0.95*"/>
-              </Grid.ColumnDefinitions>
-              <StackPanel Grid.Column="0">
-               <TextBlock Text="{DynamicResource UiLineWrap}" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,3"/>
-               <ComboBox x:Name="UnityWrapModeSelector" SelectionChanged="SelectUnityArabicSettings" AutomationProperties.Name="{DynamicResource UiArabicLineWrapInUnity}">
-                <ComboBoxItem Tag="auto" Content="{DynamicResource UiAutomaticByContextRecommended}"/>
-                <ComboBoxItem Tag="16" Content="{DynamicResource UiExtraNarrow16}"/>
-                <ComboBoxItem Tag="20" Content="{DynamicResource UiNarrow20}"/>
-                <ComboBoxItem Tag="30" Content="{DynamicResource UiMedium30}"/>
-                <ComboBoxItem Tag="45" Content="{DynamicResource UiWide45}"/>
-                <ComboBoxItem Tag="0" Content="{DynamicResource UiDisableAutomaticWrapping}"/>
-               </ComboBox>
-              </StackPanel>
-              <StackPanel Grid.Column="2">
-               <TextBlock Text="{DynamicResource UiFontScale}" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,3"/>
-               <ComboBox x:Name="UnityFontScaleSelector" SelectionChanged="SelectUnityArabicSettings" AutomationProperties.Name="{DynamicResource UiUnityArabicFontSize}">
-                <ComboBoxItem Tag="0.70" Content="{DynamicResource Ui70Small}"/>
-                <ComboBoxItem Tag="0.75" Content="75%"/>
-                <ComboBoxItem Tag="0.80" Content="{DynamicResource Ui80Default}"/>
-                <ComboBoxItem Tag="0.85" Content="85%"/>
-                <ComboBoxItem Tag="0.90" Content="90%"/>
-                <ComboBoxItem Tag="0.95" Content="95%"/>
-                <ComboBoxItem Tag="1.00" Content="{DynamicResource Ui100Full}"/>
-                <ComboBoxItem Tag="1.10" Content="{DynamicResource Ui110Large}"/>
-               </ComboBox>
-              </StackPanel>
-             </Grid>
-             <CheckBox x:Name="UnityArabicShapingToggle" IsChecked="True" Checked="SelectUnityArabicSettings" Unchecked="SelectUnityArabicSettings" FontSize="12" Margin="0,4,0,4">
-              <TextBlock Text="{DynamicResource UiPreShapeAndReorderArabicFor}" TextWrapping="Wrap"/>
-             </CheckBox>
-             <CheckBox x:Name="UnityContrastBoostToggle" IsChecked="False" Checked="SelectUnityArabicSettings" Unchecked="SelectUnityArabicSettings" FontSize="12" Margin="0,4,0,2">
-              <TextBlock Text="{DynamicResource UiBoostContrastOnLightButtons}" TextWrapping="Wrap"/>
-             </CheckBox>
-            </StackPanel>
-           </Border>
-           <Border x:Name="UnityClassicRtlPluginBorder" Visibility="Collapsed" Margin="0,12,0,0">
-            <StackPanel>
-             <Grid Margin="0,0,0,4">
-              <Grid.ColumnDefinitions>
-               <ColumnDefinition Width="*"/>
-               <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" Text="{DynamicResource UiNarrowLabelReflowForUiText}" FontWeight="Medium" Foreground="{DynamicResource AccentIndicator}" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"/>
-              <TextBlock Grid.Column="1" x:Name="UnityRtlPluginStatusBadge" Text="" FontSize="11.5" FontWeight="Medium" VerticalAlignment="Center"/>
-             </Grid>
-             <TextBlock x:Name="UnityRtlPluginDetailText" Text="" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,8"/>
-             <CheckBox x:Name="IncludeClassicRtlPluginToggle" IsChecked="False" Checked="SelectClassicRtlPluginOption" Unchecked="SelectClassicRtlPluginOption" FontSize="12" Margin="0,0,0,8">
-              <TextBlock Text="{DynamicResource UiBundleTheReflowPluginInThe}" TextWrapping="Wrap"/>
-             </CheckBox>
-             <WrapPanel>
-              <Button x:Name="InstallUnityRtlPluginBtn" Content="{DynamicResource UiInstallReflowPluginWithBackup}" Click="InstallUnityRtlPluginClick" FontSize="12" Padding="11,6" Margin="0,0,6,4"/>
-              <Button x:Name="RemoveUnityRtlPluginBtn" Content="{DynamicResource UiRemovePluginAndRestore}" Click="RemoveUnityRtlPluginClick" Style="{StaticResource GhostButtonStyle}" FontSize="12" Padding="11,6" Visibility="Collapsed" Margin="0,0,0,4"/>
-             </WrapPanel>
-            </StackPanel>
-           </Border>
-           <Border x:Name="GameMakerSettingsBorder" Visibility="Collapsed" Margin="0,12,0,0">
-            <StackPanel>
-             <TextBlock Text="{DynamicResource UiGamemakerDisplayDataWin}" FontWeight="Medium" Foreground="{DynamicResource AccentIndicator}" FontSize="13" Margin="0,0,0,6"/>
-             <CheckBox x:Name="GameMakerShapeArabicToggle" IsChecked="False" Checked="SelectGameMakerShapeArabic" Unchecked="SelectGameMakerShapeArabic" FontSize="12">
-              <TextBlock Text="{DynamicResource UiPreShapeArabicWhenBuildingData}" TextWrapping="Wrap"/>
-             </CheckBox>
-            </StackPanel>
-           </Border>
-           <Border x:Name="UnrealSettingsBorder" Visibility="Collapsed" Margin="0,12,0,0">
-            <StackPanel>
-             <TextBlock Text="{DynamicResource UiUnrealArabicDisplay}" FontWeight="Medium" Foreground="{DynamicResource AccentIndicator}" FontSize="13" Margin="0,0,0,6"/>
-             <TextBlock Text="{DynamicResource UiUnrealDisplayMode}" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,3"/>
-             <ComboBox x:Name="UnrealArabicModeSelector" SelectionChanged="SelectUnrealArabicSettings" AutomationProperties.Name="{DynamicResource UiUnrealArabicDisplay}">
-              <ComboBoxItem Tag="logical" Content="{DynamicResource UiUnrealLogicalDefault}"/>
-              <ComboBoxItem Tag="subtitles" Content="{DynamicResource UiUnrealShapeSubtitlesOnly}"/>
-              <ComboBoxItem Tag="all" Content="{DynamicResource UiUnrealShapeAll}"/>
-             </ComboBox>
-             <TextBlock Text="{DynamicResource UiUnrealDisplayHint}" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,6,0,0"/>
-             <CheckBox x:Name="UnrealAnchorUiLeftToggle" IsChecked="False" Checked="SelectUnrealArabicSettings" Unchecked="SelectUnrealArabicSettings" FontSize="12" Margin="0,10,0,0" AutomationProperties.Name="{DynamicResource UiUnrealAnchorUiLeft}">
-              <TextBlock Text="{DynamicResource UiUnrealAnchorUiLeft}" TextWrapping="Wrap"/>
-             </CheckBox>
-             <TextBlock Text="{DynamicResource UiUnrealAnchorUiLeftHint}" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-             <CheckBox x:Name="UnrealAutoDetectToggle" IsChecked="False" IsEnabled="False" Click="SelectUnrealArabicSettings" FontSize="12" Margin="0,10,0,0" AutomationProperties.Name="{DynamicResource UiUnrealAutoDetect}">
-              <TextBlock Text="{DynamicResource UiUnrealAutoDetect}" TextWrapping="Wrap"/>
-             </CheckBox>
-             <TextBlock Text="{DynamicResource UiUnrealAutoDetectHint}" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-             <Button Content="{DynamicResource UiUnrealTextGroups}" Click="OpenUnrealTextGroups" Margin="0,10,0,0" HorizontalAlignment="Left" Style="{StaticResource GhostButtonStyle}" Padding="12,6"/>
-            </StackPanel>
-           </Border>
-           <Border x:Name="GettextPoTargetBorder" Visibility="Collapsed" Margin="0,12,0,0">
-            <StackPanel>
-             <TextBlock Text="{DynamicResource UiGettextOutputPotPo}" FontWeight="Medium" Foreground="{DynamicResource AccentIndicator}" FontSize="13" Margin="0,0,0,6"/>
-             <ComboBox x:Name="GettextPoTargetSelector" SelectionChanged="SelectGettextPoTarget" FontSize="12" AutomationProperties.Name="{DynamicResource UiGettextPoTarget}"/>
-             <TextBlock x:Name="GettextPoTargetHint" Text="{DynamicResource UiReplaceAnInstalledLanguageOrExport}" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-            </StackPanel>
-           </Border>
-          </StackPanel>
-         </Expander>
-        </StackPanel>
-       </Border>
-       <StackPanel x:Name="ReleaseInstallPanel" MaxWidth="980">
-        <Border Style="{StaticResource CardBorderStyle}" VerticalAlignment="Top">
-         <StackPanel>
-          <TextBlock Text="{DynamicResource UiInstallInGame}" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}"/>
-          <TextBlock x:Name="DeliveryHint" Text="{DynamicResource UiWritesTranslationAndFontsToThe}" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,12"/>
-          <Border x:Name="DirectInstallStatusBorder" Style="{StaticResource SubtleCardBorderStyle}" Margin="0,0,0,12">
-           <StackPanel>
-            <TextBlock x:Name="DirectInstallStatusTitle" Text="{DynamicResource UiCheckingInstallation}" FontWeight="Bold" FontSize="13.5" Margin="0,0,0,3"/>
-            <TextBlock x:Name="ExecutableWarning" TextWrapping="Wrap" Foreground="{DynamicResource WarningFg}" Visibility="Collapsed" Margin="0,3,0,5"/>
-            <TextBlock x:Name="DirectInstallStatusDetail" Text="" Foreground="{DynamicResource TextSecondary}" FontSize="12" TextWrapping="Wrap"/>
-           </StackPanel>
-          </Border>
-          <Border x:Name="TargetLanguageSlotBorder" Style="{StaticResource SubtleCardBorderStyle}" Margin="0,0,0,10">
-           <StackPanel>
-            <TextBlock Text="{DynamicResource UiTargetLanguageSlot}" FontWeight="Medium" Foreground="{DynamicResource AccentIndicator}" FontSize="13" Margin="0,0,0,6"/>
-            <ComboBox x:Name="TargetLanguageSlotSelector" DisplayMemberPath="DisplayLabel" SelectionChanged="SelectTargetLanguageSlot" FontSize="12" AutomationProperties.Name="{DynamicResource UiInGameLanguageSlot}"/>
-            <TextBlock x:Name="TargetLanguageSlotHint" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-           </StackPanel>
-          </Border>
-          <Border x:Name="QaGateCard" Style="{StaticResource SubtleCardBorderStyle}" Margin="0,0,0,12" VerticalAlignment="Top" Padding="10,5" ToolTip="{Binding Text, ElementName=QaGateSummaryText}">
-           <StackPanel>
-            <Grid Margin="0,0,0,4">
-             <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="*" MinWidth="120"/>
-              <ColumnDefinition Width="Auto"/>
-             </Grid.ColumnDefinitions>
-             <TextBlock Grid.Column="0" Text="{DynamicResource UiReadinessCheck}" FontSize="15.5" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center" TextWrapping="Wrap"/>
-             <WrapPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,0,0,0">
-              <Border x:Name="QaGateBadge" Background="{DynamicResource BgSubtle}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="8,2" VerticalAlignment="Center" Margin="0,0,4,0">
-               <TextBlock x:Name="QaGateBadgeText" Text="…" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource TextMuted}"/>
-              </Border>
-              <Button x:Name="QaGateToggleBtn" Content="{DynamicResource UiDetails336}" Click="QaGateToggleClick" Style="{StaticResource GhostButtonStyle}" FontSize="11.5" Padding="8,3" Margin="0,0,2,0" VerticalAlignment="Center"/>
-              <Button x:Name="QaGateRescanButton" Content="{DynamicResource UiCheckAgain}" Click="QaGateRescanClick" Style="{StaticResource GhostButtonStyle}" FontSize="11.5" Padding="8,3" Margin="0" VerticalAlignment="Center"/>
-             </WrapPanel>
-            </Grid>
-            <StackPanel x:Name="QaGateDetailsPanel" Visibility="Collapsed" Margin="0,10,0,0">
-             <TextBlock x:Name="QaGateSummaryText" Text="{DynamicResource UiCheckForBlockersAndQualityWarnings}" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,8"/>
-             <Grid Margin="0,0,0,6">
-              <Grid.ColumnDefinitions>
-               <ColumnDefinition Width="*"/>
-               <ColumnDefinition Width="Auto"/>
-               <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" Text="{DynamicResource UiTokenIssuesAndConflicts}" FontSize="12.5" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center" TextWrapping="Wrap"/>
-              <TextBlock Grid.Column="1" x:Name="QaCountIssues" Text="—" FontSize="13" FontWeight="Bold" FlowDirection="LeftToRight" MinWidth="36" TextAlignment="Center" VerticalAlignment="Center" Margin="8,0" Foreground="{DynamicResource TextMuted}"/>
-              <Button Grid.Column="2" x:Name="QaFixIssuesButton" Tag="issues" Content="{DynamicResource UiFixInEditor}" Click="QaGateFixClick" FontSize="11.5" Padding="9,4" Margin="0" IsEnabled="False"/>
-             </Grid>
-             <Grid Margin="0,0,0,6">
-              <Grid.ColumnDefinitions>
-               <ColumnDefinition Width="*"/>
-               <ColumnDefinition Width="Auto"/>
-               <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" Text="{DynamicResource UiGlossaryIssues}" FontSize="12.5" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center" TextWrapping="Wrap"/>
-              <TextBlock Grid.Column="1" x:Name="QaCountGlossary" Text="—" FontSize="13" FontWeight="Bold" FlowDirection="LeftToRight" MinWidth="36" TextAlignment="Center" VerticalAlignment="Center" Margin="8,0" Foreground="{DynamicResource TextMuted}"/>
-              <Button Grid.Column="2" x:Name="QaFixGlossaryButton" Tag="glossary" Content="{DynamicResource UiFixInEditor}" Click="QaGateFixClick" FontSize="11.5" Padding="9,4" Margin="0" IsEnabled="False"/>
-             </Grid>
-             <Grid Margin="0,0,0,6">
-              <Grid.ColumnDefinitions>
-               <ColumnDefinition Width="*"/>
-               <ColumnDefinition Width="Auto"/>
-               <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" Text="{DynamicResource UiUntranslatedOrEmpty}" FontSize="12.5" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center" TextWrapping="Wrap"/>
-              <TextBlock Grid.Column="1" x:Name="QaCountPending" Text="—" FontSize="13" FontWeight="Bold" FlowDirection="LeftToRight" MinWidth="36" TextAlignment="Center" VerticalAlignment="Center" Margin="8,0" Foreground="{DynamicResource TextMuted}"/>
-              <Button Grid.Column="2" x:Name="QaFixPendingButton" Tag="pending" Content="{DynamicResource UiFixInEditor}" Click="QaGateFixClick" FontSize="11.5" Padding="9,4" Margin="0" IsEnabled="False"/>
-             </Grid>
-             <Grid Margin="0">
-              <Grid.ColumnDefinitions>
-               <ColumnDefinition Width="*"/>
-               <ColumnDefinition Width="Auto"/>
-               <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" x:Name="QaLabelLength" Text="{DynamicResource UiUiLengthWarnings}" FontSize="12.5" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center" TextWrapping="Wrap"/>
-              <TextBlock Grid.Column="1" x:Name="QaCountLength" Text="—" FontSize="13" FontWeight="Bold" FlowDirection="LeftToRight" MinWidth="36" TextAlignment="Center" VerticalAlignment="Center" Margin="8,0" Foreground="{DynamicResource TextMuted}"/>
-              <StackPanel Grid.Column="2" Orientation="Horizontal">
-               <Button x:Name="QaFixLengthBotButton" Content="{DynamicResource UiAiShorten}" Click="ShortenLengthWarningsWithBotClick" FontSize="11.5" Padding="9,4" Margin="0,0,6,0" IsEnabled="False" ToolTip="{DynamicResource UiShortenOverflowingUiTextUsingThe}"/>
-               <Button x:Name="QaFixLengthButton" Tag="length" Content="{DynamicResource UiFixInEditor}" Click="QaGateFixClick" FontSize="11.5" Padding="9,4" Margin="0" IsEnabled="False"/>
-              </StackPanel>
-             </Grid>
-            </StackPanel>
-           </StackPanel>
-          </Border>
-          <WrapPanel>
-           <Button x:Name="ResolveDelivery" Visibility="Collapsed" Click="ResolveDeliveryClick" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,6,6"/>
-           <Button x:Name="PreviewDelivery" Content="{DynamicResource UiPreviewPackage}" Click="PreviewFromProject" Margin="0,0,6,6"/>
-           <Button x:Name="RecoveryFolder" Visibility="Collapsed" Click="OpenRecoveryFolder" Margin="0,0,6,6"/>
-           <Button x:Name="RetryInspection" Visibility="Collapsed" Click="RetryInstallInspection" Margin="0,0,6,6"/>
-           <Button x:Name="DirectInstallButton" Content="{DynamicResource UiInstallTranslation}" Click="DirectInstallGame" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,6,6"/>
-           <Button x:Name="DirectRestoreButton" Content="{DynamicResource UiRestoreOriginals}" Click="DirectRestoreGame" Visibility="Collapsed" Margin="0,0,6,6"/>
-           <Button x:Name="RemoveOldPatchesButton" Content="{DynamicResource UiRemoveOldLocaraPatches}" Click="RemoveOldLocaraPatchesClick" Style="{StaticResource GhostButtonStyle}" Visibility="Collapsed" Margin="0,0,6,6"/>
-           <Button x:Name="AcceptGameUpdateButton" Content="{DynamicResource UiAcceptExternalUpdate}" Click="AcceptExternalGameUpdate" Visibility="Collapsed" Margin="0,0,6,6"/>
-           <Button x:Name="PackageTrial" Content="{DynamicResource UiTemporaryTrialWithAutoRestore}" Click="TryGame" Visibility="Collapsed" Margin="0,0,0,6"/>
-          </WrapPanel>
-         </StackPanel>
-        </Border>
-       </StackPanel>
-       <StackPanel x:Name="ReleaseExportPanel" Visibility="Collapsed" MaxWidth="980">
-        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
-         <StackPanel>
-          <TextBlock Text="{DynamicResource UiShareWithPlayers}" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}"/>
-          <TextBlock Text="{DynamicResource UiPlayerShareHint}" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,12"/>
-          <WrapPanel>
-           <Button x:Name="GuidedSharePlayer" Content="{DynamicResource UiCreatePlayerShare}" Click="SharePlayerClick" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,6,6"/>
-           <Button Content="{DynamicResource UiPlayerShareFolder}" Click="OpenShareFolder" Style="{StaticResource GhostButtonStyle}" Margin="0,0,6,6"/>
-          </WrapPanel>
-         </StackPanel>
-        </Border>
-        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
-         <StackPanel>
-          <TextBlock Text="{DynamicResource UiShareWithTranslators}" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}"/>
-          <TextBlock Text="{DynamicResource UiShareApprovedTranslationsAsJson}" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,12"/>
-          <WrapPanel>
-           <Button Content="{DynamicResource UiExportPatchLocaraPatchJson}" Click="ExportPatchClick" Margin="0,0,6,6"/>
-           <Button Content="{DynamicResource UiImportPatch}" Click="ImportPatchClick" Margin="0,0,6,6" ToolTip="{DynamicResource UiPreviewAndValidatePatchTokensBefore}"/>
-          </WrapPanel>
-         </StackPanel>
-        </Border>
-        <Border Style="{StaticResource CardBorderStyle}" Margin="0">
-         <StackPanel>
-          <Expander x:Name="ExportRecovery" Header="{DynamicResource UiAdvancedExportAndRecovery}" IsExpanded="False">
-           <StackPanel>
-            <TextBlock Text="{DynamicResource UiBuildASeparatePackage}" FontSize="16" FontWeight="Bold" Margin="0,8,0,0"/>
-            <TextBlock Text="{DynamicResource UiCreateATranslationFolderForSharing}" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,8"/>
-            <WrapPanel>
-             <Button x:Name="GuidedBuildFinal" Content="{DynamicResource UiBuildApprovedPackage}" Click="BuildFinal" Margin="0,0,6,6"/>
-             <Button Content="{DynamicResource UiBuildPreviewWithDrafts}" Click="BuildPreview" Margin="0,0,6,6"/>
-             <Button Content="{DynamicResource UiVerifyOutput}" Click="QualityToolClick" Tag="output" Margin="0,0,6,6"/>
-             <Button x:Name="ExportEvidenceButton" Content="{DynamicResource UiEvidence}" Click="QualityToolClick" Tag="evidence" Margin="0,0,6,6"/>
-             <Button Content="{DynamicResource UiOpenLatestOutput}" Click="OpenOutput" Style="{StaticResource GhostButtonStyle}" Margin="0,0,0,6"/>
-            </WrapPanel>
-            <WrapPanel Margin="0,4">
-             <Button Content="{DynamicResource UiExportScopeToCsv}" Click="ExportReview" Margin="0,0,6,6"/>
-             <Button Content="{DynamicResource UiImportReviewCsv}" Click="ImportReview" Margin="0,0,6,6"/>
-             <Button Content="{DynamicResource UiExportXunityBepinex}" Click="ExportXUnity" Margin="0,0,6,6" ToolTip="{DynamicResource UiForUnityGamesWithEmbeddedText}"/>
-            </WrapPanel>
-            <WrapPanel Margin="0,4">
-             <Button Content="{DynamicResource UiInstallOnAnotherCopy}" Click="Install" Margin="0,0,6,4"/>
-             <Button x:Name="GuidedRestoreCopy" Content="{DynamicResource UiRestoreCopyFromReceipt}" Click="RestoreCopy" Margin="0,0,6,4"/>
-             <Button x:Name="SteamRecoveryButton" Content="{DynamicResource UiRecoverSteamTrial}" Click="RetryTrialRecovery" Visibility="Collapsed" Margin="0,0,0,4"/>
-            </WrapPanel>
-           </StackPanel>
-          </Expander>
-         </StackPanel>
-        </Border>
-       </StackPanel>
-       <Expander x:Name="DeliveryLog" MaxWidth="980" Header="{DynamicResource UiBuildAndInstallationLog}" IsExpanded="False" Margin="0,12,0,0">
-         <TextBox x:Name="BuildLog" BorderThickness="0" Height="130" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" FontFamily="{StaticResource MonoFont}" FontSize="11.5"/>
-       </Expander>
-      </StackPanel>
-     </ScrollViewer>
-    </Grid>
+    <views:PackagesView x:Name="PackagesView"
+                        ReleaseViewChanged="ReleaseViewChanged"
+                        SelectDisplayFontRequested="SelectDisplayFont"
+                        AddCustomFontRequested="AddCustomFont"
+                        DeleteCustomFontRequested="DeleteCustomFont"
+                        FontPreviewVisibilityChanged="FontPreviewVisibilityChanged"
+                        OpenCompatibilityRequested="OpenCompatibility"
+                        CreateDiagnosticBuildRequested="CreateDiagnosticBuild"
+                        SelectUnityArabicSettingsChanged="SelectUnityArabicSettings"
+                        SelectClassicRtlPluginOptionChanged="SelectClassicRtlPluginOption"
+                        InstallUnityRtlPluginRequested="InstallUnityRtlPluginClick"
+                        RemoveUnityRtlPluginRequested="RemoveUnityRtlPluginClick"
+                        SelectGameMakerShapeArabicChanged="SelectGameMakerShapeArabic"
+                        SelectUnrealArabicSettingsChanged="SelectUnrealArabicSettings"
+                        OpenUnrealTextGroupsRequested="OpenUnrealTextGroups"
+                        SelectGettextPoTargetChanged="SelectGettextPoTarget"
+                        SelectTargetLanguageSlotChanged="SelectTargetLanguageSlot"
+                        QaGateToggleRequested="QaGateToggleClick"
+                        QaGateRescanRequested="QaGateRescanClick"
+                        QaGateFixRequested="QaGateFixClick"
+                        ShortenLengthWarningsWithBotRequested="ShortenLengthWarningsWithBotClick"
+                        ResolveDeliveryRequested="ResolveDeliveryClick"
+                        PreviewFromProjectRequested="PreviewFromProject"
+                        OpenRecoveryFolderRequested="OpenRecoveryFolder"
+                        RetryInstallInspectionRequested="RetryInstallInspection"
+                        DirectInstallGameRequested="DirectInstallGame"
+                        DirectRestoreGameRequested="DirectRestoreGame"
+                        RemoveOldLocaraPatchesRequested="RemoveOldLocaraPatchesClick"
+                        AcceptExternalGameUpdateRequested="AcceptExternalGameUpdate"
+                        TryGameRequested="TryGame"
+                        SharePlayerRequested="SharePlayerClick"
+                        OpenShareFolderRequested="OpenShareFolder"
+                        ExportPatchRequested="ExportPatchClick"
+                        ImportPatchRequested="ImportPatchClick"
+                        BuildFinalRequested="BuildFinal"
+                        BuildPreviewRequested="BuildPreview"
+                        QualityToolRequested="QualityToolClick"
+                        OpenOutputRequested="OpenOutput"
+                        ExportReviewRequested="ExportReview"
+                        ImportReviewRequested="ImportReview"
+                        ExportXUnityRequested="ExportXUnity"
+                        InstallRequested="Install"
+                        RestoreCopyRequested="RestoreCopy"
+                        RetryTrialRecoveryRequested="RetryTrialRecovery"/>
    </TabItem>
    <TabItem x:Name="SettingsPage" Header="{DynamicResource UiSettingsAndApi}">
     <Grid Margin="26,14" MaxWidth="980">
