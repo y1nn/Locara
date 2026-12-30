@@ -28,6 +28,22 @@ public sealed class StudioRemediationTests
     {
         foreach (var name in new[] { "ChatBridge", "ReviewExchange", "PatchImport", "SourcePicker", "ScoutPlan", "TeamSetup" })
             Assert.Contains("StudioStrings", Source(name + "Window.cs"));
+        foreach (var file in new[]
+        {
+            "ChatBridgeWindow.CopyPaste.cs",
+            "ChatBridgeWindow.AgentPack.cs",
+            "PatchImportWindow.Glossary.cs",
+            "PatchImportWindow.Patch.cs",
+            "Dialogs/ArabicInspectionWindow.cs",
+            "Dialogs/DialogueReviewWindow.cs",
+            "Dialogs/ScanCoverageWindow.cs",
+            "Dialogs/OutputVerificationWindow.cs",
+            "Dialogs/RoleModelsWindow.cs",
+            "Dialogs/WorldMemoryWindow.cs",
+            "Dialogs/LocalBenchmarkWindow.cs",
+            "Dialogs/UnrealTextGroupsWindow.cs"
+        })
+            Assert.Contains("StudioStrings", Source(file));
         Assert.DoesNotMatch("[ء-ي]", Source("ExtractionWindow.xaml"));
     }
 
@@ -45,8 +61,8 @@ public sealed class StudioRemediationTests
     [Fact]
     public void H4_ValidateBeforeAnyWriteOrReplacement()
     {
-        var team = Source("MainWindow.Team.cs");
-        var start = team[team.IndexOf("private async Task StartUnifiedTranslationCore()", StringComparison.Ordinal)..];
+        var teamRuns = Source("MainWindow.TeamRuns.cs");
+        var start = teamRuns[teamRuns.IndexOf("private async Task StartUnifiedTranslationCore()", StringComparison.Ordinal)..];
         int check = start.IndexOf("TryPrepareTeam(", StringComparison.Ordinal);
         Assert.True(check > 0);
         foreach (string step in new[] { "SaveEdits()", "ConfirmReplacingSession()", "PrefillProject(", "projSettings.UseSharedMemoryPrefill =" })
@@ -228,11 +244,12 @@ public sealed class StudioRemediationTests
     [Fact]
     public void H4_ResumeAndMemoryPreflightGuardActualRequests()
     {
-        var team = Source("MainWindow.Team.cs");
-        Assert.Contains("RequiresSavedReviewer", team);
-        Assert.Contains("(plan with { Settings = effective }).UseSupervisor", team);
-        Assert.Contains("ProjectStore.OpenReadOnly(path)", team);
-        Assert.Contains("OpenExistingReadOnly()", team);
+        var runs = Source("MainWindow.TeamRuns.cs");
+        var monitor = Source("MainWindow.TeamMonitor.cs");
+        Assert.Contains("RequiresSavedReviewer", runs);
+        Assert.Contains("(plan with { Settings = effective }).UseSupervisor", monitor);
+        Assert.Contains("ProjectStore.OpenReadOnly(path)", runs);
+        Assert.Contains("OpenExistingReadOnly()", runs);
     }
 
     [Fact]

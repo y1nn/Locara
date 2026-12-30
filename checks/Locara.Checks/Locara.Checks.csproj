@@ -26,6 +26,7 @@
     <Compile Include="../../src/Locara.Desktop/Logic/CostAndQaFormatting.cs" Link="Logic/CostAndQaFormatting.cs" />
     <Compile Include="../../src/Locara.Desktop/Logic/FilesViewLogic.cs" Link="Logic/FilesViewLogic.cs" />
     <Compile Include="../../src/Locara.Desktop/Logic/StudioCardFormatting.cs" Link="Logic/StudioCardFormatting.cs" />
+    <Compile Include="../../src/Locara.Desktop/Logic/ChatBridgeViewLogic.cs" Link="Logic/ChatBridgeViewLogic.cs" />
     <Compile Include="../../src/Locara.Cli/CliParser.cs" Link="CliParser.cs" />
     <ProjectReference Include="../../src/Locara.Core/Locara.Core.csproj" />
   </ItemGroup>

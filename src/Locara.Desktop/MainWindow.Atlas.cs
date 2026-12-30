@@ -1,9 +1,7 @@
-using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
-using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -166,29 +164,4 @@ public partial class MainWindow
             if (HasOpenOverlay(VisualTreeHelper.GetChild(node, i))) return true;
         return false;
     }
-
-    private void ReleaseViewChanged(object sender, RoutedEventArgs e)
-    {
-        if (ReleaseExportPanel == null) return;
-        ReleaseFontPanel.Visibility = ReleaseFont.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        ReleaseInstallPanel.Visibility = ReleaseInstall.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        ReleaseExportPanel.Visibility = ReleaseExport.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        ReleaseScroll.ScrollToTop();
-    }
-}
-
-public sealed class StageStatusConverter : IValueConverter
-{
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
-    {
-        if (value is not string tag) return "";
-        if (tag.Contains('!')) return "Warning";
-        if (tag.Contains(StudioStrings.L("نشط", "Active"))) return "Active";
-        if (tag.Contains(StudioStrings.L("استئناف", "Resume"))) return "Resume";
-        if (tag.Contains(StudioStrings.L("مثبّت", "Installed")) || tag.Contains('✓')) return "Success";
-        return "";
-    }
-
-    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
-        Binding.DoNothing;
 }
